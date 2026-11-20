@@ -244,8 +244,10 @@ class Chain:
             self.step("mount", f"{d:.0f} m to go")          # a failed mount isn't fatal: walk
         return self.step("navigate_to", f"{d:.0f} m to {label} ({x:.0f}, {z:.0f})", x=x, z=z, label=label, stop=stop)
 
-    def travel(self, to: str, start: str | None = None, clean: bool = True) -> Result:
-        """Wherever we are: (clone if dead,) get to a ticket terminal, buy, board, arrive."""
+    def travel(self, to: str, start: str | None = None, clean: bool = True, walk_approach: bool = False) -> Result:
+        """Wherever we are: (clone if dead,) get to a ticket terminal, buy, board, arrive.
+        walk_approach=True: approach the terminal on foot, never mount (20 Nov: the Theed Falls water
+        edge trapped a swoop 250 m from its own terminal, while a walk crossed it in 89 s)."""
         planet = self.settings.planet
         points = load_world_points().get(planet, {}).get("travel", [])
         ports = load_travel_ports().get(planet, {})
@@ -277,7 +279,8 @@ class Chain:
         if math.hypot(tx - pos[0], tz - pos[1]) <= 40 or near_walk <= 25:
             res = Result("ok", "at_the_port")
         else:
-            res = self.go_to(tx, tz, label, stop=5.0)
+            res = self.go_to(tx, tz, label, stop=5.0,
+                             mount_over_m=float("inf") if walk_approach else 150.0)
         if not res.ok and res.reason == "dead" and (res.data or {}).get("recovered"):
             # killed on the way and cloned (step() did that): set off again, once
             res = self.go_to(tx, tz, label, stop=5.0)

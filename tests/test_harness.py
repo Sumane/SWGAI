@@ -1035,6 +1035,18 @@ def test_chain_travel_strings_navigate_buy_and_clean(tmp_path):
     assert calls[2][1] == {"to": "Keren Starport"}
 
 
+def test_travel_walk_never_mounts_the_approach(tmp_path):
+    """20 Nov: the Theed Falls water edge trapped a swoop 250 m from its own terminal; feet cross it fine."""
+    chain, calls, s = _chain_rig(tmp_path, pos=(-4902, 3911))
+    res = chain.travel("keren starport", walk_approach=True)
+    assert res.ok
+    assert [c[0] for c in calls] == ["navigate_to", "travel_to", "clean_waypoints"]
+    # default unchanged: the far approach still mounts first
+    chain, calls, _ = _chain_rig(tmp_path, pos=(-4902, 3911))
+    assert chain.travel("keren starport").ok
+    assert calls[0][0] == "mount"
+
+
 def test_chain_clones_only_when_a_step_fails_and_we_are_dead(tmp_path):
     chain, calls, s = _chain_rig(tmp_path, pos=(-5400, 4300), dead=True, fail="navigate_to")
     res = chain.travel("Keren Starport", start="Theed Shuttle B")

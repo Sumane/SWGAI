@@ -37,8 +37,10 @@ def main():
     sub = ap.add_subparsers(dest="goal", required=True)
     sub.add_parser("boot")
     t = sub.add_parser("travel"); t.add_argument("to"); t.add_argument("--from", dest="start")
+    t.add_argument("--walk", action="store_true", help="walk the terminal approach, never mount")
     g = sub.add_parser("goto"); g.add_argument("x", type=float); g.add_argument("z", type=float)
     g.add_argument("--stop", type=float, default=5.0)
+    g.add_argument("--walk", action="store_true", help="walk there, never mount (swoops can't cross water edges)")
     sub.add_parser("recover")
     f = sub.add_parser("find"); f.add_argument("what"); f.add_argument("--dry-run", action="store_true")
     m = sub.add_parser("mission"); m.add_argument("--dry-run", action="store_true")
@@ -95,7 +97,7 @@ def main():
         elif a.goal == "boot":
             res = booted
         elif a.goal == "travel":
-            res = chain.travel(a.to, start=a.start)
+            res = chain.travel(a.to, start=a.start, walk_approach=a.walk)
         elif a.goal == "find":
             res = chain.find(a.what, dry_run=a.dry_run)
         elif a.goal == "mission":
@@ -105,7 +107,8 @@ def main():
         elif a.goal == "deliver":
             res = chain.deliver(dry_run=a.dry_run, resume=resume)
         elif a.goal == "goto":
-            res = chain.go_to(a.x, a.z, "route_goto", stop=a.stop)
+            res = chain.go_to(a.x, a.z, "route_goto", stop=a.stop,
+                              mount_over_m=float("inf") if a.walk else 150.0)
         else:
             res = chain.recover_if_dead() or "not dead: nothing to do"
         print(f"\n[go] {res}")
