@@ -50,18 +50,21 @@ mesh) and needs C1.
 
 ## Status (20 Nov)
 
-1 of 5 done: **Theed Falls bottom** was already earned 7 Nov (the Theed Falls run;
+2 of 5 done: **Theed Falls bottom** was already earned 7 Nov (the Theed Falls run;
 `badges` table in `data/harness/world_state.db`, earned timestamp). Re-visited 20 Nov
-13:06 (goto ok, 5 m from center) — no new chat line, as expected.
+13:06 (goto ok, 5 m from center) — no new chat line, as expected. **Dee'ja Falls top**
+earned 20 Nov 16:00 (travel to Dee'ja Peak Shuttleport, goto 5161 -1627, 5.4 m from
+center) — chat line: *"[Detail] You have received a new badge (location: The head of the
+falls at Dee'ja Peak)!"* (the wiki's expected wording was wrong; the real line is the
+generic "received a new badge" with the location).
 
 ## Visit order (character starts on Naboo, Theed)
 
 1. ~~**Theed Falls bottom**~~ (Naboo, Theed) — **earned 7 Nov**.
-2. **Dee'ja Falls top** (Naboo, Dee'ja Peak) — same planet, shuttle to Dee'ja Peak.
-   *"You have visited the stately falls of Dee'ja Peak."*
+2. ~~**Dee'ja Falls top**~~ (Naboo, Dee'ja Peak) — **earned 20 Nov** (see Status).
 3. **Corellia trip**: Bela Vistal fountain + Tyrena theater — two easy badges on one
-   planet trip. *"You have seen the magnificent crystal fountain at Bela Vistal."*,
-   *"You have visited the famous outdoor theater on Vreni Island."*
+   planet trip (needs an interplanetary shuttle from a Naboo starport: Theed Spaceport
+   or Keren Starport — Dee'ja Peak Shuttleport is intra-Naboo only).
 4. Talus or Lok imperial POIs if #2–3 fall short (2 more available).
 
 Badge radii are 10 m on Naboo/Lok/Tatooine/Rori and 30 m on Corellia/Talus/Dathomir/
