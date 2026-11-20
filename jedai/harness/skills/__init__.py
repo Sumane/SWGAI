@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..skill import SkillRegistry
 from .boot import BootToGame
-from .datapad import AbortMissions, CleanWaypoints
+from .datapad import AbortMissions, CleanWaypoints, HeldMissions
 from .deliver import CloseIn, LevelRoute, MissionNpc
 from .navigation import Dismount, FollowWaypoint, Mount, NavigateTo
 from .find import FindNearest
@@ -16,6 +16,6 @@ from .travel import TravelTo
 def default_registry(runner, state, settings) -> SkillRegistry:
     reg = SkillRegistry()
     for cls in (NavigateTo, Mount, Dismount, CleanWaypoints, RecoverFromDeath, TravelTo, TakeMission, FindNearest, FollowWaypoint,
-                MissionNpc, AbortMissions, CloseIn, LevelRoute, BootToGame):
+                MissionNpc, AbortMissions, HeldMissions, CloseIn, LevelRoute, BootToGame):
         reg.register(cls(runner, settings))
     return reg

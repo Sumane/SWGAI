@@ -14,6 +14,7 @@ reports what it would delete and saves an annotated screenshot.
 
 from __future__ import annotations
 
+import difflib
 import re
 import time
 from pathlib import Path
@@ -64,6 +65,14 @@ def find_text(boxes, *words):
         if any(w in text for w in words):
             return b
     return None
+
+
+def title_match(a: str | None, b: str | None) -> bool:
+    """Waypoint names against the mission title, despite OCR."""
+    a, b = norm(a or ""), norm(b or "")
+    if not a or not b:
+        return False
+    return a == b or a[:10] == b[:10] or difflib.SequenceMatcher(None, a, b).ratio() >= 0.7
 
 
 def datapad_region(boxes, frame_shape):
@@ -463,11 +472,13 @@ class AbortMissions(CleanWaypoints):
         name = " ".join(ln for ln in lines if "object" not in ln and not reads_like(ln, "mission object")).strip()
         return is_mission, name
 
-    def run(self, state, dry_run: bool = False, max_abort: int = 6, titles=(), probe: bool = False, **_) -> Result:
+    def run(self, state, dry_run: bool = False, max_abort: int = 6, titles=(), probe: bool = False,
+            keep=(), **_) -> Result:
         """titles / probe only say there's something to look for (neither: the datapad isn't opened).
         Every icon that isn't plainly a vehicle or droid is selected (left click, harmless); one
         whose pane says "Mission Object" is a mission and is aborted. Nothing else is right-clicked
-        (16 Nov: it was right-clicking the R2 unit)."""
+        (16 Nov: it was right-clicking the R2 unit). keep: mission names to leave alone (a resume
+        run must not abort the mission it is about to continue, 20 Nov)."""
         h = self.settings.raw.get("harness", {})
         keys = self.runner.keys
         want = [norm(t) for t in titles if t]
@@ -513,6 +524,8 @@ class AbortMissions(CleanWaypoints):
                 seen.append((label, name, is_mission))
                 if not is_mission:
                     continue
+                if any(title_match(name or label, k) for k in keep):
+                    continue                            # the mission a resume run is about to continue
                 label = name or label
                 keys.click(ix, iy, "right")
                 self.sleep(0.8)
@@ -551,5 +564,57 @@ class AbortMissions(CleanWaypoints):
             if not aborted:
                 print(f"[datapad] no mission found on the Data tab; selected: {seen}")
             return Result("ok", "dry_run" if dry_run else "", {"aborted": aborted, "checked": checked, "seen": seen})
+        finally:
+            self._close(h)
+
+
+class HeldMissions(AbortMissions):
+    """
+    Read-only: which missions do we hold? The Data tab, the same "Mission Object" pane
+    the abort uses, but nothing is right-clicked (20 Nov: a failed run left a delivery
+    mid-way and Marc wanted the next run to continue it, not drop it).
+    """
+    name = "held_missions"
+
+    def run(self, state, max_check: int = 12, **_) -> Result:
+        h = self.settings.raw.get("harness", {})
+        keys = self.runner.keys
+        if self._ocr() is None:
+            return Result("failed", "no_ocr")
+        out_dir = self._dir()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for f in out_dir.glob("[0-9][0-9]_*"):
+            f.unlink()
+        self._step, self.anomalies = 0, []
+        keys.combo(*h.get("datapad_keys", ["CTRL", "d"]))
+        self.sleep(1.5)
+        try:
+            frame, boxes = self._look("pad")
+            region = datapad_region(boxes, frame.shape)
+            if region is None:
+                self._anomaly("datapad_not_found")
+                return Result("failed", "datapad_not_found", {"missions": []})
+            x0, y0, x1, y1 = region
+            k = frame.shape[0] / 1440
+            tab = next((b for t, b in boxes if t.strip(" .|/") == "data" and b[1] < y0 + 70 * k), None)
+            keys.click(*(((tab[0] + tab[2]) // 2, (tab[1] + tab[3]) // 2) if tab else (x0 + int(328 * k), y0 + int(34 * k))))
+            self.sleep(0.8)
+            missions, checked = [], []
+            for _ in range(max_check):
+                frame, boxes = self._look("data_tab")
+                todo = [ic for ic in self._icons(boxes, region, k) if norm(ic[0]) not in checked]
+                if not todo:
+                    break
+                label, _, (ix, iy) = todo[0]
+                checked.append(norm(label))
+                keys.click(ix, iy)                    # left click only: selects, shows the pane
+                self.sleep(0.7)
+                frame, _ = self._look("selected")
+                is_mission, name = self._selected(frame, region, k)
+                if is_mission and name:
+                    missions.append(name)
+            if missions:
+                print(f"[datapad] holding {len(missions)} mission(s): {missions}")
+            return Result("ok", "", {"missions": missions, "checked": checked})
         finally:
             self._close(h)

@@ -14,6 +14,7 @@ import re
 
 from ..data import load_terminals, load_travel_ports, load_world_points
 from .skill import Result
+from .skills.datapad import title_match
 from .skills.travel import match_point
 
 
@@ -63,25 +64,49 @@ class Chain:
                           **(res.data or {}))
         return res
 
-    def start(self) -> Result | None:
+    def start(self, keep_missions=()) -> Result | None:
         """Every run starts clean (Marc, 16 Nov): no /find waypoint, none of the bot's old ones.
+        keep_missions (20 Nov, Marc: "continue from mid-way"): titles a resume run is about to
+        continue; they are not aborted and their waypoint row doesn't count as a stale one.
         Returns a failed Result if the waypoints couldn't be cleaned (the run must not go on), else None."""
         # dead from the last run (16 Nov: killed, then Ctrl+C)? One look for the clone window;
         # recovery only runs if it's really up.
-        try:
-            dead = bool(self.registry.get("recover_from_death").is_dead())
-        except Exception:
-            dead = False
-        if dead:
+        if self.is_dead():
             self.state.set("dead", True)
             rec = self.step("recover_from_death", "the clone window is up at the start")
             self.state.set("dead", not rec.ok)
         self.runner_chat("/find clear")
         # a mission left from an earlier run goes first: its waypoint isn't in the datapad's
         # Waypoints tab, it goes when the mission is aborted on the Data tab (16 Nov)
-        self.abort_held()
-        res = self.clean_waypoints("start of the run", all_active=True)
+        self.abort_held(skip=keep_missions)
+        res = self.clean_waypoints("start of the run", all_active=True, keep=keep_missions)
         return res if res is not None and not res.ok else None
+
+    def resume_of(self) -> dict | None:
+        """The previous run's unfinished delivery, if it's still held on the datapad:
+        {"title": <as read now>, "leg": "pickup"|"destination"}. The leg is where the run died
+        (state.mission_resume, set by deliver()); the title is re-read from the datapad because
+        the stored one is OCR text. Nothing held: cleared, and the run starts fresh."""
+        r = self.state.get("mission_resume") or {}
+        if not r.get("title") or "held_missions" not in self.registry.names():
+            return None
+        res = self.step("held_missions", "is the previous run's mission still held?")
+        held = (res.data or {}).get("missions", []) if res.ok else []
+        hit = next((h for h in held if title_match(h, r["title"])), None)
+        if hit is None:
+            self.say(f"[chain] {r['title']!r} is no longer held: starting fresh")
+            self.state.set("mission_resume", None)
+            return None
+        self.state.set("mission_resume", {"title": hit, "leg": r.get("leg", "pickup")})
+        self.say(f"[chain] resuming {hit!r} (leg: {r.get('leg', 'pickup')})")
+        return {"title": hit, "leg": r.get("leg", "pickup")}
+
+    def is_dead(self) -> bool:
+        """One look for the clone window (no OCR of anything else)."""
+        try:
+            return bool(self.registry.get("recover_from_death").is_dead())
+        except Exception:
+            return False
 
     def _pos(self):
         pos = self.read_position()
@@ -90,16 +115,24 @@ class Chain:
         return pos
 
     # -- goals ----------------------------------------------------------------
-    def abort_held(self, also=()) -> None:
-        """Abort the missions the bot knows it holds, plus any named in `also` (names still on the panel)."""
+    def abort_held(self, also=(), skip=()) -> None:
+        """Abort the missions the bot knows it holds, plus any named in `also` (names still on the panel).
+        skip: titles to leave alone (a resume run's mission)."""
         if "abort_missions" not in self.registry.names():
             return
-        held = [t for t in list(self.state.get("active_missions", []) or []) + list(also) if t and t != "?"]
+        skip = list(skip)
+
+        def _keep(t: str) -> bool:
+            return any(title_match(t, s) for s in skip) if skip else False
+
+        held = [t for t in list(self.state.get("active_missions", []) or []) + list(also)
+                if t and t != "?" and not _keep(t)]
         if not held:
             return
-        res = self.step("abort_missions", f"drop the mission(s) left from an earlier run: {held}", titles=held)
+        res = self.step("abort_missions", f"drop the mission(s) left from an earlier run: {held}",
+                        titles=held, keep=skip)
         if res.ok:
-            self.state.set("active_missions", [])
+            self.state.set("active_missions", [t for t in (self.state.get("active_missions", []) or []) if _keep(t)])
 
     def _showing(self) -> list:
         try:
@@ -107,10 +140,12 @@ class Chain:
         except Exception:
             return []
 
-    def clean_waypoints(self, why: str, tries: int = 4, all_active: bool = False) -> Result | None:
+    def clean_waypoints(self, why: str, tries: int = 4, all_active: bool = False, keep=()) -> Result | None:
         """Delete the bot's waypoints, and keep at it (Marc, 16 Nov): if it fails, turn a quarter
         round so there's a different background behind the datapad for the OCR, and try again.
-        After `tries` it gives up (logged) and the run carries on; it never stops the run."""
+        After `tries` it gives up (logged) and the run carries on; it never stops the run.
+        keep: mission titles whose waypoint row on the panel is expected and must not be
+        treated as a stale one (a resume run)."""
         if "clean_waypoints" not in self.registry.names():
             return None
         res = None
@@ -122,12 +157,14 @@ class Chain:
             res = self.step("clean_waypoints", why if n == 0 else f"{why} (try {n + 1}, turned for a different background)",
                             extra=showing)
             if res.ok and all_active:
-                left = self._showing()
+                left = [nm for nm in self._showing()
+                        if nm != "?" and not any(title_match(nm, t) for t in keep)]
                 if left:                                  # said done, but the panel isn't empty
                     self.say(f"[chain] still on the panel after cleaning: {left}")
                     # not a datapad waypoint, so most likely a mission's: abort a mission named like it
-                    self.abort_held(also=left)
-                    left = self._showing()
+                    self.abort_held(also=left, skip=keep)
+                    left = [nm for nm in self._showing()
+                            if nm != "?" and not any(title_match(nm, t) for t in keep)]
                     if left:
                         res = Result("failed", "panel_not_empty", {"left": left})
             if res.ok:
@@ -352,28 +389,45 @@ class Chain:
         return self.travel(port["name"])
 
     # -- delivery missions (16 Nov) ----------------------------------------------------
-    def deliver(self, dry_run: bool = False, walk_limit_m: float = 1500.0) -> Result:
-        """Take a delivery mission and finish it: terminal -> pickup NPC -> (shuttle) -> destination NPC."""
-        if not dry_run and "abort_missions" in self.registry.names():
-            # one mission at a time (16 Nov: a failed run left one, the next run took a second
-            # and two mission waypoints confused the panel). Its failure doesn't stop the run.
-            self.abort_held()                      # normally nothing: start() has already done it
-        res = self.mission(dry_run=dry_run)
-        if dry_run or not res.ok:
-            return res
-        mission = (res.data or {}).get("mission") or {}
-        title = mission.get("title", "")
-        self.state.set("active_missions", (self.state.get("active_missions", []) or []) + [title])
-        self.say(f"[chain] mission: {title!r}, destination {mission.get('destination_m')} m {mission.get('destination_dir')}")
-        res = self._mission_leg(title, mission, "pickup", walk_limit_m)
+    def deliver(self, dry_run: bool = False, walk_limit_m: float = 1500.0, resume: dict | None = None) -> Result:
+        """Take a delivery mission and finish it: terminal -> pickup NPC -> (shuttle) -> destination NPC.
+        resume (20 Nov, Marc: "continue from mid-way"): {"title", "leg"} from resume_of() — the
+        previous run's mission is still held, so skip terminal+take and go straight to the leg
+        the run died at. state.mission_resume records the leg while the mission is in flight
+        (pickup -> destination), and is cleared when it completes."""
+        if resume is None:
+            if not dry_run and "abort_missions" in self.registry.names():
+                # one mission at a time (16 Nov: a failed run left one, the next run took a second
+                # and two mission waypoints confused the panel). Its failure doesn't stop the run.
+                self.abort_held()                  # normally nothing: start() has already done it
+            res = self.mission(dry_run=dry_run)
+            if dry_run or not res.ok:
+                return res
+            mission = (res.data or {}).get("mission") or {}
+            title = mission.get("title", "")
+            self.state.set("active_missions", (self.state.get("active_missions", []) or []) + [title])
+            self.state.set("mission_resume", {"title": title, "leg": "pickup"})
+            self.say(f"[chain] mission: {title!r}, destination {mission.get('destination_m')} m {mission.get('destination_dir')}")
+            leg0 = "pickup"
+        else:
+            title, leg0 = resume["title"], resume.get("leg", "pickup")
+            mission = {"title": title}
+            self.state.set("active_missions", [t for t in (self.state.get("active_missions", []) or [])
+                                               if not title_match(t, title)] + [title])
+            self.say(f"[chain] resuming {title!r} at the {leg0} leg (taken on an earlier run)")
+        res = self._mission_leg(title, mission, leg0, walk_limit_m)
         if not res.ok:
             return res
-        if res.reason != "completed":
+        if res.reason != "completed" and leg0 == "pickup":
+            # pickup done, destination not yet: the next run resumes from there
+            self.state.set("mission_resume", {"title": title, "leg": "destination"})
             res = self._mission_leg(title, mission, "destination", walk_limit_m)
         if res.ok and res.reason == "completed":
             self.say(f"[chain] mission complete: {title!r}, reward {(res.data or {}).get('reward')} cr")
             self.state.set("missions_done", int(self.state.get("missions_done", 0) or 0) + 1)
-            self.state.set("active_missions", [t for t in (self.state.get("active_missions", []) or []) if t != title])
+            self.state.set("active_missions", [t for t in (self.state.get("active_missions", []) or [])
+                                               if not title_match(t, title)])
+            self.state.set("mission_resume", None)
         elif res.ok:
             return Result("failed", "not_completed", {**(res.data or {}), "mission": mission})
         return res

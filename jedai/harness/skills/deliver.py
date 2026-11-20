@@ -24,17 +24,9 @@ import re
 import time
 
 from ..skill import Result
-from .datapad import norm
+from .datapad import norm, title_match
 from .find import FindNearest
 from .interact import ui_action
-
-
-def title_match(a: str | None, b: str | None) -> bool:
-    """Waypoint names against the mission title, despite OCR."""
-    a, b = norm(a or ""), norm(b or "")
-    if not a or not b:
-        return False
-    return a == b or a[:10] == b[:10] or difflib.SequenceMatcher(None, a, b).ratio() >= 0.7
 
 
 class MissionNpc(FindNearest):

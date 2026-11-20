@@ -79,8 +79,14 @@ def main():
     try:
         booted = chain.boot() if booting else None
         blocked = None
+        resume = None
         if booted is None or booted.ok:
-            blocked = chain.start() if a.goal != "recover" else None
+            # 20 Nov (Marc: "continue from mid-way"): a delivery died mid-run? If the mission is
+            # still held on the datapad, don't drop it: start() keeps it and deliver() resumes it.
+            if a.goal == "deliver" and not a.dry_run and not chain.is_dead():
+                resume = chain.resume_of()
+            blocked = chain.start(keep_missions=[resume["title"]] if resume else ()) \
+                if a.goal != "recover" else None
         if booted is not None and not booted.ok:
             res = booted                       # couldn't get into the game: escalated
         elif blocked is not None:
@@ -96,7 +102,7 @@ def main():
         elif a.goal == "abort":
             res = chain.step("abort_missions", "drop every mission we hold", dry_run=a.dry_run, probe=True)
         elif a.goal == "deliver":
-            res = chain.deliver(dry_run=a.dry_run)
+            res = chain.deliver(dry_run=a.dry_run, resume=resume)
         elif a.goal == "goto":
             res = chain.go_to(a.x, a.z, "route_goto", stop=a.stop)
         else:
