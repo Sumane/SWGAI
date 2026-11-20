@@ -94,6 +94,20 @@ navigation runs `data/debug_logs/<time>_<target>/report.html`.
 
 ## 6. Where things stand (17 Nov)
 
+**Update 20 Nov 2026:**
+- First delivery mission completed end to end (17 Nov, after the fixes below).
+- **Boot verified in game:** `python scripts/go.py boot` goes from the desktop (game not
+  running) to standing in the world in ~54 s: launch, windowed-mode box, splash screens,
+  login (`keys.type_secret`, credentials in `~/.config/jedai/credentials`, read only by the
+  controller), character select, loading, HUD check, start-of-run clean-up.
+  `go.py --boot <goal>` boots first when needed.
+- Secret scanning: gitleaks pre-commit hook + GitHub push protection; `pytest.ini` limits
+  pytest to `tests/` (237 pass).
+- The agent's entry point is `AGENTS.md` (repo root); who does what is `docs/ROLES.md`.
+- Current objective: 10 deliveries in a row unattended (`go.py --boot deliver`).
+
+The rest of this section is the 17 Nov state:
+
 Verified in-game: start-of-run abort + waypoint clean (abort by selecting the
 icon and reading "Mission Object"); /find + known terminal; terminal walk-in;
 mission list read and accept; navigation to the pickup; pickup talk (`/tar` +

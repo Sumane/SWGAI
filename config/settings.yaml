@@ -234,3 +234,10 @@ harness:
     waypoints: [0.88, 0.25, 1.0, 0.36]
   cuda_visible_devices: "0"   # harness_live: run vision on GPU 0 (the 3060, PCI order) so the
                               # local LLM on the 5070 Ti keeps its VRAM. "" = don't restrict
+
+# boot skill (go.py boot / --boot): from the desktop or any login screen into the world.
+# Username and password: ~/.config/jedai/credentials (see config/credentials.example).
+boot:
+  character: ""                  # name on the character select screen; set in settings.local.yaml
+  launch: true                   # start the game (scripts/linux/start_swg.sh) if it isn't running
+  timeout_s: 300
