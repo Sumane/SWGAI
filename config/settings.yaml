@@ -65,6 +65,12 @@ navigation:
   record_runs: true
   record_shot_every_s: 5.0      # plus a screenshot at every event (stuck, unstick, dismount...)
   abort_if_further_m: 300       # watchdog: stop if this much further than its closest so far (0 = off)
+  # 20 Nov (Keren): 34 min crawling along a starport wall. Stop when it hasn't got
+  # no_progress_m closer in this long (0 = off). Marc: 15 min, indoors and out - D* can
+  # take a while on a long detour, and stopping a good run is worse than a slow one.
+  no_progress_s: 900
+  no_progress_m: 5
+  no_progress_in_building_s: 900
 
   # Arrival
   stop_dist: 50                 # metres: arrived (on a vehicle), after verify_readings in a row

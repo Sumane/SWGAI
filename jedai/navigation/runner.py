@@ -733,6 +733,8 @@ class NavigationRunner:
         self._approaching = False
         self._approach_best, self._approach_t, self._approach_off_until = 1e9, 0.0, 0.0
         self.min_dist_seen = self.last_valid_dist = target["distance"]
+        self._np_best, self._np_t = float(target["distance"] or 1e9), time.time()
+        self._goal_in_hole = False
         # 17 Nov: the waypoint was 48 m away (the list said so, the screenshot shows "48m"), but
         # the gate started empty, the first tick read "1", and from then on the true "40" was
         # "repaired" to 0 and "1 m" was arrival: the bot stopped against a wall 40 m short and
@@ -890,6 +892,26 @@ class NavigationRunner:
                     return False
             else:
                 worse_ticks = 0
+            # 20 Nov (Keren): 34 minutes and 143 stucks within ~40 m of a terminal that sat in a
+            # hole in the navmesh, and nothing stopped it. No real progress for no_progress_s
+            # (much less if the goal is inside a building on the navmesh): stop, say why, and
+            # let the chain try another way.
+            np_s = float(c.get("no_progress_s", 900) or 0)
+            if np_s and self.area is None:            # an area layer (trapped mapping) has its own limits
+                if getattr(self, "_goal_in_hole", False):
+                    np_s = min(np_s, float(c.get("no_progress_in_building_s", 900)))
+                now_np = time.time()
+                if dist < self._np_best - float(c.get("no_progress_m", 5.0)):
+                    self._np_best, self._np_t = dist, now_np
+                elif now_np - self._np_t > np_s:
+                    why = "goal inside a building on the navmesh, " if getattr(self, "_goal_in_hole", False) else ""
+                    print(f"\n🛑 No progress: {why}closest {self._np_best:.0f} m, not {c.get('no_progress_m', 5.0):.0f} m "
+                          f"closer in {np_s:.0f} s. Stopping.")
+                    self.rec.event("no_progress", frame=frame, pos=pos, dist=dist, closest=self._np_best,
+                                   seconds=np_s, goal_in_hole=getattr(self, "_goal_in_hole", False))
+                    self._end_reason = "no_progress_in_building" if why else "no_progress"
+                    k.key_up("FORWARD")
+                    return False
             spd = self.vel_tracker.speed()
             spd_pct = spd / self.max_speed if self.max_speed > 0 else 0
 

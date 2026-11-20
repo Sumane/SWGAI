@@ -181,6 +181,14 @@ a new model) is an escalation (4c), with the full write-up in `docs/proposals/<t
   walls that aren't there (check the run's `events.jsonl` / shots), undo them:
   `python scripts/clear_marks.py --since "YYYY-MM-DD HH:MM" --near X Z RADIUS` (dry run),
   then the same with `--apply`, and journal it.
+- **Indoor starports are holes in the navmesh** (Keren, Theed Spaceport: the terminal sits
+  inside the building, where the city navmesh has no walkable ground). D* can't plan in there;
+  aimed at the terminal from outside it crawls along the outer wall (20 Nov: 34 min, 143
+  stucks). `travel` now goes to the port's `entrance` (doorway, in `jedai/data/travel_ports.json`)
+  first and then follows the recorded walk. A run that ends `no_progress_in_building` means a
+  target inside a building with no doorway/walk known: don't retry it - record a walk with
+  Marc (`scripts/capture_session.py`) or escalate. `no_progress` (15 min without getting 5 m
+  closer) is the general version: rule 4 applies, try another way.
 - **Vehicles and terrain:** a swoop can't get over a river's edge where feet can. Near water
   or steep ground use `--walk` (`go.py --boot travel "<port>" --walk`, `goto ... --walk`).
 - **Trust position over the OCR'd distance when they disagree.** The waypoint panel's
@@ -188,8 +196,9 @@ a new model) is an escalation (4c), with the full write-up in `docs/proposals/<t
   end `no_waypoint` even though the bot is already standing at the target: check
   `dist_to_target` in the result (position-derived, reliable). If it's at/below the stop
   distance, the bot has effectively arrived — don't re-drive the same approach. Enter by a
-  different path instead: from within ~40 m of a port, plain `travel "<port>"` short-circuits
-  to `at_the_port` and the travel skill walks the last few metres on foot (20 Nov: the bot
+  different path instead: near a port, plain `travel "<port>"` short-circuits to
+  `at_the_port` (outdoor ports: within ~40 m; indoor ports: only when already on the recorded
+  walk) and the travel skill walks the last few metres on foot (20 Nov: the bot
   was 6.7 m from Theed Spaceport's terminal, the panel read 13 m as 77 m, `no_waypoint`; a
   plain `travel` re-run then bought + boarded in 75 s).
 

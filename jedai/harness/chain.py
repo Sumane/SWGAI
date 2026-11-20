@@ -306,14 +306,28 @@ class Chain:
         # there is one: the outdoor navigator is no use inside a building.
         walk = known[name].get("to_terminal") or []
         near_walk = min((math.hypot(p[0] - pos[0], p[1] - pos[1]) for p in walk), default=1e9)
-        if math.hypot(tx - pos[0], tz - pos[1]) <= 40 or near_walk <= 25:
+        entrance = known[name].get("entrance")
+        mount_over = float("inf") if walk_approach else 150.0
+        if known[name].get("indoor") and entrance:
+            # 20 Nov (Keren): an indoor starport is a hole in the city navmesh. Arriving by land,
+            # the swoop stopped 38 m from the terminal on the far side of the outer wall; the
+            # walk-in aimed D* straight at the terminal and it crawled along the wall for 34 min
+            # (143 stucks). "Near" means nothing through a wall: unless we're already on the
+            # recorded walk (just off the shuttle), go to the doorway on the outdoor map first,
+            # then the travel skill follows the recorded walk from there.
+            if near_walk <= 10:
+                res = Result("ok", "at_the_port")
+            else:
+                self.say(f"[chain] {name} is indoor: in by the doorway at {entrance[0]}, {entrance[1]}")
+                tx, tz, label = entrance[0], entrance[1], label + "_door"
+                res = self.go_to(tx, tz, label, stop=4.0, mount_over_m=mount_over)
+        elif math.hypot(tx - pos[0], tz - pos[1]) <= 40 or near_walk <= 25:
             res = Result("ok", "at_the_port")
         else:
-            res = self.go_to(tx, tz, label, stop=5.0,
-                             mount_over_m=float("inf") if walk_approach else 150.0)
+            res = self.go_to(tx, tz, label, stop=5.0, mount_over_m=mount_over)
         if not res.ok and res.reason == "dead" and (res.data or {}).get("recovered"):
             # killed on the way and cloned (step() did that): set off again, once
-            res = self.go_to(tx, tz, label, stop=5.0)
+            res = self.go_to(tx, tz, label, stop=5.0)                     # (the doorway, if indoor)
         if not res.ok:
             return res
         if dest_planet != planet:

@@ -5,9 +5,9 @@
     "threshold": 2.5
   },
   "running": {
-    "max": 10.5,
-    "p95": 9.5,
-    "threshold": 4.75
+    "max": 5.8,
+    "p95": 5.5,
+    "threshold": 2.75
   },
   "speederbike": {
     "max": 14.0,

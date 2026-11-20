@@ -1,5 +1,5 @@
 {
- "_about": "Where to stand at each travel point, learned from recordings. 'terminal': a spot within 8 m of the ticket terminal (the server's limit for /purchaseTicket). 'board': a spot within 25 m of the shuttle/transport (the limit for /boardShuttle). 'to_board' / 'to_terminal': recorded walks (world x, z) for places where a straight line won't do (starport interiors). Points not listed here: the bot stands where it arrived and tries.",
+ "_about": "Where to stand at each travel point, learned from recordings. 'terminal': a spot within 8 m of the ticket terminal (the server's limit for /purchaseTicket). 'board': a spot within 25 m of the shuttle/transport (the limit for /boardShuttle). 'to_board' / 'to_terminal': recorded walks (world x, z) for places where a straight line won't do (starport interiors). Points not listed here: the bot stands where it arrived and tries. 'entrance' (indoor ports): a spot just outside the building, on the city navmesh, where the recorded walk passes the doorway. Arriving by land, the bot goes there on the outdoor map first, then follows the walk (20 Nov: Keren's terminal is inside a hole in the navmesh and D* crawled along the outer wall for 34 min).",
  "naboo": {
   "Theed Shuttle B": {
    "terminal": [
@@ -218,7 +218,12 @@
     ]
    ],
    "indoor": true,
-   "recorded": "2026-11-16 shuttle capture, frames 185-339 (track.json)"
+   "recorded": "2026-11-16 shuttle capture, frames 185-339 (track.json)",
+   "entrance": [
+    1371,
+    2703
+   ],
+   "entrance_note": "2026-11-20: derived, not yet walked: the walkable navmesh cell nearest the walk's south point (1371, 2713), where the recorded walk turns inside the south doorway"
   },
   "Theed Spaceport": {
    "arrive": [
@@ -338,7 +343,12 @@
      -4826,
      4172
     ]
-   ]
+   ],
+   "entrance": [
+    -4853,
+    4169
+   ],
+   "entrance_note": "2026-11-20: the recorded walk's first point, already on the navmesh (walkable 1.0)"
   }
  }
 }

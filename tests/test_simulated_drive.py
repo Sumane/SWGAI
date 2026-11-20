@@ -469,7 +469,7 @@ def test_on_foot_arrives_within_10m(tmp_path, monkeypatch):
     answers = iter(["1", "0"])                                   # running, waypoint 0
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     world = World(clock, target=(300.0, 0.0), right_is_clockwise=True)
-    world.SPEED = 10.5
+    world.SPEED = _load_settings(local_file="none.yaml").load_vehicles()["running"]["max"]   # on foot, as configured
     s = load_settings(local_file="none.yaml")
     s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
     r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=SlowScreen(world, clock))
@@ -489,7 +489,7 @@ def test_gives_up_when_trapped(tmp_path, monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     box = ((-20, -20, 20, -4), (-20, 4, 20, 20), (-20, -20, -4, 20), (4, -20, 20, 20))   # 8 m pen, thick walls
     world = World(clock, target=(300.0, 0.0), walls=box, right_is_clockwise=True)
-    world.SPEED = 10.5
+    world.SPEED = _load_settings(local_file="none.yaml").load_vehicles()["running"]["max"]   # on foot, as configured
     s = load_settings(local_file="none.yaml")
     s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
     s.raw["navigation"]["right_turn_sign"] = -1
@@ -604,7 +604,7 @@ def test_pocket_on_foot_is_sealed_and_left_the_way_it_came(tmp_path, monkeypatch
     the bot walks back out along its own track, then round."""
     pocket = ((136, -22, 144, 22), (100, 14, 144, 22), (100, -22, 144, -14))      # open to the west only, 36 m deep
     world = World(Clock(), target=(400.0, 0.0), walls=pocket, right_is_clockwise=True)
-    world.SPEED = 10.5
+    world.SPEED = _load_settings(local_file="none.yaml").load_vehicles()["running"]["max"]   # on foot, as configured
     clock = world.clock
     for mod in (nav_mod, runner_mod):
         monkeypatch.setattr(mod.time, "time", clock.time)
@@ -638,7 +638,7 @@ def test_pocket_on_foot_is_sealed_and_left_the_way_it_came(tmp_path, monkeypatch
 def _hill_run(tmp_path, monkeypatch, grade, minutes=25):
     hill = ((80, -400, 220, 400, grade),)        # a long hillside: going round it is a big detour
     world = World(Clock(), target=(300.0, 0.0), right_is_clockwise=True, slopes=hill)
-    world.SPEED = 10.5
+    world.SPEED = _load_settings(local_file="none.yaml").load_vehicles()["running"]["max"]   # on foot, as configured
     clock = world.clock
     for mod in (nav_mod, runner_mod):
         monkeypatch.setattr(mod.time, "time", clock.time)
@@ -691,7 +691,7 @@ def test_hill_and_real_wall_still_detects_the_wall(tmp_path, monkeypatch):
     hill = ((80, -400, 220, 400, 0.16),)
     wall = ((150, -60, 160, 60),)                    # a wall on the hillside, the navmesh doesn't know it
     world = World(Clock(), target=(300.0, 0.0), walls=wall, right_is_clockwise=True, slopes=hill)
-    world.SPEED = 10.5
+    world.SPEED = _load_settings(local_file="none.yaml").load_vehicles()["running"]["max"]   # on foot, as configured
     clock = world.clock
     for mod in (nav_mod, runner_mod):
         monkeypatch.setattr(mod.time, "time", clock.time)

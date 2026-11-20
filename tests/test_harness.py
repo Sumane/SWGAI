@@ -1113,6 +1113,26 @@ def test_travel_walk_never_mounts_the_approach(tmp_path):
     assert calls[0][0] == "mount"
 
 
+def test_indoor_port_from_outside_goes_in_by_the_doorway(tmp_path):
+    """20 Nov (Keren): arriving by land, 38 m from the terminal but outside the starport's
+    wall, the walk-in aimed D* at the terminal through the wall for 34 min. Indoor ports:
+    the doorway first (outdoor map), then the recorded walk (travel skill)."""
+    chain, calls, s = _chain_rig(tmp_path, pos=(1444, 2755))            # where the swoop stopped
+    res = chain.travel("Theed Spaceport", start="Keren Starport")
+    assert res.ok
+    nav = [c[1] for c in calls if c[0] == "navigate_to"]
+    assert len(nav) == 1
+    assert (nav[0]["x"], nav[0]["z"]) == (1371, 2703) and nav[0]["label"].endswith("_door")
+    assert [c[0] for c in calls][-2:] == ["travel_to", "clean_waypoints"]
+
+
+def test_indoor_port_just_off_the_shuttle_walks_straight_on(tmp_path):
+    chain, calls, s = _chain_rig(tmp_path, pos=(1373, 2750))            # Keren's shuttle arrival spot
+    res = chain.travel("Theed Spaceport", start="Keren Starport")
+    assert res.ok
+    assert [c[0] for c in calls] == ["travel_to", "clean_waypoints"]
+
+
 def test_chain_clones_only_when_a_step_fails_and_we_are_dead(tmp_path):
     chain, calls, s = _chain_rig(tmp_path, pos=(-5400, 4300), dead=True, fail="navigate_to")
     res = chain.travel("Keren Starport", start="Theed Shuttle B")
@@ -1158,7 +1178,8 @@ def test_chain_travel_interplanetary_approaches_the_nearest_starport(tmp_path):
     assert res.ok
     assert [c[0] for c in calls][:3] == ["mount", "navigate_to", "travel_to"]
     nav = calls[1][1]
-    assert (nav["x"], nav["z"], nav["stop"]) == (-4820, 4168, 5.0) and nav["label"] == "route_theed_spaceport"
+    # indoor starport (20 Nov): in by its doorway, then the recorded walk to the terminal
+    assert (nav["x"], nav["z"], nav["stop"]) == (-4853, 4169, 4.0) and nav["label"] == "route_theed_spaceport_door"
     assert calls[2][1] == {"to": "Coronet Starport", "to_planet": "corellia"}
 
 

@@ -4,6 +4,7 @@ that read a slow hill climb as a wall (20 Nov). The cells go back to unexplored,
 navmesh prior and the next runs decide again. CLEAR cells are never touched.
 
     python scripts/clear_marks.py --since "2026-11-20 10:00"                      # list only (dry run)
+    python scripts/clear_marks.py --since "2026-11-20 10:00" --slow --apply      # also forget slow-ground records
     python scripts/clear_marks.py --since "2026-11-20 10:00" --until "2026-11-20 15:00" \
                                   --near -4700 4300 400 --apply                  # forget them
 
@@ -33,6 +34,8 @@ def main():
     ap.add_argument("--planet", default=None, help="only this map layer (e.g. naboo)")
     ap.add_argument("--near", nargs=3, type=float, metavar=("X", "Z", "RADIUS"), help="only within RADIUS m of X,Z")
     ap.add_argument("--apply", action="store_true", help="really forget them (default: just list)")
+    ap.add_argument("--slow", action="store_true",
+                    help="also forget slow-ground (hill) records from the window (whole planet; --near doesn't apply)")
     a = ap.parse_args()
 
     db = NavDatabase(str(settings.path("nav_db")), resolution=int(settings.planner.get("resolution_m", 5)))
@@ -54,6 +57,9 @@ def main():
               f"{'blocked' if c['state'] == BLOCKED else 'suspect'}, {time.strftime('%H:%M', time.localtime(c['updated_at']))}")
     if len(cells) > 15:
         print(f"    ... and {len(cells) - 15} more")
+    if a.slow:
+        n = db.forget_slow_between(t0, t1, a.planet, dry_run=not a.apply)
+        print(f"{n} slow-ground records in the window" + ("" if a.apply else " (would be forgotten)"))
     if not a.apply:
         print("Dry run: nothing changed. Add --apply to forget them.")
         return

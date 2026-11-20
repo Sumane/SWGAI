@@ -345,6 +345,20 @@ class NavDatabase:
         with self._connect() as conn:
             return [dict(r) for r in conn.execute(q, args).fetchall()]
 
+    def forget_slow_between(self, t0: float, t1: float, planet: str | None = None, dry_run: bool = False) -> int:
+        """Slow-ground records made between t0 and t1 (20 Nov: recorded at normal walking pace
+        while the on-foot top speed was set to twice the real one)."""
+        q = "FROM nav_slow WHERE updated_at BETWEEN ? AND ?"
+        args = [t0, t1]
+        if planet:
+            q += " AND planet = ?"
+            args.append(planet)
+        with self._tx() as conn:
+            n = conn.execute("SELECT COUNT(*) " + q, args).fetchone()[0]
+            if not dry_run:
+                conn.execute("DELETE " + q, args)
+        return n
+
     def forget_cells(self, cells: list[dict]) -> int:
         """Delete these cells (rows from walls_marked_between): back to unexplored, so the
         navmesh prior decides again."""

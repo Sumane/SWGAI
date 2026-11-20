@@ -51,3 +51,15 @@ def test_walls_marked_between_and_forget(tmp_path):
     assert db.get_state("naboo", 20.0, 0.0) != SUSPECT
     assert db.get_state("naboo", 60.0, 0.0) == CLEAR
     assert db.get_state("naboo", 0.0, 0.0) == BLOCKED            # older than --since: kept
+
+
+def test_forget_slow_between(tmp_path):
+    db = NavDatabase(str(tmp_path / "nav.db"), resolution=2)
+    db.mark_slow("naboo", 0.0, 0.0, 0.5)
+    t = time.time() + 0.01
+    time.sleep(0.02)
+    db.mark_slow("naboo", 10.0, 0.0, 0.5)
+    assert db.forget_slow_between(t, time.time() + 1, "naboo", dry_run=True) == 1
+    assert len(db.get_slow_in_region("naboo", -5, 15, -5, 5)) == 2
+    assert db.forget_slow_between(t, time.time() + 1, "naboo") == 1
+    assert len(db.get_slow_in_region("naboo", -5, 15, -5, 5)) == 1

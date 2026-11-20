@@ -274,6 +274,19 @@ class Navigator:
                 self.r.planner.initialise()
                 self.r.planner_active = True
                 print(f"\n[D*] Active — target ({tx:.0f},{tz:.0f}) dist={dist}m")
+                # 20 Nov (Keren): a goal inside a building is a hole in the city navmesh; D*
+                # then "plans" through walls and the bot crawls along them. Say so, and the
+                # runner gives up sooner (no_progress_in_building_s).
+                prior = getattr(self.r.planner, "prior", None)
+                try:
+                    inside = prior is not None and (prior(tx, tz) or 0.0) < 0.05 and prior(tx, tz) is not None
+                except Exception:  # noqa: BLE001
+                    inside = False
+                if inside and not getattr(self.r, "_goal_in_hole", False):
+                    self.r._goal_in_hole = True
+                    print("[D*] The target is inside a building on the navmesh (no walkable ground there): "
+                          "this needs a doorway or a recorded walk, not a straight line")
+                    self._ev("goal_in_navmesh_hole", target=(tx, tz))
             except Exception as e:
                 print(f"\n[D*] Init failed: {e}")
 
