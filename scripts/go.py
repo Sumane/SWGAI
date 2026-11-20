@@ -83,8 +83,9 @@ def main():
         if booted is None or booted.ok:
             # 20 Nov (Marc: "continue from mid-way"): a delivery died mid-run? If the mission is
             # still held on the datapad, don't drop it: start() keeps it and deliver() resumes it.
-            if a.goal == "deliver" and not a.dry_run and not chain.is_dead():
-                resume = chain.resume_of()
+            # Every goal keeps it (goto/travel included, 20 Nov: a goto run dropped one).
+            if a.goal != "recover":
+                resume = chain.resume_keep(a.goal, a.dry_run)
             blocked = chain.start(keep_missions=[resume["title"]] if resume else ()) \
                 if a.goal != "recover" else None
         if booted is not None and not booted.ok:

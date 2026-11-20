@@ -152,3 +152,24 @@ def test_failed_pickup_keeps_the_pickup_leg(tmp_path):
     res = chain.deliver()
     assert not res.ok and res.reason == "npc_not_talked"
     assert state.get("mission_resume") == {"title": "Inheritance Notification", "leg": "pickup"}
+
+
+def test_resume_keep_applies_to_every_goal_not_just_deliver(tmp_path):
+    """20 Nov: a goto run dropped the held 'Jawzas were spacefarers!' because go.py
+    only consulted resume_of() for deliver. Every goal keeps the resume mission;
+    only an explicit abort (or a dry run) drops it."""
+    held = "Jawzas Were Spacefarers!"
+    chain, calls, state = make_chain(tmp_path, held=(held,), active=[held])
+    state.set("mission_resume", {"title": "jawzas were spacefarers!", "leg": "destination"})
+    for goal in ("deliver", "goto", "travel", "mission", "find", "boot"):
+        assert chain.resume_keep(goal, False) == {"title": held, "leg": "destination"}
+    assert chain.resume_keep("abort", False) is None
+    assert chain.resume_keep("recover", False) is None
+    assert chain.resume_keep("goto", True) is None        # dry run: nothing is touched
+    # and the goto wiring itself: start(keep_missions=[resume_keep(...)]) leaves it alone
+    chain2, calls2, _ = make_chain(tmp_path, held=(held,), active=[held], panel=[(held, 467)])
+    state2 = chain2.state
+    state2.set("mission_resume", {"title": "jawzas were spacefarers!", "leg": "destination"})
+    resume = chain2.resume_keep("goto", False)
+    assert chain2.start(keep_missions=[resume["title"]]) is None
+    assert "abort_missions" not in [c[0] for c in calls2]

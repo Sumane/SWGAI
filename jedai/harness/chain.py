@@ -101,6 +101,17 @@ class Chain:
         self.say(f"[chain] resuming {hit!r} (leg: {r.get('leg', 'pickup')})")
         return {"title": hit, "leg": r.get("leg", "pickup")}
 
+    def resume_keep(self, goal: str, dry_run: bool) -> dict | None:
+        """The unfinished delivery this run must not drop, if it's still held
+        (20 Nov, Marc: "continue from mid-way"): go.py passes its title to start()
+        so the run's abort_missions leaves it alone. Every goal keeps it — goto,
+        travel and friends included; only an explicit abort (or a dry run) drops
+        everything. (20 Nov: go.py consulted resume_of() only for deliver, so a
+        goto run dropped 'Jawzas were spacefarers!' mid-resume.)"""
+        if dry_run or goal in ("abort", "recover") or self.is_dead():
+            return None
+        return self.resume_of()
+
     def is_dead(self) -> bool:
         """One look for the clone window (no OCR of anything else)."""
         try:
