@@ -36,3 +36,15 @@ tools/experiments/depth/depth_anything_v2/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Secrets: the real ones live in ~/.config/jedai/, outside the repo. Backstop only.
+.env
+.env.*
+*credentials*
+!config/credentials.example
+*.secret
+
+# More model weight formats (decider GGUF, YOLO exports)
+*.gguf
+*.onnx
+*.engine

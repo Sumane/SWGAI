@@ -80,6 +80,11 @@ class MasterController:
                 self.input.press(ch)
                 time.sleep(0.02)
 
+        elif cmd == "TYPE_SECRET":
+            # A login credential: the value is read here, from the credentials file,
+            # so it never goes through the command channel, a log or a prompt.
+            self._type_secret(instruction.get("field", ""))
+
         elif cmd == "CLICK":
             if hasattr(self.input, "click"):
                 self.input.click(instruction["x"], instruction["y"], instruction.get("button", "left"))
@@ -99,6 +104,26 @@ class MasterController:
         else:
             print(f"[MC] Unknown command: {instruction}")
         return True
+
+    def _type_secret(self, field: str):
+        """Type username or password from jedai/control/secrets.py. Error messages
+        name the field, never the value (the input backend's own errors can quote the
+        character it failed on, so only the exception type is reported)."""
+        from .secrets import SecretError, get
+
+        try:
+            value = get(field)
+        except SecretError as e:
+            print(f"[MC] TYPE_SECRET {field}: {e}")
+            return
+        try:
+            for ch in value:
+                self.input.press(ch)
+                time.sleep(0.02)
+        except Exception as e:
+            print(f"[MC] TYPE_SECRET {field}: typing failed ({type(e).__name__})")
+        finally:
+            del value
 
     def release_all(self):
         for physical in self.keymap.values():

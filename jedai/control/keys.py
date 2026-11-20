@@ -70,6 +70,12 @@ class KeyClient:
         # (the Enter that sends it) overwrites the channel and is lost
         self.send({"cmd": "TYPE", "text": text}, timeout=self.ack_timeout + 0.12 * len(text))
 
+    def type_secret(self, field: str):
+        """Type a login credential ("username" or "password"). The controller reads
+        the value from ~/.config/jedai/credentials itself: it never passes through here,
+        the command channel or any log. Click the input field first."""
+        self.send({"cmd": "TYPE_SECRET", "field": field}, timeout=self.ack_timeout + 4.0)
+
     def click(self, x: int, y: int, button: str = "left"):
         """Mouse click at screen pixel (x, y) of the game display."""
         self.send({"cmd": "CLICK", "x": int(x), "y": int(y), "button": button})
