@@ -24,6 +24,28 @@ def test_local_override_merges(tmp_path):
     assert s.monitor_index == 2          # untouched values survive
 
 
+def test_save_planet_writes_and_preserves_other_overrides(tmp_path):
+    from jedai.config import save_planet
+    local = tmp_path / "settings.local.yaml"
+    local.write_text("game:\n  planet: naboo\n  character: jedai\npaths:\n  data_dir: /tmp/jedai_data\n")
+    out = save_planet("corellia", local_file=local)
+    assert out == local
+    s = load_settings(local_file=local)
+    assert s.planet == "corellia"                     # the override is what a later run reads
+    assert s.raw["game"]["character"] == "jedai"      # other overrides survive
+    assert s.path("data_dir").name == "jedai_data"
+    save_planet("talus", local_file=local)            # and it is idempotent per field
+    assert load_settings(local_file=local).planet == "talus"
+    assert load_settings(local_file=local).raw["game"]["character"] == "jedai"
+
+
+def test_save_planet_creates_the_file(tmp_path):
+    from jedai.config import save_planet
+    local = tmp_path / "nested" / "local.yaml"
+    save_planet("lok", local_file=local)
+    assert load_settings(local_file=local).planet == "lok"
+
+
 def test_model_path_resolution(tmp_path):
     s = load_settings(local_file="none.yaml")
     assert s.model_path("minimap") == REPO_ROOT / "models/mini_map_v01.00/weights/best.pt"

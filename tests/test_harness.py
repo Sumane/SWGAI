@@ -868,20 +868,28 @@ def test_death_leads_to_recovery_in_the_harness():
 
 # --- travel (16 Nov) -------------------------------------------------------------
 
-def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, mounted=False):
+def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, mounted=False,
+                planet="naboo", purchase_fails_once=False, board_too_far_once=False):
     import numpy as np
     from jedai.harness.skills import travel as tmod
     monkeypatch.setattr(tmod, "ROOT", tmp_path)
     world = WalkWorld(start, 45)
     world.typed, world.box, world.board_tries = [], [], 0
+    world.buy_tries, world.navs = 0, []
 
     def chat(text):
         world.typed.append(text)
-        if text.startswith("/purchaseTicket") and buy_ok:
-            world.box = [("ticket purchase complete", (392, 340, 518, 353)), ("ok", (599, 427, 613, 441))]
+        if text.startswith("/purchaseTicket"):
+            world.buy_tries += 1
+            if not buy_ok or (purchase_fails_once and world.buy_tries == 1):
+                world.box = [("too far from the terminal", (300, 340, 620, 353))]
+            else:
+                world.box = [("ticket purchase complete", (392, 340, 518, 353)), ("ok", (599, 427, 613, 441))]
         if text == "/boardShuttle":
             world.board_tries += 1
-            if world.board_tries >= shuttle_after:
+            if board_too_far_once and world.board_tries == 1:
+                world.box = [("too far from the shuttle", (300, 340, 620, 353))]
+            elif world.board_tries >= shuttle_after:
                 dest = text_dest["p"]
                 world.x, world.z = dest["x"] + 3, dest["z"] - 2
     world.chat = chat
@@ -911,17 +919,26 @@ def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, moun
         def read_position(): return world.read()
         @staticmethod
         def should_stop(): return False
+        @staticmethod
+        def navigate(target_name=None, expect_dist=None, target_xz=None, stop_dist=None):
+            if target_xz is not None:
+                world.x, world.z = target_xz
+                world.navs.append((target_name, target_xz))
+            return "arrived"
         @classmethod
         def apply_vehicle(cls, key): cls.mounted = key not in ("walking", "running")
         @staticmethod
         def store_vehicle(): world.typed.append("STORE")
     Runner.mounted = mounted
     t = {"t": 0.0}
-    skill = tmod.TravelTo(Runner, FakeSettings(), sleep=lambda s: t.__setitem__("t", t["t"] + s),
+    fake = FakeSettings()
+    fake.planet = planet
+    skill = tmod.TravelTo(Runner, fake, sleep=lambda s: t.__setitem__("t", t["t"] + s),
                           clock=lambda: t["t"] + 0.5 * len(world.taps))
     text_dest["p"] = None
     def run(state, to, **kw):
-        text_dest["p"] = tmod.match_point(skill.wp["naboo"]["travel"], to)
+        p = kw.get("to_planet") or planet
+        text_dest["p"] = tmod.match_point(skill.wp.get(p, {}).get("travel", []), to)
         return skill.run(state, to=to, **kw)
     return run, world, Runner
 
@@ -952,6 +969,55 @@ def test_travel_dry_run_unknown_and_failures(tmp_path, monkeypatch):
     res = run(WorldState(":memory:"), "The Lake Retreat")
     assert res.reason == "purchase_failed" and "/boardShuttle" not in world.typed
     assert (tmp_path / "data" / "live" / "anomalies" / "index.jsonl").exists()
+
+
+def test_travel_interplanetary_buys_boards_and_saves_planet(tmp_path, monkeypatch):
+    """20 Nov: two planet slots in the ticket command; the landing planet is persisted."""
+    from jedai.harness.skills import travel as tmod
+    saved = []
+    monkeypatch.setattr(tmod, "save_planet", lambda p: saved.append(p))
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-4820, 4168))      # at Theed Spaceport's terminal
+    s = WorldState(":memory:")
+    res = run(s, "Coronet Starport", to_planet="corellia")
+    assert res.ok, res
+    assert "/purchaseTicket naboo Theed_Spaceport corellia Coronet_Starport single" in world.typed
+    assert "/boardShuttle" in world.typed
+    assert s.position() == ("corellia", -64.0, -4713.0)
+    assert s.get("travel_point") == "Coronet Starport"
+    assert saved == ["corellia"]
+
+
+def test_travel_interplanetary_rejects_a_non_interplanetary_port(tmp_path, monkeypatch):
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-4991, 4072))     # Theed Shuttle B: shuttles only
+    res = run(WorldState(":memory:"), "Coronet Starport", to_planet="corellia")
+    assert res.reason == "port_not_interplanetary"
+    assert {"Theed Spaceport", "Keren Starport"} <= set(res.data["interplanetary_ports"])
+    assert not world.typed                                                    # nothing was typed or walked
+    # dry run names both planets
+    run, _, _ = _travel_rig(tmp_path, monkeypatch, start=(-4820, 4168))
+    res = run(WorldState(":memory:"), "Coronet Starport", to_planet="corellia", dry_run=True)
+    assert res.data["from_planet"] == "naboo" and res.data["to_planet"] == "corellia"
+    assert res.data["command"] == "/purchaseTicket naboo Theed_Spaceport corellia Coronet_Starport single"
+    assert run(WorldState(":memory:"), "Mos Eisley", to_planet="corellia").reason == "unknown_destination"
+
+
+def test_travel_unrecorded_port_interplanetary(tmp_path, monkeypatch):
+    """20 Nov: no recorded terminals anywhere on a new planet — approach the port's own point,
+    and when the game says 'too far', walk a different side of it and retry."""
+    from jedai.harness.skills import travel as tmod
+    saved = []
+    monkeypatch.setattr(tmod, "save_planet", lambda p: saved.append(p))
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-80, -4720), planet="corellia",
+                                purchase_fails_once=True, board_too_far_once=True)
+    s = WorldState(":memory:")
+    res = run(s, "Nashal Starport", to_planet="talus")
+    assert res.ok, res
+    assert "/purchaseTicket corellia Coronet_Starport talus Nashal_Starport single" in world.typed
+    assert world.typed.count("/purchaseTicket corellia Coronet_Starport talus Nashal_Starport single") == 2
+    assert world.typed.count("/boardShuttle") == 2                              # pad out of reach, re-approached
+    assert world.navs == [("route_port", (-78, -4684)), ("route_port", (-55, -4739))]
+    assert s.position() == ("talus", 4457.0, 5352.0)
+    assert saved == ["talus"]
 
 
 
@@ -1074,6 +1140,54 @@ def test_chain_skips_what_isnt_needed_and_stops_at_a_failure(tmp_path):
     res = chain.travel("Keren Starport", start="Theed Shuttle B")
     assert not res.ok and [c[0] for c in calls] == ["mount", "navigate_to"]
     assert chain.travel("Nowhere").reason == "unknown_destination"
+
+
+def test_chain_travel_interplanetary(tmp_path):
+    """20 Nov: a name that is not on the current planet resolves on the others,
+    and the trip departs from the nearest port that flies interplanetary lines."""
+    chain, calls, _ = _chain_rig(tmp_path, pos=(-4820, 4168))             # at Theed Spaceport's terminal
+    res = chain.travel("Coronet Starport")
+    assert res.ok
+    assert [c[0] for c in calls] == ["travel_to", "clean_waypoints"]
+    assert calls[0][1] == {"to": "Coronet Starport", "to_planet": "corellia"}
+
+
+def test_chain_travel_interplanetary_approaches_the_nearest_starport(tmp_path):
+    chain, calls, _ = _chain_rig(tmp_path, pos=(-5200, 4000))             # 415 m from Theed Spaceport
+    res = chain.travel("Coronet Starport")
+    assert res.ok
+    assert [c[0] for c in calls][:3] == ["mount", "navigate_to", "travel_to"]
+    nav = calls[1][1]
+    assert (nav["x"], nav["z"], nav["stop"]) == (-4820, 4168, 5.0) and nav["label"] == "route_theed_spaceport"
+    assert calls[2][1] == {"to": "Coronet Starport", "to_planet": "corellia"}
+
+
+def test_chain_travel_interplanetary_rejects_a_non_interplanetary_start(tmp_path):
+    chain, calls, _ = _chain_rig(tmp_path, pos=(-4991, 4072))             # at Theed Shuttle B (shuttles only)
+    res = chain.travel("Coronet Starport", start="Theed Shuttle B")
+    assert res.reason == "port_not_interplanetary"
+    assert "Theed Spaceport" in res.data["interplanetary_ports"] and not calls
+
+
+def test_chain_travel_explicit_to_planet(tmp_path):
+    chain, calls, _ = _chain_rig(tmp_path, pos=(-4820, 4168))
+    res = chain.travel("Nashal Starport", to_planet="talus")
+    assert res.ok and calls[0][1] == {"to": "Nashal Starport", "to_planet": "talus"}
+    res = chain.travel("Nashal Starport", to_planet="naboo")
+    assert res.reason == "unknown_destination" and res.data["planet"] == "naboo"
+
+
+def test_chain_travel_ambiguous_destination(tmp_path, monkeypatch):
+    import copy
+    from jedai.harness import chain as ch
+    dup = copy.deepcopy(ch.load_world_points())
+    dup["dathomir"]["travel"].append({"name": "Coronet Starport", "x": 100.0, "z": 100.0,
+                                      "height": 5.0, "kind": "starport", "interplanetary": True})
+    monkeypatch.setattr(ch, "load_world_points", lambda: dup)
+    chain, calls, _ = _chain_rig(tmp_path, pos=(-4820, 4168))
+    res = chain.travel("Coronet Starport")
+    assert res.reason == "ambiguous_destination"
+    assert res.data["planets"] == ["corellia", "dathomir"] and not calls
 
 
 def test_old_slain_lines_in_chat_are_not_a_death(monkeypatch):

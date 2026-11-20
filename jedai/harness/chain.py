@@ -244,32 +244,62 @@ class Chain:
             self.step("mount", f"{d:.0f} m to go")          # a failed mount isn't fatal: walk
         return self.step("navigate_to", f"{d:.0f} m to {label} ({x:.0f}, {z:.0f})", x=x, z=z, label=label, stop=stop)
 
-    def travel(self, to: str, start: str | None = None, clean: bool = True, walk_approach: bool = False) -> Result:
+    def travel(self, to: str, start: str | None = None, clean: bool = True, walk_approach: bool = False,
+               to_planet: str | None = None) -> Result:
         """Wherever we are: (clone if dead,) get to a ticket terminal, buy, board, arrive.
         walk_approach=True: approach the terminal on foot, never mount (20 Nov: the Theed Falls water
-        edge trapped a swoop 250 m from its own terminal, while a walk crossed it in 89 s)."""
+        edge trapped a swoop 250 m from its own terminal, while a walk crossed it in 89 s).
+        to_planet: the destination planet (interplanetary, 20 Nov); omitted, `to` is resolved
+        on the current planet, then on the others."""
         planet = self.settings.planet
-        points = load_world_points().get(planet, {}).get("travel", [])
+        all_points = load_world_points()
+        points = all_points.get(planet, {}).get("travel", [])
         ports = load_travel_ports().get(planet, {})
-        dest = match_point(points, to)
-        if dest is None:
-            return Result("failed", "unknown_destination", {"to": to})
+        if to_planet:
+            dest_planet = to_planet
+            dest = match_point(all_points.get(to_planet, {}).get("travel", []), to)
+            if dest is None:
+                return Result("failed", "unknown_destination", {"to": to, "planet": to_planet})
+        else:
+            dest = match_point(points, to)
+            dest_planet = planet
+            if dest is None:
+                hits = {pl: match_point(w.get("travel", []), to)
+                        for pl, w in all_points.items() if pl != planet}
+                hits = {pl: p for pl, p in hits.items() if p is not None}
+                if not hits:
+                    return Result("failed", "unknown_destination", {"to": to})
+                if len(hits) > 1:
+                    return Result("failed", "ambiguous_destination",
+                                  {"to": to, "planets": sorted(hits),
+                                   "use": "travel --to-planet <planet>"})
+                dest_planet = next(iter(hits))
+                dest = hits[dest_planet]
         pos = self._pos()
         if pos is None:
             return Result("failed", "no_position")
-        # the departure port: the one named, else the nearest we know where to stand at
+        # the departure port: the one named, else the nearest we know where to stand at;
+        # off-planet trips depart only from ports that fly interplanetary lines
         known = {n: p for n, p in ports.items() if p.get("terminal") and n != dest["name"]}
+        if dest_planet != planet:
+            known = {n: p for n, p in known.items()
+                     if next((p for p in points if p["name"] == n), {}).get("interplanetary")}
         if start:
             sp = match_point([p for p in points if p["name"] in known], start)
             if sp is None:
+                if start in ports and ports[start].get("terminal"):
+                    return Result("failed", "port_not_interplanetary",
+                                  {"start": start, "to": dest["name"],
+                                   "interplanetary_ports": sorted(known)})
                 return Result("failed", "unknown_start", {"start": start, "known": sorted(known)})
             name = sp["name"]
         else:
             if not known:
-                return Result("failed", "no_recorded_port")
+                return Result("failed", "no_interplanetary_port" if dest_planet != planet else "no_recorded_port")
             name = min(known, key=lambda n: math.hypot(known[n]["terminal"][0] - pos[0], known[n]["terminal"][1] - pos[1]))
         tx, tz = known[name]["terminal"]
-        self.say(f"[chain] travel to {dest['name']} from {name} (terminal at {tx}, {tz}; we're at {pos})")
+        dst_say = f"{dest['name']} ({dest_planet})" if dest_planet != planet else dest["name"]
+        self.say(f"[chain] travel to {dst_say} from {name} (terminal at {tx}, {tz}; we're at {pos})")
         label = "route_" + name.lower().replace(" ", "_").replace("'", "")
         # Already at this port (just arrived, or inside the starport)? Then the
         # travel skill walks to the terminal itself, along the recorded walk if
@@ -286,7 +316,11 @@ class Chain:
             res = self.go_to(tx, tz, label, stop=5.0)
         if not res.ok:
             return res
-        res = self.step("travel_to", f"{name} -> {dest['name']}", to=dest["name"])
+        if dest_planet != planet:
+            res = self.step("travel_to", f"{name} -> {dest['name']} ({dest_planet})",
+                            to=dest["name"], to_planet=dest_planet)
+        else:
+            res = self.step("travel_to", f"{name} -> {dest['name']}", to=dest["name"])
         if res.ok and clean:
             cleaned = self.clean_waypoints("delete the route waypoint")
             if cleaned is not None and not cleaned.ok:

@@ -183,6 +183,15 @@ a new model) is an escalation (4c), with the full write-up in `docs/proposals/<t
   then the same with `--apply`, and journal it.
 - **Vehicles and terrain:** a swoop can't get over a river's edge where feet can. Near water
   or steep ground use `--walk` (`go.py --boot travel "<port>" --walk`, `goto ... --walk`).
+- **Trust position over the OCR'd distance when they disagree.** The waypoint panel's
+  distance column is OCR'd and the digit model misreads it (open escalation). A run can
+  end `no_waypoint` even though the bot is already standing at the target: check
+  `dist_to_target` in the result (position-derived, reliable). If it's at/below the stop
+  distance, the bot has effectively arrived — don't re-drive the same approach. Enter by a
+  different path instead: from within ~40 m of a port, plain `travel "<port>"` short-circuits
+  to `at_the_port` and the travel skill walks the last few metres on foot (20 Nov: the bot
+  was 6.7 m from Theed Spaceport's terminal, the panel read 13 m as 77 m, `no_waypoint`; a
+  plain `travel` re-run then bought + boarded in 75 s).
 
 ## 7. Where things are
 

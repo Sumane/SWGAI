@@ -27,6 +27,7 @@ import shutil
 import time
 from pathlib import Path
 
+from ...config import save_planet
 from ...data import load_travel_ports, load_world_points
 from ...navigation.route import RouteFollower
 from ..skill import Result, Skill
@@ -159,9 +160,10 @@ class TravelTo(Skill):
         state.set("mounted", False)
 
     # -- the two commands ------------------------------------------------------------
-    def _purchase(self, planet, src, dst, tries=3):
-        """Type /purchaseTicket until the 'Ticket purchase complete' box shows; click its OK."""
-        cmd = f"/purchaseTicket {planet} {cmd_name(src)} {planet} {cmd_name(dst)} single"
+    def _purchase(self, src_planet, src, dst_planet, dst, tries=3):
+        """Type /purchaseTicket until the 'Ticket purchase complete' box shows; click its OK.
+        The two planet slots may differ: interplanetary tickets (20 Nov)."""
+        cmd = f"/purchaseTicket {src_planet} {cmd_name(src)} {dst_planet} {cmd_name(dst)} single"
         for n in range(tries):
             self.runner.keys.chat(cmd)
             for _ in range(4):
@@ -194,8 +196,10 @@ class TravelTo(Skill):
         # 16 Nov screenshot: OK is 214 px right of and 94 px below the message's top-left corner
         return int(msg[0] + 214 * sx), int(msg[1] + 94 * sy)
 
-    def _board(self, start, dest, wait_s):
-        """Type /boardShuttle until the position jumps to the destination. Returns (pos, error)."""
+    def _board(self, start, dest, wait_s, on_too_far=None):
+        """Type /boardShuttle until the position jumps to the destination. Returns (pos, error).
+        on_too_far: at an unrecorded port the shuttle pad isn't mapped; if the game says the
+        shuttle is out of reach, call it to walk a different side of the port, then retry."""
         t0, n = self.clock(), 0
         while self.clock() - t0 < wait_s:
             n += 1
@@ -223,23 +227,51 @@ class TravelTo(Skill):
                     continue
             for bad in ("no ticket", "too far from the shuttle", "no shuttle nearby", "riding on a pet"):
                 if find_text(boxes, bad) is not None:
+                    if bad == "too far from the shuttle" and on_too_far is not None:
+                        print(f"[travel] shuttle out of reach (try {n}): walking a different side of the port")
+                        on_too_far()
+                        continue
                     return None, bad.replace(" ", "_")
             print(f"[travel] not boarded yet (try {n}): waiting for the shuttle")
             self.sleep(15.0)
         return None, "shuttle_wait_timeout"
 
+    def _approach_port(self, point: dict, n: int):
+        """Unrecorded port (20 Nov: no recorded terminal walks on a new planet): drive to a
+        spot around the port's own point, from a different side on every attempt n — the
+        ticket terminal sits inside the building, near the point. Returns the new position."""
+        h = self.settings.raw.get("harness", {})
+        ang = 0.4 + n * math.pi / 2
+        rx = round(point["x"] + 30.0 * math.cos(ang))
+        rz = round(point["z"] + 30.0 * math.sin(ang))
+        self.runner.keys.chat(h["waypoint_command"].format(x=rx, z=rz, label="route_port"))
+        self.sleep(float(h.get("waypoint_settle_s", 1.5)))
+        pos0 = self._raw_pos()
+        expect = math.hypot(rx - pos0[0], rz - pos0[1]) if pos0 else None
+        try:
+            outcome = self.runner.navigate(target_name="route_port", expect_dist=expect,
+                                           target_xz=(rx, rz), stop_dist=10.0)
+        finally:
+            self.runner.keys.release_all()
+        new = self._raw_pos()
+        print(f"[travel] approach {n} of an unrecorded port: {outcome}, now at {new}")
+        return new if new is not None else pos0
+
     # -- the skill ------------------------------------------------------------------
-    def run(self, state, to: str, dry_run: bool = False, **_) -> Result:
+    def run(self, state, to: str, dry_run: bool = False, to_planet: str | None = None, **_) -> Result:
         h = self.settings.raw.get("harness", {})
         planet = self.settings.planet
+        dst_planet = to_planet or planet
         points = self.wp.get(planet, {}).get("travel", [])
+        dst_points = self.wp.get(dst_planet, {}).get("travel", []) if dst_planet != planet else points
         if self._dir().exists():
             for f in self._dir().glob("[0-9][0-9]_*"):
                 f.unlink()
         self._step, self.anomalies = 0, []
-        dest = match_point(points, to)
+        dest = match_point(dst_points, to)
         if dest is None:
-            return Result("failed", "unknown_destination", {"to": to, "known": [p["name"] for p in points]})
+            return Result("failed", "unknown_destination",
+                          {"to": to, "planet": dst_planet, "known": [p["name"] for p in dst_points]})
         pos = self._raw_pos()
         if pos is None:
             return Result("failed", "no_position")
@@ -248,23 +280,45 @@ class TravelTo(Skill):
             return Result("failed", "not_at_a_travel_point", {"pos": pos})
         if src["name"] == dest["name"]:
             return Result("ok", "already_there", {"at": src["name"]})
+        inter = dst_planet != planet
+        if inter:
+            if not src.get("interplanetary"):
+                return Result("failed", "port_not_interplanetary",
+                              {"from": src["name"], "to_planet": dst_planet,
+                               "interplanetary_ports": [p["name"] for p in points if p.get("interplanetary")]})
         port = self.ports.get(planet, {}).get(src["name"], {})
-        plan = {"from": src["name"], "to": dest["name"], "pos": pos, "port_known": bool(port),
-                "command": f"/purchaseTicket {planet} {cmd_name(src['name'])} {planet} {cmd_name(dest['name'])} single"}
-        print(f"[travel] {src['name']} -> {dest['name']} (standing at {pos}, port {'known' if port else 'NOT recorded'})")
+        plan = {"from": src["name"], "to": dest["name"], "from_planet": planet, "to_planet": dst_planet,
+                "pos": pos, "port_known": bool(port),
+                "command": f"/purchaseTicket {planet} {cmd_name(src['name'])} {dst_planet} {cmd_name(dest['name'])} single"}
+        print(f"[travel] {src['name']} ({planet}) -> {dest['name']} ({dst_planet}) "
+              f"(standing at {pos}, port {'known' if port else 'NOT recorded'})")
         if dry_run:
             return Result("ok", "dry_run", plan)
         self._on_foot(state)
         self.runner.keys.release_all()
 
-        # 1. to the ticket terminal (8 m)
-        pos, err = self._go_to(pos, port.get("terminal"), port.get("to_terminal"), "terminal", 5.0)
-        if err:
-            self._look(err)
-            self._anomaly(err, **plan)
-            return Result("failed", err, {**plan, "anomalies": self.anomalies})
-        # 2. buy
-        ok, why = self._purchase(planet, src["name"], dest["name"])
+        # 1. to the ticket terminal (8 m) — a recorded spot and walk, or, at an unrecorded
+        #    port, drive to the port's own point (the terminal is inside, near it)
+        if port.get("terminal"):
+            pos, err = self._go_to(pos, port.get("terminal"), port.get("to_terminal"), "terminal", 5.0)
+            if err:
+                self._look(err)
+                self._anomaly(err, **plan)
+                return Result("failed", err, {**plan, "anomalies": self.anomalies})
+        else:
+            d0 = math.hypot(pos[0] - src["x"], pos[1] - src["z"])
+            if d0 > 60:
+                pos = self._approach_port(src, 0)
+
+        # 2. buy (at an unrecorded port, "too far from the terminal" means: walk a different
+        #    side of the port and try again)
+        ok, why = self._purchase(planet, src["name"], dst_planet, dest["name"])
+        if not ok and "too far from the terminal" in (why or "") and not port.get("terminal"):
+            for n in (1, 2):
+                pos = self._approach_port(src, n)
+                ok, why = self._purchase(planet, src["name"], dst_planet, dest["name"])
+                if ok:
+                    break
         if not ok:
             self._anomaly("purchase_failed", why=why, **plan)
             return Result("failed", "purchase_failed", {**plan, "why": why, "anomalies": self.anomalies})
@@ -274,15 +328,24 @@ class TravelTo(Skill):
             self._look(err)
             self._anomaly(err, **plan)
             return Result("failed", err, {**plan, "ticket_bought": True, "anomalies": self.anomalies})
-        # 4. board
-        new, err = self._board(pos, dest, float(h.get("shuttle_wait_s", 420)))
+        # 4. board (at an unrecorded port, re-approach from another side if the pad is out of reach)
+        board_n = {"n": 0}
+
+        def _board_approach():
+            board_n["n"] += 1
+            self._approach_port(src, 2 + board_n["n"])
+
+        on_far = _board_approach if not port.get("board") else None
+        new, err = self._board(pos, dest, float(h.get("shuttle_wait_s", 420)), on_too_far=on_far)
         if err:
             self._anomaly("board_" + err, **plan)
             return Result("failed", "board_" + err, {**plan, "ticket_bought": True, "anomalies": self.anomalies})
         gate = getattr(self.runner, "coord_gate", None)
         if gate is not None and hasattr(gate, "reset"):
             gate.reset()
-        state.set_position(planet, new[0], new[1])
+        state.set_position(dst_planet, new[0], new[1])
+        if inter:
+            save_planet(dst_planet)
         state.set("travel_point", dest["name"])
-        print(f"[travel] arrived at {dest['name']} {new}")
+        print(f"[travel] arrived at {dest['name']} ({dst_planet}) {new}")
         return Result("ok", "", {**plan, "arrived": new})

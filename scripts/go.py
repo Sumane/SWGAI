@@ -5,6 +5,7 @@ a step fails; if we're dead then, the clone is taken and the run stops.
 
     python scripts/go.py travel "Keren Starport"                    # from the nearest port we know
     python scripts/go.py travel "Keren Starport" --from "Theed Shuttle B"
+    python scripts/go.py travel "Coronet Starport" --to-planet corellia   # interplanetary
     python scripts/go.py goto -4991 4072                            # just get somewhere (outdoors)
     python scripts/go.py recover                                    # clone and walk out, if dead
     python scripts/go.py find mission --dry-run                     # /tar mission and report what's there and how far
@@ -37,6 +38,8 @@ def main():
     sub = ap.add_subparsers(dest="goal", required=True)
     sub.add_parser("boot")
     t = sub.add_parser("travel"); t.add_argument("to"); t.add_argument("--from", dest="start")
+    t.add_argument("--to-planet", dest="to_planet", default=None,
+                   help="destination planet (interplanetary); omit to resolve on the current planet")
     t.add_argument("--walk", action="store_true", help="walk the terminal approach, never mount")
     g = sub.add_parser("goto"); g.add_argument("x", type=float); g.add_argument("z", type=float)
     g.add_argument("--stop", type=float, default=5.0)
@@ -97,7 +100,7 @@ def main():
         elif a.goal == "boot":
             res = booted
         elif a.goal == "travel":
-            res = chain.travel(a.to, start=a.start, walk_approach=a.walk)
+            res = chain.travel(a.to, start=a.start, walk_approach=a.walk, to_planet=a.to_planet)
         elif a.goal == "find":
             res = chain.find(a.what, dry_run=a.dry_run)
         elif a.goal == "mission":

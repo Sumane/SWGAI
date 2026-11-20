@@ -126,4 +126,24 @@ def load_settings(local_file: str | os.PathLike | None = None) -> Settings:
     return Settings(data)
 
 
+def save_planet(planet: str, local_file: str | os.PathLike | None = None) -> Path:
+    """Persist which planet the character is on (20 Nov: interplanetary travel).
+
+    Writes `game.planet` into the local override (settings.local.yaml, not in git),
+    so every later run — settings.planet, nav meshes, badge lists — starts on the
+    planet the character actually is. Other overrides in the file are preserved."""
+    local = local_file or os.environ.get("JEDAI_SETTINGS") or LOCAL_FILE
+    local = resolve_path(local)
+    existing = {}
+    if local.exists():
+        with open(local) as f:
+            existing = yaml.safe_load(f) or {}
+    data = _deep_merge(existing, {"game": {"planet": planet}})
+    local.parent.mkdir(parents=True, exist_ok=True)
+    with open(local, "w") as f:
+        yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+    print(f"[config] planet saved: {planet} ({local})")
+    return local
+
+
 settings = load_settings()
