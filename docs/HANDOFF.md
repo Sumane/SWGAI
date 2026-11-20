@@ -33,8 +33,13 @@ character to Jedi, by looking at the screen and pressing keys like a player.
 - Store the speeder after every dismount. Mount only beyond 150 m; get off
   within 50 m of a target that needs a close stop.
 - Start of every run: drop held missions, then delete ALL active waypoints
-  ("a fresh start on whatever is the current objective"). If that fails after
-  4 tries, stop and escalate (`data/live/escalations/`) for the 27B to fix.
+  ("a fresh start on whatever is the current objective"). Exception (20 Nov,
+  Marc: "continue from mid-way"): a delivery that died mid-run stays held —
+  `state.mission_resume` remembers the leg, the next run re-reads the datapad
+  (resume_of), keeps the mission through start (resume_keep — for every goal,
+  not just deliver), and re-enters it at the leg it died at. If the cleanup
+  fails after 4 tries, stop and escalate (`data/live/escalations/`) for the
+  27B to fix.
 - Dead check only when actually dead (clone window).
 - Can't get into a cell = blocked at once; repeated failures in a place make it
   dearer and dearer (no mindless loops). Can't reach a target = revert to D*.

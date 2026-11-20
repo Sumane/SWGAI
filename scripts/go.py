@@ -85,7 +85,7 @@ def main():
             # still held on the datapad, don't drop it: start() keeps it and deliver() resumes it.
             # Every goal keeps it (goto/travel included, 20 Nov: a goto run dropped one).
             if a.goal != "recover":
-                resume = chain.resume_keep(a.goal, a.dry_run)
+                resume = chain.resume_keep(a.goal, getattr(a, "dry_run", False))
             blocked = chain.start(keep_missions=[resume["title"]] if resume else ()) \
                 if a.goal != "recover" else None
         if booted is not None and not booted.ok:
