@@ -102,6 +102,8 @@ class DStarLite:
         self.cost_prior_blocked = cost_prior_blocked
         self._prior_cache = {}
         self._penalty = {}        # node -> extra cost from failed tries near it (add_penalty)
+        self._slow = {}           # node -> extra cost: slow ground, e.g. a hillside (note_slow)
+        self.cost_slow_max = 8.0  # the slowest ground costs at most this much extra per cell
         self.planet     = planet
         self.resolution = resolution
         self.cost_clear      = cost_clear
@@ -209,6 +211,9 @@ class DStarLite:
         )
         for cell in cells:
             self._cell_states[(cell["cx"], cell["cz"])] = cell["state"]
+        if hasattr(self.db, "get_slow_in_region"):
+            for cell in self.db.get_slow_in_region(self.planet, min_wx, max_wx, min_wz, max_wz, self.resolution):
+                self._slow[(cell["cx"], cell["cz"])] = self.slow_cost(cell["ratio"])
 
     # ------------------------------------------------------------------
     # D* Lite core
@@ -287,6 +292,8 @@ class DStarLite:
                 base = (self.cost_clear + (1.0 - f) * 10.0) if f >= 0.5 else self.cost_prior_blocked
         # every failed try near here has made this cell dearer (add_penalty)
         base += self._penalty.get(to_node, 0.0)
+        # slow ground (a hill): dearer by how slow, never a wall (20 Nov)
+        base += self._slow.get(to_node, 0.0)
         # Diagonal movement costs sqrt(2) more
         if from_node[0] != to_node[0] and from_node[1] != to_node[1]:
             return base * math.sqrt(2)
@@ -409,6 +416,23 @@ class DStarLite:
         if self._cell_states.get(node, UNEXPLORED) in (BLOCKED, SUSPECT):
             return
         self.note_cell(wx, wz, SUSPECT)
+
+    def slow_cost(self, ratio: float) -> float:
+        """Extra cost per cell for ground crossed at `ratio` x full speed: the time it takes
+        beyond a clear cell (1/ratio - 1), capped so a hill is never priced like a wall."""
+        ratio = max(0.01, min(1.0, float(ratio)))
+        return min(self.cost_slow_max, self.cost_clear * (1.0 / ratio - 1.0))
+
+    def note_slow(self, wx: float, wz: float, ratio: float):
+        """The bot crossed this cell slowly (a hill): price it, replan lazily. Saved by the caller."""
+        node = (world_to_cell(wx, self.resolution), world_to_cell(wz, self.resolution))
+        extra = self.slow_cost(ratio)
+        if abs(self._slow.get(node, 0.0) - extra) < 0.25:
+            return
+        self._slow[node] = extra
+        if self._goal is not None and self._start is not None:
+            self._update_vertex(node)
+            self._dirty = True
 
     def add_penalty(self, wx: float, wz: float, radius_m: float, amount: float):
         """

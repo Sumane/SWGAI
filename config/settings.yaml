@@ -127,6 +127,21 @@ navigation:
   heading_min_move_m: 3.0       # heading from moves at least this long (coords are whole metres)
   grind_window_s: 6.0           # moving but covered less than grind_min_m in this long = stuck
   grind_min_m: 8.0              #   (the game slides you along walls, so speed alone misses it)
+  # 20 Nov (Marc): walking up a hill is slow, and slow was read as stuck (hillside marked
+  # blocked, D* routed away). Slow but steady progress the way it's going, or uphill, is
+  # slow ground: priced by D* (planner.cost_slow_max), never a wall.
+  slow_terrain:
+    enabled: true
+    min_progress_m: 2.0         # covered at least this in grind_window_s (else: really stuck)
+    align_deg: 40.0             # ...within this angle of where it's heading (sliding along a wall isn't)
+    climb_min_m: 1.0            # ...or climbed this much (HUD height) in that window
+    slow_below_ratio: 0.6       # slower than this x full speed = slow ground (remembered for D*)
+    switchback: true            # zig-zag up steep climbs on foot
+    switchback_below_ratio: 0.25
+    switchback_after_s: 10.0    # slow this long first
+    switchback_deg: 35.0        # angle off the line, alternating sides
+    switchback_s: 6.0           # length of each leg
+    switchback_leg_m: 25.0
 
   # Target estimate: trilateration from (position, distance) readings every few metres
   estimate_spacing_m: 5.0       # take a reading every this many metres
@@ -177,6 +192,7 @@ planner:
   navmesh_prior_dir: data/navmesh_priors
   cost_prior_blocked: 500.0     # unexplored cell the navmesh says is mostly not walkable: a wall in all but name (was 30)
   cost_suspect: 15.0            # a cell bumped into once
+  cost_slow_max: 8.0            # slow ground (hill): extra cost per cell = 1/speed ratio - 1, capped here
   resolution_m: 2               # D* / map cell size (was 5: one bump walled off narrow stairs)
   search_radius_m: 150.0        # D* goal ("carrot") at most this far ahead (2 m cells: keep it small)
   bound_margin_m: 200.0         # D* searches the start-goal box plus this much round it (room to go round long walls)

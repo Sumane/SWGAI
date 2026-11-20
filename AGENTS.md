@@ -47,6 +47,13 @@ waypoints). A run prints a numbered list of steps with `ok` / `failed <reason>` 
 Do not send keys or clicks to the game yourself (no xdotool, no writing to the command
 channel). If a skill can't do something, that's a missing skill: write it up (section 6).
 
+**Failures are yours to debug, and the screenshots are the evidence.** When a run fails,
+open the step screenshots in order — `data/live/<skill>/` and `data/debug_logs/<run>/shots/`
+with their OCR json — and work out which step went wrong and *why* (what's on the screen:
+terrain, a window in the way, a misread row). The console log tells you *what* failed; only
+the pictures tell you why. (Marc, 20 Nov: a "stuck against a wall" that was really "walking
+too slowly up a hill, D* marking the slow cells blocked" is only visible in the shots.)
+
 ## 3. Hard rules (never break these)
 
 1. **Credentials.** Never read `~/.config/jedai/`. Logging in is `keys.type_secret()`, done by
@@ -55,8 +62,17 @@ channel). If a skill can't do something, that's a missing skill: write it up (se
    NPC names). Not server internals (spawn tables, enemy positions, live telemetry). The navmesh
    is the one allowed exception. Reading Core3 source to learn how a *command* works is fine.
 3. **Stay in cities. No combat.** Delivery missions only, until combat is built.
-4. **No mindless loops.** The same failure twice in a row with nothing changed: escalate it
-   and move on to other work (4c). Never retry the same thing more than 3 times in a session.
+4. **No mindless loops. Struggling to get somewhere? Find another way.** (Marc, 20 Nov: "find
+   another way, rather than trying the same thing over and over.") A method gets **two tries**.
+   If the same route / command / approach fails twice, the next attempt must be **different**:
+   - another route: `goto` an intermediate point first, or come at it from another side;
+   - another way of moving: on foot (`--walk`) instead of the swoop, or the other way round;
+   - another kind of travel: a shuttle or starport instead of a long walk;
+   - another target that does the same job: a different terminal, NPC, port or badge;
+   - later: leave it, do other work, come back after the next objective.
+   Write in the journal what you tried and why the next attempt is different. Three different
+   methods failed: escalate it (4c) and move on. Never repeat the same thing more than 3 times
+   in a session.
 5. **Failures are data.** Skills already save screenshots and OCR to `data/live/anomalies/`.
    Never delete evidence.
 6. **Don't touch Marc's processes.** Never stop `llama-server` (that is you), Sunshine, or
@@ -147,6 +163,26 @@ evidence (file + pixel coordinates), a proposed fix and your confidence.
 Fixing code yourself is allowed, on a branch, with a test that reproduces the problem, and
 only when the cause is clear from the evidence. Anything bigger (a new skill, a rule change,
 a new model) is an escalation (4c), with the full write-up in `docs/proposals/<topic>.md`.
+
+**Lessons from 20 Nov (keep to these):**
+- **Time-box a puzzle: 20 minutes.** No new evidence after 20 minutes on one question?
+  Write down what you know and what you ruled out, escalate it, and go back to the objective.
+- **Check your own runs first.** Before suspecting "another process": list what you started
+  (your journal, `pgrep -af scripts/go.py`, your background jobs). On 20 Nov the
+  "unexplained" runs were the agent's own.
+- **One bot run at a time.** Before starting a `go.py` run, check none is running
+  (`pgrep -af scripts/go.py`) and that any background job of yours has finished.
+- **Journal times come from the clock**, never from memory: `date +%H:%M`.
+- **Black screenshots, or "Read-only file system" under `~/jedai-data`** = the session is
+  sandboxed, not a dead game. Say so to Marc (he switches it with `/permission
+  danger-full-access`); don't debug the game for it.
+- **Slow is not stuck.** Climbing a hill on foot is slow; the navigator now treats steady
+  slow progress as slow ground (`navigation.slow_terrain`), not a wall. If a run still marks
+  walls that aren't there (check the run's `events.jsonl` / shots), undo them:
+  `python scripts/clear_marks.py --since "YYYY-MM-DD HH:MM" --near X Z RADIUS` (dry run),
+  then the same with `--apply`, and journal it.
+- **Vehicles and terrain:** a swoop can't get over a river's edge where feet can. Near water
+  or steep ground use `--walk` (`go.py --boot travel "<port>" --walk`, `goto ... --walk`).
 
 ## 7. Where things are
 

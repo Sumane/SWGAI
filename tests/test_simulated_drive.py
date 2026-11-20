@@ -26,7 +26,7 @@ def load_settings(**kw):
     return legacy_mode(_load_settings(**kw))
 from jedai.navigation import navigator as nav_mod, runner as runner_mod
 from jedai.navigation.runner import NavigationRunner
-from jedai.navigation.grid_db import BLOCKED
+from jedai.navigation.grid_db import BLOCKED, SUSPECT
 from jedai.perception.hud import Waypoint
 
 ARROWS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
@@ -47,8 +47,12 @@ class World:
     SPEED, TURN = 16.0, math.radians(120)    # m/s, rad/s
     MOUNTED_SPEED = 16.0
 
-    def __init__(self, clock, target, walls=(), right_is_clockwise=True, mounted_lag_s=0.0):
+    def __init__(self, clock, target, walls=(), right_is_clockwise=True, mounted_lag_s=0.0, slopes=()):
         self.clock, self.target, self.walls = clock, target, walls
+        # Hills: (x0, z0, x1, z1, grade), uphill towards +x. Walking straight up a hill
+        # is slow; across it, faster (so a zig-zag gains height quicker), as in SWG.
+        self.slopes = slopes
+        self.y = 0.0
         self.right = -1 if right_is_clockwise else 1     # yaw change when RIGHT is held
         self.x = self.z = 0.0
         self.yaw = math.pi / 2               # facing +Z ("north"), target is east
@@ -60,6 +64,20 @@ class World:
 
     def blocked(self, x, z):
         return any(x0 <= x <= x1 and z0 <= z <= z1 for x0, z0, x1, z1 in self.walls)
+
+    def grade(self, x, z):
+        for x0, z0, x1, z1, g in self.slopes:
+            if x0 <= x <= x1 and z0 <= z <= z1:
+                return g
+        return 0.0
+
+    def slope_factor(self, x, z, sx, total):
+        """Speed factor on a hill: the steeper the climb along the direction of travel, the slower."""
+        g = self.grade(x, z)
+        if not g or total <= 0:
+            return 1.0
+        up = max(0.0, sx / (abs(total) + 1e-9))           # cos of the angle to straight uphill (+x)
+        return max(0.06, 1.0 - 5.5 * g * up)
 
     def step(self):
         dt, self.last = self.clock.t - self.last, self.clock.t
@@ -76,7 +94,10 @@ class World:
             n = max(1, int(math.ceil(total)))
             for _ in range(n):
                 sx, sz = math.cos(self.yaw) * total / n, math.sin(self.yaw) * total / n
+                f = self.slope_factor(self.x, self.z, sx, total / n)
+                sx, sz = sx * f, sz * f
                 if not self.blocked(self.x + sx, self.z + sz):
+                    self.y += self.grade(self.x, self.z) * sx
                     self.x, self.z = self.x + sx, self.z + sz
                 elif self.slide and abs(sx) > 0.2 * abs(total / n) and not self.blocked(self.x + sx, self.z):
                     self.x += sx          # slide along a wall, like the game does
@@ -166,7 +187,7 @@ class SimHud:
 
     def read_coords(self, frame):
         x, z = self.w.reported_position()
-        return float(round(x)), 0.0, float(round(z))     # the HUD shows whole metres
+        return float(round(x)), float(round(self.w.y)), float(round(z))     # the HUD shows whole metres
 
     def waypoints(self, frame, should_stop=None):
         return iter([Waypoint("Theed Starport", self._distance(), (0, 0), self.w.arrow())])
@@ -606,3 +627,87 @@ def test_pocket_on_foot_is_sealed_and_left_the_way_it_came(tmp_path, monkeypatch
     key = [ln for ln in out.splitlines() if any(w in ln for w in ("BACKTRACK", "Backed out", "off-limits", "trapped", "AREA", "no route"))]
     assert world.dist() <= s.nav.get("stop_dist_on_foot", 10) + 2, f"ended {world.dist()}m away ({r._end_reason})\n" + "\n".join(key[:60])
     assert "trapped" not in out
+
+
+# ---------------------------------------------------------------------------
+# 20 Nov (Marc): walking up a hill is slow, and slow was read as stuck. The
+# grinding check (< 8 m in 6 s) and the stop check (< 10% of max speed) marked
+# the hillside blocked, and D* routed away from the only way up.
+# ---------------------------------------------------------------------------
+
+def _hill_run(tmp_path, monkeypatch, grade, minutes=25):
+    hill = ((80, -400, 220, 400, grade),)        # a long hillside: going round it is a big detour
+    world = World(Clock(), target=(300.0, 0.0), right_is_clockwise=True, slopes=hill)
+    world.SPEED = 10.5
+    clock = world.clock
+    for mod in (nav_mod, runner_mod):
+        monkeypatch.setattr(mod.time, "time", clock.time)
+        monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+    answers = iter(["", "0"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    s = _load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    s.raw["navigation"]["right_turn_sign"] = -1
+    s.raw["navigation"]["default_vehicle"] = "running"
+    s.raw["navigation"]["standing_turn_deg_s"] = 100.0
+    s.raw["harness"]["mount_key"] = ""
+    monkeypatch.setattr(runner_mod.NavigationRunner, "_navmesh_prior", lambda self, p: (lambda wx, wz: 1.0))
+    r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=SlowScreen(world, clock))
+    r.vel_tracker._clock = clock.time
+    r.apply_vehicle("running")
+    r.should_stop = lambda: clock.t > 1000 + 60 * minutes
+    walls_marked = []
+    real_mark = r.navigator.mark
+    def spy(wx, wz, state, replan_now=False):
+        ok = real_mark(wx, wz, state, replan_now)
+        if ok and state in (BLOCKED, SUSPECT) and 80 <= wx <= 220:
+            walls_marked.append((round(wx), round(wz), state))
+        return ok
+    r.navigator.mark = spy
+    t0 = clock.t
+    r.navigate()
+    return s, r, world, walls_marked, clock.t - t0
+
+
+@pytest.mark.parametrize("grade", [0.16, 0.17], ids=["steep", "steeper"])
+def test_slow_climb_is_not_a_wall(tmp_path, monkeypatch, grade):
+    s, r, world, walls_marked, took = _hill_run(tmp_path, monkeypatch, grade)
+    assert world.dist() <= s.nav.get("stop_dist_on_foot", 10) + 2, f"ended {world.dist()}m away ({r._end_reason})"
+    assert not walls_marked, f"hillside marked as wall: {walls_marked[:10]}"
+    assert world.y > 15, "never climbed the hill"
+
+
+def test_slow_hillside_is_remembered_as_slow_not_blocked(tmp_path, monkeypatch):
+    s, r, world, walls_marked, took = _hill_run(tmp_path, monkeypatch, 0.16)
+    from jedai.navigation.grid_db import NavDatabase
+    db = NavDatabase(str(tmp_path / "nav.db"))
+    slow = db.get_slow_in_region("naboo", 80, 220, -400, 400, r.planner.resolution) if r.planner else []
+    assert slow, "the slow hillside wasn't recorded"
+    assert all(c["ratio"] < 0.6 for c in slow)
+
+
+def test_hill_and_real_wall_still_detects_the_wall(tmp_path, monkeypatch):
+    """Slow on a hill must not hide a real wall: pushing into one makes no progress."""
+    hill = ((80, -400, 220, 400, 0.16),)
+    wall = ((150, -60, 160, 60),)                    # a wall on the hillside, the navmesh doesn't know it
+    world = World(Clock(), target=(300.0, 0.0), walls=wall, right_is_clockwise=True, slopes=hill)
+    world.SPEED = 10.5
+    clock = world.clock
+    for mod in (nav_mod, runner_mod):
+        monkeypatch.setattr(mod.time, "time", clock.time)
+        monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+    answers = iter(["", "0"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    s = _load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    s.raw["navigation"]["right_turn_sign"] = -1
+    s.raw["navigation"]["default_vehicle"] = "running"
+    s.raw["navigation"]["standing_turn_deg_s"] = 100.0
+    s.raw["harness"]["mount_key"] = ""
+    monkeypatch.setattr(runner_mod.NavigationRunner, "_navmesh_prior", lambda self, p: (lambda wx, wz: 1.0))
+    r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=SlowScreen(world, clock))
+    r.vel_tracker._clock = clock.time
+    r.apply_vehicle("running")
+    r.should_stop = lambda: clock.t > 1000 + 60 * 30
+    r.navigate()
+    assert world.dist() <= s.nav.get("stop_dist_on_foot", 10) + 2, f"ended {world.dist()}m away ({r._end_reason})"

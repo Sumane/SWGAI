@@ -94,6 +94,12 @@ class Navigator:
         self._pen_planner = None
         self._pushes = []                  # (pos, heading) each time it got stuck here
         self._stuck_hist = deque(maxlen=200)   # (time, pos, heading) of every stuck
+        # Slow ground (20 Nov): (time, pos, height) of recent ticks, when slow going started,
+        # cells already recorded as slow this run, and the side of the next zig-zag leg
+        self._motion = deque()
+        self._slow_since = None
+        self._slow_noted = set()
+        self._zig, self._last_zig_t = 1, 0.0
 
     @property
     def mounted(self) -> bool:
@@ -106,6 +112,8 @@ class Navigator:
         self.state = self.MOVING
         self._stop_ticks = 0
         self._pos_hist = deque()
+        self._motion = deque()
+        self._slow_since = None
         self._recal_candidates = []
         self._recal_visited = set()
         self._recal_origin = None
@@ -832,9 +840,21 @@ class Navigator:
 
         if self.state == self.MOVING:
             held = now >= self._no_stuck_until
+            # 20 Nov (Marc): walking up a hill is slow, and slow was read as stuck: the
+            # hillside got marked blocked and D* routed away from the only way up. Slow but
+            # steady progress the way it's going (or uphill) is slow ground, not a wall.
+            self._note_motion(pos, now)
+            slow = self._slow_progress(now) if held else None
+            if slow is not None:
+                self._on_slow_ground(pos, now, *slow)
+            elif self._slow_since is not None and now - self._slow_since > 1.0:
+                self._slow_since = None
             if not held:
                 # the runner let go of FORWARD itself (stepping in the last metres, counting
                 # arrival readings): slow isn't a bump, so nothing gets marked (Marc, 16 Nov)
+                self._stop_ticks = 0
+                self._pos_hist.clear()
+            elif slow is not None:
                 self._stop_ticks = 0
                 self._pos_hist.clear()
             elif speed_pct < self.cfg["stop_speed_ratio"]:
@@ -844,7 +864,7 @@ class Navigator:
                     return self._enter_recal(pos)
             else:
                 self._stop_ticks = 0
-            if held and self._grinding(pos):
+            if held and slow is None and self._grinding(pos):
                 print("\n[NAV] Moving but getting nowhere (grinding along a wall?)")
                 self._mark_grind_wall(self._grind_track)
                 return self._enter_recal(pos)
@@ -945,6 +965,128 @@ class Navigator:
         """The runner isn't holding FORWARD: don't read slow as stuck for this long."""
         self._no_stuck_until = max(self._no_stuck_until, time.time() + secs)
         self._stop_ticks = 0
+
+    # ------------------------------------------------------------------
+    # Slow ground: hills (20 Nov)
+    # ------------------------------------------------------------------
+    def _slow_cfg(self) -> dict:
+        return self.cfg.get("slow_terrain") or {}
+
+    def _height(self):
+        p = getattr(self.r, "player", None)
+        try:
+            return float(p[1]) if p is not None and p[1] is not None else None
+        except (TypeError, IndexError, ValueError):
+            return None
+
+    def _note_motion(self, pos, now):
+        if pos is None:
+            return
+        win = float(self.cfg.get("grind_window_s", 6.0))
+        self._motion.append((now, pos, self._height()))
+        while self._motion and now - self._motion[0][0] > 3.0 * win:
+            self._motion.popleft()
+
+    def _slow_progress(self, now):
+        """
+        (speed ratio, metres climbed) when the bot is moving slowly but surely over the last
+        grind_window_s: at least min_progress_m covered, and either the way it means to go
+        (within align_deg of its D* waypoint / target) or uphill by climb_min_m. None otherwise.
+
+        Sliding along a wall goes sideways (not aligned) or back and forth (no net progress),
+        and pushing into one makes no progress at all, so those are still stuck.
+        """
+        st = self._slow_cfg()
+        if not st.get("enabled", True):
+            return None
+        win = float(self.cfg.get("grind_window_s", 6.0))
+        m = [e for e in self._motion if now - e[0] <= win]
+        if len(m) < 3 or now - m[0][0] < 0.8 * win:
+            return None
+        (t0, p0, _h0), (t1, p1, _h1) = m[0], m[-1]
+        dx, dz = p1[0] - p0[0], p1[1] - p0[1]
+        net = math.hypot(dx, dz)
+        if net < float(st.get("min_progress_m", 2.0)):
+            return None
+        heights = [h for _t, _p, h in m if h is not None]
+        climb = 0.0
+        if len(heights) >= 3:
+            k = max(1, len(heights) // 3)
+            first, last = sorted(heights[:k]), sorted(heights[-k:])
+            climb = last[len(last) // 2] - first[len(first) // 2]
+        aligned = False
+        goal = self.last_waypoint
+        if goal is None and self.target_wx is not None:
+            goal = (self.target_wx, self.target_wz)
+        if goal is not None:
+            gx, gz = goal[0] - p0[0], goal[1] - p0[1]
+            gn = math.hypot(gx, gz)
+            if gn > 1.0:
+                aligned = (dx * gx + dz * gz) / (net * gn) >= math.cos(math.radians(float(st.get("align_deg", 40.0))))
+        climbing = climb >= float(st.get("climb_min_m", 1.0))
+        if not climbing:
+            # Flat but slow (water, mud): only after steady progress over a longer stretch.
+            # Boxed in, the bot shuffles back and forth and a short window can look like
+            # progress (simulator, 8 m pen: it never gave up).
+            if not aligned:
+                return None
+            long_win = float(st.get("flat_window_s", 3.0 * win))
+            ml = [e for e in self._motion if now - e[0] <= long_win]
+            if now - ml[0][0] < 0.8 * long_win:
+                return None
+            lnet = math.hypot(ml[-1][1][0] - ml[0][1][0], ml[-1][1][1] - ml[0][1][1])
+            path = sum(math.hypot(b[1][0] - a[1][0], b[1][1] - a[1][1]) for a, b in zip(ml, ml[1:]))
+            if lnet < 2.0 * float(st.get("min_progress_m", 2.0)) or lnet < float(st.get("flat_efficiency", 0.7)) * path:
+                return None
+        speed = net / max(t1 - t0, 1e-6)
+        top = float(getattr(self.r, "max_speed", 0) or 10.0)
+        ratio = speed / top
+        if ratio >= float(st.get("slow_below_ratio", 0.6)):
+            return None                                     # normal going: nothing to do
+        return ratio, climb
+
+    def _on_slow_ground(self, pos, now, ratio, climb):
+        """Slow but moving: remember the ground as slow (priced, never a wall) and, if it's a
+        steep climb on foot, zig-zag up it."""
+        st = self._slow_cfg()
+        first = self._slow_since is None
+        if first:
+            self._slow_since = now
+        if pos is not None:
+            if first:
+                print(f"\n[NAV] Slow going ({ratio * 100:.0f}% speed, climbed {climb:.1f} m): "
+                      f"a hill, not a wall - carrying on")
+                self._ev("slow_ground", pos=pos, ratio=round(ratio, 2), climb=round(climb, 1))
+            cell = self._cell_of(*pos)
+            if cell not in self._slow_noted:
+                self._slow_noted.add(cell)
+                try:
+                    self.r.db.mark_slow(self.r.planet, pos[0], pos[1], ratio, self._height(), self.r.db.res)
+                except AttributeError:
+                    pass                                    # a test double without the slow table
+                if self.r.planner_active and hasattr(self.r.planner, "note_slow"):
+                    self.r.planner.note_slow(pos[0], pos[1], ratio)
+        # Zig-zag: straight up a steep hill is the slowest way up (as in the game). Angle
+        # off the line, alternating sides, like a path up a hillside.
+        if (st.get("switchback", True) and not self.mounted and pos is not None
+                and ratio < float(st.get("switchback_below_ratio", 0.25))
+                and climb >= float(st.get("climb_min_m", 1.0))
+                and now - self._slow_since >= float(st.get("switchback_after_s", 10.0))
+                and self._escape is None
+                and now - self._last_zig_t >= float(st.get("switchback_s", 6.0))):
+            goal = self.last_waypoint
+            if goal is None and self.target_wx is not None:
+                goal = (self.target_wx, self.target_wz)
+            if goal is None:
+                return
+            base = math.atan2(goal[1] - pos[1], goal[0] - pos[0])
+            ang = base + self._zig * math.radians(float(st.get("switchback_deg", 35.0)))
+            leg = float(st.get("switchback_leg_m", 25.0))
+            target = (pos[0] + leg * math.cos(ang), pos[1] + leg * math.sin(ang))
+            self._escape = {"until": now + float(st.get("switchback_s", 6.0)), "target": target,
+                            "why": "switchback", "path": []}
+            self._ev("switchback", pos=pos, side=self._zig, target=target)
+            self._zig, self._last_zig_t = -self._zig, now
 
     def _grinding(self, pos, now=None):
         """

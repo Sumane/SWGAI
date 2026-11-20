@@ -124,6 +124,21 @@ class NavDatabase:
                     notes       TEXT    NOT NULL DEFAULT ''
                 );
 
+                -- 20 Nov: ground the bot could cross, but slowly (a hillside). Not a wall:
+                -- D* prices it by how slow it was. Heights come from the HUD, so this is
+                -- the bot's own slope map, built as it walks.
+                CREATE TABLE IF NOT EXISTS nav_slow (
+                    planet      TEXT    NOT NULL,
+                    cx          INTEGER NOT NULL,
+                    cz          INTEGER NOT NULL,
+                    resolution  INTEGER NOT NULL,
+                    ratio       REAL    NOT NULL,   -- speed there / full speed (0..1)
+                    height      REAL,
+                    samples     INTEGER NOT NULL DEFAULT 1,
+                    updated_at  REAL    NOT NULL,
+                    PRIMARY KEY (planet, cx, cz, resolution)
+                );
+
                 CREATE TABLE IF NOT EXISTS nav_runs (
                     run_id      INTEGER PRIMARY KEY AUTOINCREMENT,
                     planet      TEXT    NOT NULL,
@@ -287,6 +302,56 @@ class NavDatabase:
                   AND cz BETWEEN ? AND ?
             """, (planet, resolution, min_cx, max_cx, min_cz, max_cz)).fetchall()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Slow ground (hills): crossable, just slow. 20 Nov.
+    # ------------------------------------------------------------------
+
+    def mark_slow(self, planet: str, wx: float, wz: float, ratio: float,
+                  height: float | None = None, resolution: int | None = None):
+        """Record that the bot moved at `ratio` x full speed here. Averaged over visits."""
+        resolution = resolution or self.res
+        cx, cz = world_to_cell(wx, resolution), world_to_cell(wz, resolution)
+        ratio = max(0.01, min(1.0, float(ratio)))
+        with self._tx() as conn:
+            conn.execute("""
+                INSERT INTO nav_slow (planet, cx, cz, resolution, ratio, height, samples, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT(planet, cx, cz, resolution) DO UPDATE SET
+                    ratio = (ratio * samples + excluded.ratio) / (samples + 1),
+                    height = COALESCE(excluded.height, height),
+                    samples = MIN(samples + 1, 20),
+                    updated_at = excluded.updated_at
+            """, (planet, cx, cz, resolution, ratio, height, time.time()))
+
+    def get_slow_in_region(self, planet: str, min_wx: float, max_wx: float,
+                           min_wz: float, max_wz: float, resolution: int | None = None) -> list[dict]:
+        resolution = resolution or self.res
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT cx, cz, ratio, height, samples FROM nav_slow
+                WHERE planet=? AND resolution=? AND cx BETWEEN ? AND ? AND cz BETWEEN ? AND ?
+            """, (planet, resolution, world_to_cell(min_wx, resolution), world_to_cell(max_wx, resolution),
+                  world_to_cell(min_wz, resolution), world_to_cell(max_wz, resolution))).fetchall()
+            return [dict(r) for r in rows]
+
+    def walls_marked_between(self, t0: float, t1: float, planet: str | None = None) -> list[dict]:
+        """BLOCKED/SUSPECT cells last changed between t0 and t1 (for undoing a bad run's marks)."""
+        q = "SELECT planet, cx, cz, resolution, state, updated_at FROM nav_cells WHERE state IN (?, ?) AND updated_at BETWEEN ? AND ?"
+        args = [BLOCKED, SUSPECT, t0, t1]
+        if planet:
+            q += " AND planet = ?"
+            args.append(planet)
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(q, args).fetchall()]
+
+    def forget_cells(self, cells: list[dict]) -> int:
+        """Delete these cells (rows from walls_marked_between): back to unexplored, so the
+        navmesh prior decides again."""
+        with self._tx() as conn:
+            conn.executemany("DELETE FROM nav_cells WHERE planet=? AND cx=? AND cz=? AND resolution=?",
+                             [(c["planet"], c["cx"], c["cz"], c["resolution"]) for c in cells])
+        return len(cells)
 
     def get_nearest_clear(self, planet: str, wx: float, wz: float,
                           max_radius_m: float = 200.0,

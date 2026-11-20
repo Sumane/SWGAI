@@ -128,7 +128,7 @@ class NavigationRunner:
 
     def _make_planner(self, planet: str, prior: bool = False):
         p = self.s.planner
-        return DStarLite(self.db, planet,
+        planner = DStarLite(self.db, planet,
                          resolution=self.db.res,
                          cost_suspect=p.get("cost_suspect", 15.0),
                          bound_margin_m=p.get("bound_margin_m", 150.0),
@@ -139,6 +139,8 @@ class NavigationRunner:
                          cost_near_blocked=p.get("cost_near_blocked", 10.0),
                          prior=self._navmesh_prior(p) if prior else None,
                          cost_prior_blocked=p.get("cost_prior_blocked", 30.0))
+        planner.cost_slow_max = float(p.get("cost_slow_max", 8.0))
+        return planner
 
     # -- problem areas: "stuck in a box" ------------------------------------
     # Marc, 7 Nov: when the bot believes it's boxed in, flag it, and instead
