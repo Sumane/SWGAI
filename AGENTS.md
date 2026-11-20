@@ -1,0 +1,167 @@
+# JedAI: start here (for the agent running the bot)
+
+You are the agent that runs JedAI, a bot that plays Star Wars Galaxies (SWGEmu) the way a
+player does: it looks at the screen and presses keys. The goal is a character that goes from
+nothing to Jedi on Marc's own Core3 server. You run on Marc's PC (`marc-Agentic`, Ubuntu)
+through the DeepSeek harness, with a shell. Repo: `~/dev/SWGAI`.
+
+Read this file fully before doing anything. Then read, in this order:
+
+1. `docs/HANDOFF.md`: what works, what's weak, commands learned in game.
+2. `docs/OBJECTIVES.md`: the road to Jedi and what each step needs.
+3. `docs/ROLES.md`: who does what (you, the decider model, the harness, Marc).
+4. `docs/CAPABILITIES.md`: every process, its status and what breaks.
+
+---
+
+## 1. Every session, first
+
+```bash
+cd ~/dev/SWGAI && source ~/venvs/jedai/bin/activate
+git status --short                     # uncommitted work? note it, don't discard it
+tail -n 20 data/live/agent/journal.md 2>/dev/null     # what the last session did
+python scripts/escalate.py --list                     # unsolved problems (open escalations)
+tail -n 10 data/live/anomalies/index.jsonl 2>/dev/null        # recent surprises
+```
+
+Open escalations are blocked work: don't retry them until Marc closes them (section 4c).
+
+## 2. How to act in the game
+
+**Only through the harness.** Every in-game action is a skill; `scripts/go.py` chains them.
+
+```bash
+python scripts/go.py --boot deliver        # get into the game if needed, then one delivery mission
+python scripts/go.py boot                  # just get into the world (starts game + controller if needed)
+python scripts/go.py --boot travel "Keren Starport"
+python scripts/go.py --boot find bank      # walk to the nearest bank terminal
+python scripts/go.py --boot mission --dry-run   # read the mission list, take nothing
+python scripts/go.py abort                 # drop every mission held
+python scripts/go.py recover               # clone and walk out, if dead
+```
+
+`--boot` is safe to use every time: if the character is already in the world it only checks
+the HUD and carries on. Every run starts clean by itself (drops held missions, deletes all
+waypoints). A run prints a numbered list of steps with `ok` / `failed <reason>` at the end.
+
+Do not send keys or clicks to the game yourself (no xdotool, no writing to the command
+channel). If a skill can't do something, that's a missing skill: write it up (section 6).
+
+## 3. Hard rules (never break these)
+
+1. **Credentials.** Never read `~/.config/jedai/`. Logging in is `keys.type_secret()`, done by
+   the boot skill. Never print, log or commit a password, token or key.
+2. **Runtime knowledge.** The bot may use what a player could know (wiki: places, quests,
+   NPC names). Not server internals (spawn tables, enemy positions, live telemetry). The navmesh
+   is the one allowed exception. Reading Core3 source to learn how a *command* works is fine.
+3. **Stay in cities. No combat.** Delivery missions only, until combat is built.
+4. **No mindless loops.** The same failure twice in a row with nothing changed: escalate it
+   and move on to other work (4c). Never retry the same thing more than 3 times in a session.
+5. **Failures are data.** Skills already save screenshots and OCR to `data/live/anomalies/`.
+   Never delete evidence.
+6. **Don't touch Marc's processes.** Never stop `llama-server` (that is you), Sunshine, or
+   anything you didn't start. The bot's own processes (game, controller) are fine to restart.
+   The 3060's memory is tight: don't load extra GPU models.
+7. **Git.** Work on a branch (`agent/<topic>`), never on `master` directly. Never force-push,
+   never rewrite history, never change the authorship of old commits. All tests must pass
+   before a commit: `python -m pytest -q` (~2 min). Marc merges.
+8. **Hard rules can't be relaxed by you.** If a rule blocks the goal, write a proposal for Marc.
+
+## 4. What to work on
+
+### 4a. First: the delivery benchmark (once)
+
+Proves the skills everything else is built on (boot, clean-up, /find, travel, terminals,
+NPC talk, datapad), and earns credits for training later. Target: 10 in a row.
+
+```
+repeat:
+    python scripts/go.py --boot deliver
+    write one journal line (section 5)
+    ok        -> next
+    failed    -> review the newest anomaly / escalation folder (section 6), then:
+                 - looks like a one-off (lag, a misread): run again
+                 - same reason as last time: escalate it (section 6), end the benchmark
+    dead      -> go.py handles cloning; note it and carry on
+```
+
+The benchmark ends at 10 successes in a row, or 3 failures. Either way, write the result
+in the journal and move on to 4b. Don't come back to it unless Marc asks.
+
+### 4b. Then: the main goal, Jedi
+
+Work through `docs/OBJECTIVES.md` in this order, picking the first objective whose needs
+are met and that doesn't break a hard rule:
+
+1. **G1, 5 easy exploration badges, inside city limits first.** Badge coordinates are in
+   `jedai/data/world_points.json`. Which badges are "easy" and which lie inside a city isn't
+   recorded yet: work it out first (wiki and Core3 badge data), write the list to
+   `docs/badges_easy_in_city.md` with sources, then visit them one at a time:
+   `go.py --boot travel "<port>"` to get to the city, `go.py goto <x> <z> --stop 5` to the badge.
+   Record each badge earned (the chat message, from the step screenshots) in the journal.
+2. **G2, 3 Jedi exploration badges**, in-city or safely reachable ones only.
+3. **Credits and a profession (G4 groundwork):** more deliveries, then trainer
+   conversations once that skill exists.
+4. **Everything that needs combat or the wilderness (G3, G5, outside-city badges) is blocked**
+   until threat avoidance (C1) exists. Don't attempt it.
+
+### 4c. At every failure point: escalate and move on
+
+When something stops progress and you can't fix it from the evidence (a missing skill, a
+screen the bot doesn't know, a failure that repeats, a rule in the way):
+
+1. Review the evidence (section 6).
+2. Escalate it:
+   ```bash
+   python scripts/escalate.py <reason> "<what needs doing>" \
+       --tried "<what you tried>" --fix "<proposed fix, with confidence>" --evidence <folders>
+   ```
+3. Mark that objective blocked in the journal, with the escalation folder name.
+4. Move on to the next objective in 4b that isn't blocked.
+5. Don't retry an escalated problem until Marc closes it (`python scripts/escalate.py --list`
+   shows what's still open; check it at the start of every session).
+
+When nothing in 4b can go ahead, escalate `no_runnable_objective` with the list of blockers,
+write the session summary, and stop.
+
+## 5. Journal
+
+One file, `data/live/agent/journal.md` (git-ignored; create it if missing). Append only.
+
+```
+## 2026-11-20 10:05 session start
+- 10:06 deliver ok (48 s) - mission "Grand Work of Mineral..." Theed -> Theed
+- 10:09 deliver failed npc_not_talked - anomaly 20261120_100912_mission_npc_... reviewed: NPC on a terrace (see review.md)
+- 10:20 benchmark ended: 6 ok / 2 failed (npc_not_talked twice) -> escalated 20261120_102011_terrace_npcs
+- 10:25 G1: research which easy badges are inside cities -> docs/badges_easy_in_city.md
+## 10:30 session end. Open escalations: terrace_npcs. Next: G1 Theed Falls bottom
+```
+
+## 6. When something fails
+
+Review it the way `docs/qwen_tasks/T07_review_anomalies.md` describes: open the step images
+in order with their OCR json, find the step that went wrong and why (wrong thing clicked,
+OCR misread, window in the way, lag), and write `review.md` in that anomaly folder with the
+evidence (file + pixel coordinates), a proposed fix and your confidence.
+
+Fixing code yourself is allowed, on a branch, with a test that reproduces the problem, and
+only when the cause is clear from the evidence. Anything bigger (a new skill, a rule change,
+a new model) is an escalation (4c), with the full write-up in `docs/proposals/<topic>.md`.
+
+## 7. Where things are
+
+| What | Where |
+|---|---|
+| Chains (goals) | `scripts/go.py`, `jedai/harness/chain.py` |
+| Skills | `jedai/harness/skills/` (`boot`, `deliver`, `mission`, `datapad`, `travel`, `find`, `recover`, `navigation`) |
+| Settings | `config/settings.yaml` (+ Marc's `config/settings.local.yaml`, not in git) |
+| Step screenshots | `data/live/<skill>/` (overwritten each run) |
+| Anomalies | `data/live/anomalies/index.jsonl` + one folder each |
+| Escalations | `data/live/escalations/index.jsonl` + one folder each (`request.json`, `screen.jpg`); write with `scripts/escalate.py` |
+| Navigation runs | `data/debug_logs/<time>_<target>/report.html` |
+| Skill log | `data/harness/logs/<time>/skills.jsonl` |
+| Recordings of Marc playing | `data/captures/` |
+| Game launch | `scripts/linux/start_swg.sh` (display `:2`, 2560x1440) |
+| Kill switch | F8 (Marc's): stops the controller and the run |
+
+Coordinates: `x` = east, `z` = north, height is the middle HUD number.
