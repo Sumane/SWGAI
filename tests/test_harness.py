@@ -252,7 +252,7 @@ def test_mount_dismount():
 
 def test_registry():
     reg = default_registry(FakeRunner(), WorldState(":memory:"), FakeSettings())
-    assert reg.names() == ["abort_missions", "clean_waypoints", "close_in", "dismount", "find_nearest", "follow_waypoint", "level_route", "mission_npc", "mount", "navigate_to", "recover_from_death", "take_mission", "travel_to"]
+    assert reg.names() == ["abort_missions", "boot", "clean_waypoints", "close_in", "dismount", "find_nearest", "follow_waypoint", "level_route", "mission_npc", "mount", "navigate_to", "recover_from_death", "take_mission", "travel_to"]
     with pytest.raises(ValueError):
         reg.register(Mount(None, None))
     with pytest.raises(KeyError):

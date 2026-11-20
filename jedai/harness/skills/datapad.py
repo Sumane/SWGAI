@@ -187,7 +187,7 @@ class CleanWaypoints(Skill):
         import shutil
         stamp = time.strftime("%Y%m%d_%H%M%S")
         root = self._dir().parent / "anomalies"
-        d = root / f"{stamp}_clean_waypoints_{reason}"
+        d = root / f"{stamp}_{self.name}_{reason}"
         d.mkdir(parents=True, exist_ok=True)
         for f in sorted(self._dir().glob("[0-9][0-9]_*")):
             shutil.copy2(f, d / f.name)

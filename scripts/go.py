@@ -13,6 +13,8 @@ a step fails; if we're dead then, the clone is taken and the run stops.
     python scripts/go.py mission                                    # ...and take a delivery mission
     python scripts/go.py abort [--dry-run]                          # drop every mission we hold (datapad, Data tab)
     python scripts/go.py deliver                                    # take one and finish it: pickup, (shuttle), drop-off
+    python scripts/go.py boot                                       # start the game if needed, log in, enter the world
+    python scripts/go.py --boot deliver                             # boot first (if not in the world), then the goal
 
 Starts the key controller itself if it isn't running. F8 stops it. You can
 take over at any point; rerun the command and it carries on from where the
@@ -31,7 +33,9 @@ import _bootstrap  # noqa: E402,F401
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--boot", action="store_true", help="get into the game first (login, character select)")
     sub = ap.add_subparsers(dest="goal", required=True)
+    sub.add_parser("boot")
     t = sub.add_parser("travel"); t.add_argument("to"); t.add_argument("--from", dest="start")
     g = sub.add_parser("goto"); g.add_argument("x", type=float); g.add_argument("z", type=float)
     g.add_argument("--stop", type=float, default=5.0)
@@ -52,7 +56,10 @@ def main():
 
     root = Path(__file__).resolve().parents[1]
     controller = None
-    if subprocess.run(["pgrep", "-f", "run_controller.py"], capture_output=True).returncode != 0:
+    booting = a.goal == "boot" or a.boot
+    if booting:
+        pass                                   # the boot skill starts the controller once the game's display is up
+    elif subprocess.run(["pgrep", "-f", "run_controller.py"], capture_output=True).returncode != 0:
         print("[go] starting the key controller")
         controller = subprocess.Popen([sys.executable, str(root / "scripts" / "run_controller.py")],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -66,12 +73,20 @@ def main():
                          else settings.nav.get("foot_vehicle", "running"))
     log = SkillLog(hdir / "logs")
     chain = Chain(default_registry(runner, state, settings), state, log, settings, runner.read_position)
-    print("Switch to the game: starting in 5 s")
-    time.sleep(5)
+    if not booting:
+        print("Switch to the game: starting in 5 s")
+        time.sleep(5)
     try:
-        blocked = chain.start() if a.goal != "recover" else None
-        if blocked is not None:
+        booted = chain.boot() if booting else None
+        blocked = None
+        if booted is None or booted.ok:
+            blocked = chain.start() if a.goal != "recover" else None
+        if booted is not None and not booted.ok:
+            res = booted                       # couldn't get into the game: escalated
+        elif blocked is not None:
             res = blocked                      # couldn't start clean: escalated, nothing else is tried
+        elif a.goal == "boot":
+            res = booted
         elif a.goal == "travel":
             res = chain.travel(a.to, start=a.start)
         elif a.goal == "find":

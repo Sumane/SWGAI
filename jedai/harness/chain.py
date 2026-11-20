@@ -50,6 +50,19 @@ class Chain:
         except Exception:
             return False
 
+    def boot(self, **args) -> Result:
+        """From the desktop (or any login screen) into the world. No death check on failure:
+        before the world loads there's nothing to be dead in. A failure is escalated."""
+        self.say(f"[chain] {len(self.steps) + 1}. boot: get into the game")
+        res = self.log.run_logged(self.registry.get("boot"), self.state, "chain", **args)
+        self.steps.append(("boot", res))
+        self.say(f"[chain]    -> {res.status} {res.reason}")
+        if not res.ok:
+            self.escalate(f"boot_{res.reason}", "Get from the current screen into the game world as the "
+                          "configured character. Log in with keys.type_secret(), never by reading credentials.",
+                          **(res.data or {}))
+        return res
+
     def start(self) -> Result | None:
         """Every run starts clean (Marc, 16 Nov): no /find waypoint, none of the bot's old ones.
         Returns a failed Result if the waypoints couldn't be cleaned (the run must not go on), else None."""

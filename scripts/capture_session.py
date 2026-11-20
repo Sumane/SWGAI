@@ -3,6 +3,7 @@ Record a manual walkthrough for review: you do something in the game (e.g.
 delete a waypoint in the datapad) and this saves what happened.
 
     python scripts/capture_session.py [--name delete_waypoint] [--every 0.5] [--minutes 10]
+                                      [--ocr] [--no-keys]
 
 Saves to data/captures/<time>_<name>/:
   NNNN_<t>s.jpg   full-resolution frame whenever the screen changes (or the
@@ -10,6 +11,10 @@ Saves to data/captures/<time>_<name>/:
                   (filled while a button is held)
   log.jsonl       one line per saved frame: time, mouse x/y, buttons held,
                   keys held (X keycodes -> names), how much the screen changed
+  NNNN_<t>s.ocr.json   with --ocr: [[text, [x1, y1, x2, y2]], ...] read from the
+                  frame before the pointer is drawn on it (full-frame pixels)
+--no-keys: don't record keys at all. Use it whenever you type a password
+(e.g. recording a login): the key log would otherwise spell it out.
 Stop with Ctrl+C. Doesn't send any input to the game.
 """
 
@@ -67,12 +72,25 @@ def main():
     ap.add_argument("--minutes", type=float, default=10.0)
     ap.add_argument("--min-change", type=float, default=0.5,
                     help="percent of pixels that must change to save a frame")
+    ap.add_argument("--ocr", action="store_true",
+                    help="also save the text and its boxes for every saved frame (slower)")
+    ap.add_argument("--no-keys", action="store_true",
+                    help="don't record keys (use when typing a password)")
     a = ap.parse_args()
 
     out = ROOT / "data" / "captures" / f"{time.strftime('%Y-%m-%d_%H%M%S')}_{a.name}"
     out.mkdir(parents=True, exist_ok=True)
     screen = Screen.from_settings(settings)
     read_pointer = pointer_reader()
+    ocr = None
+    if a.ocr:
+        import easyocr
+        from jedai.harness.skills.datapad import ocr_boxes
+        try:
+            ocr = easyocr.Reader(["en"], gpu=True, verbose=False)
+        except Exception as e:  # noqa: BLE001
+            print(f"(OCR on GPU failed: {e}; using CPU)")
+            ocr = easyocr.Reader(["en"], gpu=False, verbose=False)
     log = open(out / "log.jsonl", "w")
     prev_small, prev_buttons, n, t0 = None, None, 0, time.time()
     print(f"Recording to {out}\nDo the steps in the game now. Ctrl+C to stop.")
@@ -80,15 +98,21 @@ def main():
         while time.time() - t0 < a.minutes * 60:
             frame = screen.grab()
             mx, my, buttons, keys = read_pointer()
+            if a.no_keys:
+                keys = []
             small = cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2GRAY)
             changed = 100.0 if prev_small is None else \
                 float((cv2.absdiff(small, prev_small) > 12).mean() * 100)
             if changed >= a.min_change or buttons != prev_buttons or keys:
+                t = time.time() - t0
+                name = f"{n:04d}_{t:06.1f}s.jpg"
+                if ocr is not None:
+                    boxes = ocr_boxes(ocr, frame)          # before the pointer is drawn
+                    (out / name.replace(".jpg", ".ocr.json")).write_text(
+                        json.dumps([[txt, list(b)] for txt, b in boxes]))
                 img = frame.copy()
                 if mx is not None:
                     cv2.circle(img, (mx, my), 14, (0, 0, 255), -1 if buttons else 3)
-                t = time.time() - t0
-                name = f"{n:04d}_{t:06.1f}s.jpg"
                 cv2.imwrite(str(out / name), img, [cv2.IMWRITE_JPEG_QUALITY, 88])
                 log.write(json.dumps({"file": name, "t": round(t, 2), "mouse": [mx, my],
                                       "buttons": buttons, "keys": keys,
