@@ -46,3 +46,22 @@ def _no_real_kill_key(monkeypatch):
             return False
 
     monkeypatch.setattr(keys, "_key_state", Never())
+
+
+# Skills write anomaly folders (and step shots) under <ROOT>/data/live/. A test that
+# patched only one module's ROOT still wrote into the REAL data/live/anomalies through
+# another (find_nearest logs via travel.py's writer): every pytest run left "ghost runs"
+# behind - all-black frames, pos (-5491,-22) = the test rig's start, a fixture chat line
+# about 'theed (terminal)' (20 Nov 13:03-13:21, 21 Nov 03:03). Point every skill module's
+# ROOT at the test's tmp_path so nothing a test does can land in data/.
+@pytest.fixture(autouse=True)
+def _skills_write_to_tmp(tmp_path, monkeypatch):
+    import importlib
+
+    for name in ("boot", "find", "mission", "recover", "travel", "datapad"):
+        try:
+            mod = importlib.import_module(f"jedai.harness.skills.{name}")
+        except Exception:  # noqa: BLE001 - a module that won't import here has its own test
+            continue
+        if hasattr(mod, "ROOT"):
+            monkeypatch.setattr(mod, "ROOT", tmp_path)
