@@ -26,7 +26,19 @@ XPID=""
 cleanup() { [[ -n "$XPID" ]] && kill "$XPID" 2>/dev/null || true; }
 trap cleanup EXIT
 
-if [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]]; then
+# XDG_SESSION_TYPE can be missing when this script is spawned by a process that
+# didn't inherit the desktop session's environment (21 Nov: after a 06:23
+# reboot the harness had neither XDG_SESSION_TYPE nor DISPLAY, so this fell
+# into the Xorg branch and wine died with no display). Fall back to the
+# wayland socket in the runtime dir.
+SESSION_TYPE="${XDG_SESSION_TYPE:-}"
+if [[ -z "$SESSION_TYPE" ]]; then
+    rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    for s in "$rt"/wayland-*; do
+        [[ -S "$s" ]] && SESSION_TYPE=wayland && break
+    done
+fi
+if [[ "$SESSION_TYPE" == "wayland" ]]; then
     command -v Xwayland >/dev/null || { echo "Xwayland not found: sudo apt install xwayland"; exit 1; }
     n="${DISP#:}"
     if [[ -e "/tmp/.X11-unix/X$n" ]]; then
@@ -48,7 +60,7 @@ if [[ "${XDG_SESSION_TYPE:-}" == "wayland" ]]; then
     export DISPLAY="$DISP"
     echo "Game display: $DISPLAY  (set platform.x_display: \"$DISPLAY\", screen.monitor_index: 1)"
 else
-    echo "Xorg session: running on your normal display $DISPLAY"
+    echo "Xorg session: running on your normal display ${DISPLAY:-?set DISPLAY (e.g. :0)}"
 fi
 
 cd "$SWG_DIR"
