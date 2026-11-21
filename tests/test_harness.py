@@ -1434,6 +1434,31 @@ def test_indoor_port_just_off_the_shuttle_walks_straight_on(tmp_path):
     assert [c[0] for c in calls] == ["travel_to", "clean_waypoints"]
 
 
+def test_chain_travel_unrecorded_departure_lets_the_skill_take_it(tmp_path, monkeypatch):
+    """21 Nov: Corellia has no recorded terminals (travel_ports.json learns them from captures).
+    Standing 79 m from Coronet Starport, the chain must not go hunting a recorded port (the
+    nearest one on a stale "naboo" setting is Keren, 7.7 km away): the travel skill takes the
+    departure itself (drive to the port point, re-approach on "too far from the terminal")."""
+    monkeypatch.setattr(FakeSettings, "planet", "corellia")
+    chain, calls, s = _chain_rig(tmp_path, pos=(-92, -4786))
+    res = chain.travel("Bela Vistal Shuttleport B")
+    assert res.ok, res
+    assert [c[0] for c in calls] == ["travel_to", "clean_waypoints"]
+    assert calls[0][1] == {"to": "Bela Vistal Shuttleport B", "to_planet": None}
+
+
+def test_chain_travel_unrecorded_departure_checks_the_interplanetary_flag(tmp_path, monkeypatch):
+    """An unrecorded port only flies off-planet when its world point says interplanetary:
+    Coronet does, Vreni Island Shuttle does not."""
+    monkeypatch.setattr(FakeSettings, "planet", "corellia")
+    chain, calls, _ = _chain_rig(tmp_path, pos=(-92, -4786))            # at Coronet Starport
+    res = chain.travel("Moenia", to_planet="naboo")
+    assert res.ok and calls[0][1] == {"to": "Moenia", "to_planet": "naboo"}
+    chain, calls, _ = _chain_rig(tmp_path, pos=(-5540, -6050))          # at Vreni Island Shuttle
+    res = chain.travel("Moenia", to_planet="naboo")
+    assert not res.ok and res.reason == "no_interplanetary_port"
+
+
 def test_chain_clones_only_when_a_step_fails_and_we_are_dead(tmp_path):
     chain, calls, s = _chain_rig(tmp_path, pos=(-5400, 4300), dead=True, fail="navigate_to")
     res = chain.travel("Keren Starport", start="Theed Shuttle B")

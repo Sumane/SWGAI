@@ -64,3 +64,14 @@ def test_status_line_without_coords(tmp_path):
     r = make_runner(tmp_path)
     line = r.status_line("N", 120, 3.0, 0.2, None, None)
     assert "Pos:(?,?)" in line
+
+
+def test_set_base_planet_makes_the_corrected_planet_the_base(tmp_path):
+    """21 Nov: settings said naboo for a character standing on Corellia; the corrected planet
+    must become the base planet (it keeps the navmesh prior, which a plain layer would lose)."""
+    r = make_runner(tmp_path)
+    old = r.base_planet
+    assert r.planet == old
+    r.set_base_planet("corellia", (0.0, 0.0))
+    assert r.planet == "corellia" and r.base_planet == "corellia"
+    assert r.planner_active is False

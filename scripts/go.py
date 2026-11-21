@@ -52,7 +52,8 @@ def main():
     a = ap.parse_args()
 
     from pathlib import Path
-    from jedai.config import settings
+    from jedai.config import save_planet, settings
+    from jedai.data import load_world_points, resolve_planet
     from jedai.harness.chain import Chain
     from jedai.harness.log import SkillLog
     from jedai.harness.skills import default_registry
@@ -83,6 +84,21 @@ def main():
         time.sleep(5)
     try:
         booted = chain.boot() if booting else None
+        # 21 Nov: the character can be moved by hand (Marc logged in and moved it) while the bot
+        # only persists the planet after its OWN interplanetary flight - settings.planet was
+        # "naboo" for a character standing at Coronet, and the chain drove 7.7 km to Keren's
+        # doorway on the wrong planet's coordinates. Standing at a known travel point of another
+        # planet fixes it: corrected planet becomes the base (navmesh prior, travel preflight).
+        if booted is None or booted.ok:
+            pos = runner.read_position()
+            corrected = resolve_planet(pos, settings.planet, load_world_points())
+            if corrected is not None:
+                print(f"[go] planet corrected {settings.planet} -> {corrected} "
+                      f"(standing at a {corrected} travel point; saved for the next runs)")
+                save_planet(corrected)
+                settings.raw["game"]["planet"] = corrected
+                state.set("planet", corrected)
+                runner.set_base_planet(corrected, pos)
         blocked = None
         resume = None
         if booted is None or booted.ok:

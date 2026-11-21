@@ -39,6 +39,22 @@ def test_save_planet_writes_and_preserves_other_overrides(tmp_path):
     assert load_settings(local_file=local).raw["game"]["character"] == "jedai"
 
 
+def test_resolve_planet_detects_a_hand_moved_character():
+    """21 Nov: the character was moved to Corellia by hand; settings still said naboo and the
+    chain drove 7.7 km to Keren's doorway on the wrong planet's coordinates."""
+    from jedai.data import load_world_points, resolve_planet
+    wp = load_world_points()
+    # 79 m from Coronet Starport (corellia), 2680 m from the nearest naboo point,
+    # 570 m from a tatooine point (outside the 500 m signal)
+    assert resolve_planet((-92, -4786), "naboo", wp) == "corellia"
+    # standing at a naboo point: no correction
+    theed = next(p for p in wp["naboo"]["travel"])
+    assert resolve_planet((theed["x"], theed["z"]), "naboo", wp) is None
+    # middle of nowhere: never guess
+    assert resolve_planet((99999, 99999), "naboo", wp) is None
+    assert resolve_planet(None, "naboo", wp) is None
+
+
 def test_save_planet_creates_the_file(tmp_path):
     from jedai.config import save_planet
     local = tmp_path / "nested" / "local.yaml"

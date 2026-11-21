@@ -15,7 +15,7 @@ import re
 from ..data import load_terminals, load_travel_ports, load_world_points
 from .skill import Result
 from .skills.datapad import title_match
-from .skills.travel import match_point
+from .skills.travel import match_point, nearest_point
 
 
 def norm_city(s: str) -> str:
@@ -278,6 +278,7 @@ class Chain:
         pos = self._pos()
         if pos is None:
             return Result("failed", "no_position")
+        dst_say = f"{dest['name']} ({dest_planet})" if dest_planet != planet else dest["name"]
         # the departure port: the one named, else the nearest we know where to stand at;
         # off-planet trips depart only from ports that fly interplanetary lines
         known = {n: p for n, p in ports.items() if p.get("terminal") and n != dest["name"]}
@@ -295,10 +296,26 @@ class Chain:
             name = sp["name"]
         else:
             if not known:
-                return Result("failed", "no_interplanetary_port" if dest_planet != planet else "no_recorded_port")
+                # 21 Nov (Corellia): a planet with no recorded terminals yet (travel_ports
+                # learns them from captures). If we stand at a known travel point, let the
+                # travel skill take the departure itself: it drives to the port point and the
+                # game's "too far from the terminal / the shuttle" makes it walk a different
+                # side until it works. The interplanetary check is the skill's too.
+                pt = nearest_point(points, pos[0], pos[1], within=150.0)
+                if pt is None or (dest_planet != planet and not pt.get("interplanetary")):
+                    return Result("failed", "no_interplanetary_port" if dest_planet != planet else "no_recorded_port",
+                                  {"known_ports": sorted(ports)})
+                self.say(f"[chain] travel to {dst_say} from {pt['name']} "
+                         f"(unrecorded port: the skill handles the departure)")
+                res = self.step("travel_to", f"{pt['name']} -> {dest['name']}", to=dest["name"],
+                                to_planet=dest_planet if dest_planet != planet else None)
+                if res.ok and clean:
+                    cleaned = self.clean_waypoints("delete the route waypoint")
+                    if cleaned is not None and not cleaned.ok:
+                        return cleaned
+                return res
             name = min(known, key=lambda n: math.hypot(known[n]["terminal"][0] - pos[0], known[n]["terminal"][1] - pos[1]))
         tx, tz = known[name]["terminal"]
-        dst_say = f"{dest['name']} ({dest_planet})" if dest_planet != planet else dest["name"]
         self.say(f"[chain] travel to {dst_say} from {name} (terminal at {tx}, {tz}; we're at {pos})")
         label = "route_" + name.lower().replace(" ", "_").replace("'", "")
         # Already at this port (just arrived, or inside the starport)? Then the

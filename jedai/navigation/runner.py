@@ -159,6 +159,13 @@ class NavigationRunner:
         if nav._goal_xy is not None and pos is not None:
             nav._set_target(nav._goal_xy[0], nav._goal_xy[1], nav._est_dist_at_last, pos)
 
+    def set_base_planet(self, planet: str, pos):
+        """21 Nov: settings.planet was stale (the character was moved by hand, and the bot only
+        persists the planet after its OWN interplanetary flight). The corrected planet becomes
+        the base planet: a plain layer would lose the navmesh prior."""
+        self.base_planet = planet
+        self._switch_layer(planet, pos)
+
     def enter_area_layer(self, pos) -> bool:
         """Boxed in: switch to (or create) this area's own layer. False if already in one."""
         if self.area is not None or pos is None:
