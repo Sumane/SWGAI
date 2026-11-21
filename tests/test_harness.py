@@ -907,7 +907,8 @@ def test_death_leads_to_recovery_in_the_harness():
 # --- travel (16 Nov) -------------------------------------------------------------
 
 def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, mounted=False,
-                planet="naboo", purchase_fails_once=False, board_too_far_once=False):
+                planet="naboo", purchase_fails_once=False, board_too_far_once=False,
+                already_hold_ticket=False):
     import numpy as np
     from jedai.harness.skills import travel as tmod
     monkeypatch.setattr(tmod, "ROOT", tmp_path)
@@ -921,6 +922,8 @@ def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, moun
             world.buy_tries += 1
             if not buy_ok or (purchase_fails_once and world.buy_tries == 1):
                 world.box = [("too far from the terminal", (300, 340, 620, 353))]
+            elif already_hold_ticket:
+                world.box = [("you already hold a ticket for that destination", (392, 340, 700, 353))]
             else:
                 world.box = [("ticket purchase complete", (392, 340, 518, 353)), ("ok", (599, 427, 613, 441))]
         if text == "/boardShuttle":
@@ -1023,6 +1026,21 @@ def test_travel_interplanetary_buys_boards_and_saves_planet(tmp_path, monkeypatc
     assert s.position() == ("corellia", -64.0, -4713.0)
     assert s.get("travel_point") == "Coronet Starport"
     assert saved == ["corellia"]
+
+
+def test_travel_accepts_an_already_held_ticket(tmp_path, monkeypatch):
+    """21 Nov (Theed->Coronet re-run after a game crash): the ticket was bought in the
+    crashed run, so /purchaseTicket reports the duplicate. Treat it as purchased and
+    board with the held ticket."""
+    from jedai.harness.skills import travel as tmod
+    monkeypatch.setattr(tmod, "save_planet", lambda p: None)                    # don't touch the live db
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-4820, 4168), already_hold_ticket=True)
+    s = WorldState(":memory:")
+    res = run(s, "Coronet Starport", to_planet="corellia")
+    assert res.ok, res
+    assert "/purchaseTicket naboo Theed_Spaceport corellia Coronet_Starport single" in world.typed
+    assert "/boardShuttle" in world.typed                                       # went on to board, didn't stall
+    assert s.position() == ("corellia", -64.0, -4713.0)
 
 
 def test_travel_interplanetary_rejects_a_non_interplanetary_port(tmp_path, monkeypatch):

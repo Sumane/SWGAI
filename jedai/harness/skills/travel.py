@@ -188,6 +188,15 @@ class TravelTo(Skill):
                     self.runner.keys.click(*self._ok_under(boxes, msg, frame.shape))
                     self.sleep(0.6)
                     return True, None
+                # 21 Nov (Theed->Coronet re-run): the game crashed after the ticket was
+                # bought, so the server already holds it and /purchaseTicket reports the
+                # duplicate instead of a purchase box. The held ticket is the requested
+                # route itself - treat it as purchased and go on to board.
+                hold = find_text(boxes, "already hold a ticket")
+                if hold is not None:
+                    self.runner.keys.click(*self._ok_under(boxes, hold, frame.shape))
+                    self.sleep(0.6)
+                    return True, None
                 bad = find_text(boxes, "too far from the terminal", "no location was found", "not enough money",
                                 "departure point was not found", "invalid travel route", "inventory is full")
                 if bad is not None:
