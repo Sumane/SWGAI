@@ -105,8 +105,33 @@ class FakeKeys:
         self.dismounts.append(a)
 
 
+class _FakeWaypoint:
+    def __init__(self, name, distance):
+        self.name, self.distance, self.center, self.arrow, self.box = name, distance, (0, 0), None, None
+
+
+class _FakeHud:
+    """The waypoint row appears once /waypoint has been typed `panel_wp_after` times:
+    1 = the command works on the first try (the live behaviour), 2 = the first
+    attempt silently fails (21 Nov 03:07), high = the command never takes effect."""
+
+    def __init__(self, runner):
+        self.runner = runner
+
+    def waypoints(self, frame, should_stop=lambda: False):
+        wp_chats = [t for t in self.runner.keys.typed if t.startswith("/waypoint")]
+        if len(wp_chats) < self.runner.panel_wp_after:
+            return []
+        return [_FakeWaypoint("Waypoint", 100 + 10 * len(wp_chats))]
+
+
+class _FakeScreen:
+    def grab(self):
+        return object()
+
+
 class FakeRunner:
-    def __init__(self, outcome="arrived", pos=(10.0, 20.0)):
+    def __init__(self, outcome="arrived", pos=(10.0, 20.0), panel_wp_after=1):
         self.keys = FakeKeys()
         self.outcome, self.pos = outcome, pos
         self.navigated = []
@@ -114,6 +139,10 @@ class FakeRunner:
         self.walk_to = None
         self.chats = []            # successive chat_lines() results; last one repeats
         self.mounts = 0
+        self.dismounts = 0
+        self.panel_wp_after = panel_wp_after
+        self.screen = _FakeScreen()
+        self.hud = _FakeHud(self)
 
     def navigate(self, target_name=None, expect_dist=None, target_xz=None, stop_dist=None):
         self.navigated.append(target_name)
@@ -144,6 +173,15 @@ class FakeRunner:
             self.keys.chat(c)
         self.apply_vehicle("swoop")
 
+    def dismount(self):
+        self.dismounts += 1
+        self.keys.dismount("command", "/dismount", "")
+        self.store_vehicle()
+        self.apply_vehicle("running")
+
+    def should_stop(self):
+        return False
+
     def store_vehicle(self):
         self.keys.press("STORE")
 
@@ -168,7 +206,10 @@ def test_navigate_to_outcomes(outcome, status, reason):
     r = FakeRunner(outcome)
     s = WorldState(":memory:")
     res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=-5000.4, z=4200.6, label="badge_a")
-    assert r.keys.typed == ["/waypoint -5000 4201 badge_a"]
+    # sent on foot (dismounted first, 21 Nov 03:07 fix), the mount commands come
+    # from the remount after the panel row is confirmed
+    assert r.keys.typed == ["/waypoint -5000 4201 badge_a", "/tar spe", "/mount"]
+    assert r.dismounts == 1 and r.mounts == 1
     assert r.navigated == ["badge_a"]
     assert (res.status, res.reason) == (status, reason)
     assert s.position() == ("naboo", 10.0, 20.0)
@@ -180,6 +221,33 @@ def test_navigate_to_passes_expected_distance():
     s.set_position("naboo", 0.0, 0.0)
     NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=300.0, z=400.0, label="b")
     assert r.expect == 500.0 and r.target_xz == (300.0, 400.0)
+
+
+def test_navigate_to_retries_on_foot_when_the_row_never_appears():
+    """21 Nov 03:07 (Coronet): /waypoint sent while mounted never took effect; the
+    drive then burned ~10 s on the empty panel (no_waypoint, zero movement). The
+    command is only proven on foot: dismount, verify the panel row, retry once."""
+    r = FakeRunner(panel_wp_after=2)      # the first attempt's row never appears
+    s = WorldState(":memory:")
+    res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=100.0, z=0.0, label="b")
+    wps = [t for t in r.keys.typed if t.startswith("/waypoint")]
+    assert len(wps) == 2
+    assert r.keys.typed[2:] == ["/tar spe", "/mount"]     # remount only after confirmation
+    assert r.dismounts == 1 and r.mounts == 1
+    assert r.navigated == ["b"] and res.status == "ok"
+    assert s.get("mounted") is True
+
+
+def test_navigate_to_fails_named_when_no_row_ever_appears():
+    """If neither attempt produces a panel row, fail 'waypoint_not_set' before
+    driving: a named reason that says the command, not the drive, is the problem."""
+    r = FakeRunner(panel_wp_after=99)
+    s = WorldState(":memory:")
+    res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=100.0, z=0.0, label="b")
+    assert (res.status, res.reason) == ("failed", "waypoint_not_set")
+    assert r.navigated == []                       # no wasted drive
+    assert len([t for t in r.keys.typed if t.startswith("/waypoint")]) == 2
+    assert s.get("mounted") is True                # left mounted, as found
 
 
 def test_walk_in_accepts_arrived_when_the_game_consumed_the_waypoint():
@@ -236,7 +304,8 @@ def test_badge_walk_in_and_confirm():
     r, s, res = _badge_run([OLD, NEW])
     assert (res.status, res.reason) == ("ok", "badge_confirmed") and "beach" in res.data["badge_message"]
     assert r.keys.dismounts and r.stop == 6.0 and s.get("mounted") is False
-    assert r.keys.pressed == ["STORE"]                        # speeder put away after getting off
+    # off for the /waypoint, back on for the drive, speeder put away after the walk-in
+    assert r.keys.pressed == ["STORE", "F9", "STORE"]
     assert res.data["dist_to_target"] == 5.0
 
 

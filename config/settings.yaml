@@ -204,6 +204,38 @@ planner:
   bound_margin_m: 200.0         # D* searches the start-goal box plus this much round it (room to go round long walls)
   goal_reach_m: 8.0
 
+# Depth hints (21 Nov): Depth Anything V2 Small looks at the frame about once a second while the
+# bot moves, and nudges D*'s UNTESTED cells - "looks open" down to 0.8x, "looks blocked" up to 3x.
+# Contact (CLEAR / BLOCKED / SUSPECT) and navmesh walls ignore it; nothing is saved; it fades.
+# Calibrate the geometry with: python scripts/depth_check.py --columns --no-keys (third person,
+# HUD on): walls should come out at roughly the right distance. Turns itself off if the model
+# won't load (needs tools/experiments/depth/depth_anything_v2 + the .pth, or `pip install transformers`).
+depth_hints:
+  enabled: true
+  interval_s: 1.0               # one depth frame per second (~30-60 ms on the 3060)
+  frame_width: 640              # frame shrunk to this before the model
+  input_size: 308               # model input (518 native; 308 is ~3x faster, plenty for hints)
+  device: cuda                  # the vision GPU (jedai/__init__.py pins it to the 3060)
+  # hf_model: depth-anything/Depth-Anything-V2-Small-hf   # transformers fallback
+  # geometry (perception/depth_columns.py)
+  hfov_deg: 60.0
+  horizon_frac: 0.42            # horizon row / image height, default third-person pitch
+  cam_height_m: 2.6             # camera height: stretches/shrinks every distance
+  rows: [0.30, 0.78]            # analysed rows: below the horizon, above the chat
+  cols: [0.12, 0.88]            # analysed columns: clear of minimap and waypoint panel
+  player_mask: [0.43, 0.38, 0.57, 0.80]   # the character, x0 y0 x1 y1
+  sectors: 21
+  flat_frac: 0.35
+  min_run_px: 4
+  min_range_m: 2.0
+  max_range_m: 30.0
+  # how much it counts (navigation/depth_hints.py)
+  clear_mult: 0.8
+  blocked_mult: 3.0
+  min_obs: 3                    # frames that must agree before a cell gets a multiplier
+  half_life_s: 180.0
+  blocked_depth_m: 2.0
+
 tools:
   tesseract_cmd: ""             # only for tools/validation/test_hud_ocr.py, e.g. "E:/New folder/tesseract.exe"
   label_studio_exe: ""          # only for tools/labeling/label_studio.bat
@@ -212,6 +244,8 @@ tools:
 harness:
   waypoint_command: "/waypoint {x:.0f} {z:.0f} {label}"   # confirm the exact syntax in-game
   waypoint_settle_s: 1.5
+  waypoint_confirm_polls: 6   # panel re-reads (1 s apart) to prove the /waypoint row appeared before driving;
+                              # 21 Nov 03:07: the command silently didn't take effect while mounted
   mount_key: F1            # toolbar key that calls the vehicle; empty = mount skill disabled
   mount_settle_s: 3.0         # in a city the vehicle is out at once
   vehicle_call_delay_s: 16    # outside cities/camps the server takes 15 s (Core3 VehicleControlDevice); the bot

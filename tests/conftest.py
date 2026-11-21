@@ -58,10 +58,23 @@ def _no_real_kill_key(monkeypatch):
 def _skills_write_to_tmp(tmp_path, monkeypatch):
     import importlib
 
-    for name in ("boot", "find", "mission", "recover", "travel", "datapad"):
+    for name in ("boot", "find", "mission", "recover", "travel", "datapad", "navigation"):
         try:
             mod = importlib.import_module(f"jedai.harness.skills.{name}")
         except Exception:  # noqa: BLE001 - a module that won't import here has its own test
             continue
         if hasattr(mod, "ROOT"):
             monkeypatch.setattr(mod, "ROOT", tmp_path)
+
+
+# Tests never load the real depth model (it would go on Marc's GPU and slow every driving sim):
+# any runner that asks for it gets "not available", which is exactly the "hints off" path.
+@pytest.fixture(autouse=True)
+def _no_real_depth_model(monkeypatch):
+    from jedai.perception import depth_model
+
+    def _off(self):
+        self.error = "tests: no depth model"
+        return False
+
+    monkeypatch.setattr(depth_model.DepthModel, "load", _off)

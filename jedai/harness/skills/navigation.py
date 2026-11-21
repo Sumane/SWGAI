@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import math
 import time
+from pathlib import Path
 
 from ..skill import Result, Skill
 from ..state import WorldState
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def _sync_mount(runner, state: WorldState) -> None:
@@ -55,6 +59,65 @@ class NavigateTo(Skill):
         self.sleep(float(self.settings.raw["harness"].get("badge_message_wait_s", 2.5)))
         return [ln for ln in self.runner.chat_since(baseline) if "badge" in ln]
 
+    def _panel_rows(self):
+        """Waypoint rows on the panel right now (the row detector; name level).
+        The panel is emptied by clean_waypoints at the start of every run, so any
+        row that appears after /waypoint is the command's."""
+        try:
+            frame = self.runner.screen.grab()
+            return [w for w in self.runner.hud.waypoints(frame, self.runner.should_stop)
+                    if w.name and w.name != "unknown"]
+        except Exception as e:
+            print(f"[navigate] panel not read: {e}")
+            return []
+
+    def _set_waypoint(self, state, x, z, label, h):
+        """Send /waypoint and prove a row appears on the panel before driving.
+        21 Nov 03:07 (Coronet): the command was sent while mounted, no row ever
+        appeared, and the drive burned ~10 s on the empty panel (no_waypoint,
+        zero movement). The command is only ever proven on foot: dismount for
+        it, verify the panel, retry once, then remount."""
+        was_mounted = getattr(self.runner, "mounted", False)
+        if was_mounted:
+            self.runner.dismount()
+            _sync_mount(self.runner, state)
+        polls = int(h.get("waypoint_confirm_polls", 6))
+        rows, confirmed = [], False
+        for attempt in (1, 2):
+            self.runner.keys.chat(h["waypoint_command"].format(x=x, z=z, label=label))
+            rows = []
+            for _ in range(polls):
+                self.sleep(1.0)
+                rows = self._panel_rows()
+                if rows:
+                    break
+            if rows:
+                confirmed = True
+                break
+            print(f"[navigate] /waypoint attempt {attempt}: no row on the panel")
+        if was_mounted:
+            self.runner.mount()
+            _sync_mount(self.runner, state)
+        return confirmed, rows
+
+    def _anomaly(self, reason, **info):
+        """Failures are data: a folder under data/live/anomalies (conftest points
+        tests' ROOT at a tmp folder, so pytest can never write into data/)."""
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        root = ROOT / "data" / "live" / "anomalies"
+        d = root / f"{stamp}_navigate_{reason}"
+        d.mkdir(parents=True, exist_ok=True)
+        try:
+            import cv2
+            cv2.imwrite(str(d / "screen.jpg"), self.runner.screen.grab())
+        except Exception:
+            pass
+        rec = {"time": stamp, "skill": self.name, "reason": reason, "dir": str(d), **info}
+        (d / "anomaly.json").write_text(json.dumps(rec, indent=1, default=str))
+        with open(root / "index.jsonl", "a") as fh:
+            fh.write(json.dumps(rec, default=str) + "\n")
+        print(f"[navigate] anomaly '{reason}' logged: {d}")
+
     def run(self, state: WorldState, x: float, z: float, label: str, radius: float | None = None,
             stop: float | None = None, **_) -> Result:
         """radius: a badge area (arrival is confirmed from chat). stop: just get within this many
@@ -63,8 +126,15 @@ class NavigateTo(Skill):
         badge = bool(radius)
         verify = badge and h.get("verify_badges", True)
         baseline = self.runner.chat_mark() if verify else None
-        self.runner.keys.chat(h["waypoint_command"].format(x=x, z=z, label=label))
-        self.sleep(float(h.get("waypoint_settle_s", 1.5)))
+        confirmed, rows = self._set_waypoint(state, x, z, label, h)
+        if not confirmed:
+            # 21 Nov 03:07: /waypoint never took effect; don't burn a drive on
+            # an empty panel - fail with a name that says the command, not the
+            # drive, is the problem.
+            data = {"x": x, "z": z, "label": label, "attempts": 2,
+                    "panel_rows_after_last_attempt": [(w.name, w.distance) for w in rows]}
+            self._anomaly("waypoint_not_set", **data)
+            return Result("failed", "waypoint_not_set", data)
         outcome, d = self._drive(state, x, z, label)
         data = {"outcome": outcome}
         if outcome == "arrived" and stop and not badge and d is not None and d > stop:
