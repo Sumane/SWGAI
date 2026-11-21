@@ -165,6 +165,29 @@ def test_tick_arrow_fallback_and_stop_debounce(nav):
     assert nav.tick((0, 0), 0.0, "N", 100) == "RECAL"
 
 
+def test_tick_steers_by_bearing_when_the_arrow_never_comes(nav):
+    """21 Nov (Corellia after a fresh login): the HUD waypoint window is closed, so the
+    arrow is always None and the old fallback returned 0 = drive straight and wander
+    (the 21:39 goto: ~15 min circling the plaza pillars at 6.9 km from the target).
+    When the target's coordinates are known (known_target), tick steers by bearing
+    instead of giving up."""
+    nav.known_target = (200.0, 0.0)
+    nav.heading = (1.0, 0.0)                # facing east, target due east: straight
+    assert nav.tick((0, 0), 1.0, None, 200) == 0
+    # target 90 deg off the heading: must steer, and keep the same side across wobbles
+    nav.known_target = (0.0, 200.0)
+    nav.heading = (1.0, 0.0)
+    side = nav.tick((0, 0), 1.0, None, 200)
+    assert side in (-1, 1)
+    nav.known_target = (0.5, 200.0)         # a metre of wobble: same side
+    assert nav.tick((0, 0), 1.0, None, 200) == side
+    # nothing known (and no active D* goal from the known_target phase): the old
+    # behaviour stands (drive straight)
+    nav.known_target = None
+    nav.r.planner_active = False
+    assert nav.tick((0, 0), 1.0, None, 200) == 0
+
+
 def test_clear_marks_reach_planner(nav):
     nav.r.planner.set_goal(100, 0)
     nav.r.planner.set_start(0, 0)

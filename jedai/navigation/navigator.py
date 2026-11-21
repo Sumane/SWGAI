@@ -915,6 +915,15 @@ class Navigator:
                     return turn
             self.steer_by, self.last_waypoint = "arrow", None
 
+            # 21 Nov (Corellia, after the fresh login): the HUD waypoint window is
+            # closed, so the arrow never comes and the old fallback returned 0 =
+            # drive straight and wander (the 21:39 run: arrow null the whole time,
+            # no D* path at 6.9 km, ~15 min circling the plaza pillars). When the
+            # target's coordinates are known (goto), steer by bearing instead.
+            if arrow is None and self.known_target is not None:
+                self.steer_by = "bearing"
+                return self.steer_toward(pos, *self.known_target)
+
             # No confident estimate yet: follow the arrow. It's drawn relative to
             # the screen, so E = target on your right = press RIGHT, whatever the
             # world axes do. FIX: S/SE/SW used to return 0 = drive straight away.
