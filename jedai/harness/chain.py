@@ -304,8 +304,8 @@ class Chain:
         # Already at this port (just arrived, or inside the starport)? Then the
         # travel skill walks to the terminal itself, along the recorded walk if
         # there is one: the outdoor navigator is no use inside a building.
-        walk = known[name].get("to_terminal") or []
-        near_walk = min((math.hypot(p[0] - pos[0], p[1] - pos[1]) for p in walk), default=1e9)
+        walks = [w for w in (known[name].get("to_entrance"), known[name].get("to_terminal")) if w]
+        near_walk = min((math.hypot(p[0] - pos[0], p[1] - pos[1]) for w in walks for p in w), default=1e9)
         entrance = known[name].get("entrance")
         mount_over = float("inf") if walk_approach else 150.0
         if known[name].get("indoor") and entrance:
@@ -315,7 +315,16 @@ class Chain:
             # (143 stucks). "Near" means nothing through a wall: unless we're already on the
             # recorded walk (just off the shuttle), go to the doorway on the outdoor map first,
             # then the travel skill follows the recorded walk from there.
-            if near_walk <= 10:
+            # 21 Nov (Keren, Marc: "the waypoint you set is a junk dealer"): the bot stood in the
+            # junk market 6 m from a hall walk point - through the plain south wall, where there
+            # is NO door; "near the walk" sent it at_the_port and it walked straight into the wall.
+            # A port with two approaches (a doorway walk AND a shuttle walk) can only stand near
+            # the WRONG walk: being near the walk counts as at_the_port when we are IN the building
+            # (navmesh fraction ~0 in the hole), or when there is one walk only (Theed Spaceport's
+            # interior is navmesh-covered, so the fraction can't tell - and its walk starts at the
+            # doorway, which RouteFollower reaches from outside fine).
+            one_walk = not known[name].get("to_entrance")
+            if near_walk <= 10 and (one_walk or self._in_hole(pos)):
                 res = Result("ok", "at_the_port")
             else:
                 self.say(f"[chain] {name} is indoor: in by the doorway at {entrance[0]}, {entrance[1]}")
@@ -340,6 +349,18 @@ class Chain:
             if cleaned is not None and not cleaned.ok:
                 return cleaned                                             # arrived, but the run stops here
         return res
+
+    def _in_hole(self, pos):
+        """21 Nov (Keren): are we inside a building the navmesh doesn't cover? The starport
+        interior is a hole (walkable fraction 0.0), the street around it is ground (>= 0.4).
+        No prior for the spot (no navmesh file, or one we can't load): assume inside - the
+        recorded walk is the best knowledge we have there, as before."""
+        try:
+            from ..navigation.navmesh import PriorIndex
+            frac = PriorIndex().fraction(self.settings.planet, pos[0], pos[1])
+        except Exception:
+            return True
+        return frac is None or frac < 0.4
 
     def find(self, what: str, dry_run: bool = False, walk_limit_m: float = 1500.0, _hopped: bool = False,
              _avoid_known: bool = False) -> Result:

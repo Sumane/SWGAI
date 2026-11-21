@@ -1020,6 +1020,18 @@ def test_travel_unrecorded_port_interplanetary(tmp_path, monkeypatch):
     assert saved == ["talus"]
 
 
+def test_pick_walk_follows_the_nearest_recorded_approach():
+    """21 Nov (Keren): one terminal, two recorded approaches - in by the NE doorway
+    (to_entrance) or straight off the shuttle (to_terminal). Follow the walk we're near."""
+    from jedai.data import load_travel_ports
+    from jedai.harness.skills.travel import pick_walk
+    k = load_travel_ports()["naboo"]["Keren Starport"]
+    assert pick_walk((1438, 2770), k.get("to_entrance"), k.get("to_terminal")) is k["to_entrance"]  # on the steps
+    assert pick_walk(tuple(k["arrive"]), k.get("to_entrance"), k.get("to_terminal")) is k["to_terminal"]  # shuttle landing
+    assert pick_walk((1370, 2707), k.get("to_entrance"), k.get("to_terminal")) is k["to_terminal"]  # market street (the wrong one,
+    # but the chain already refused to call the skill from there - see the indoor-port tests)
+    assert pick_walk((0, 0), None, None) is None
+
 
 def test_route_follower_finds_the_way_out_of_a_tube():
     """Boxed in on three sides (a clone tube): sweep round until a step gets somewhere, then go."""
@@ -1116,13 +1128,28 @@ def test_travel_walk_never_mounts_the_approach(tmp_path):
 def test_indoor_port_from_outside_goes_in_by_the_doorway(tmp_path):
     """20 Nov (Keren): arriving by land, 38 m from the terminal but outside the starport's
     wall, the walk-in aimed D* at the terminal through the wall for 34 min. Indoor ports:
-    the doorway first (outdoor map), then the recorded walk (travel skill)."""
+    the doorway first (outdoor map), then the recorded walk (travel skill).
+    21 Nov: the real doorway is the NE arched portal (stone steps at 1434-1441, 2767-2773),
+    found from the 16 Nov capture - the old (1371,2703) was the junk market, no door."""
     chain, calls, s = _chain_rig(tmp_path, pos=(1444, 2755))            # where the swoop stopped
     res = chain.travel("Theed Spaceport", start="Keren Starport")
     assert res.ok
     nav = [c[1] for c in calls if c[0] == "navigate_to"]
     assert len(nav) == 1
-    assert (nav[0]["x"], nav[0]["z"]) == (1371, 2703) and nav[0]["label"].endswith("_door")
+    assert (nav[0]["x"], nav[0]["z"]) == (1438, 2770) and nav[0]["label"].endswith("_door")
+    assert [c[0] for c in calls][-2:] == ["travel_to", "clean_waypoints"]
+
+
+def test_indoor_port_near_the_walk_but_outside_still_goes_in_by_the_door(tmp_path):
+    """21 Nov (Keren, the 22:12 failure): the bot in the junk market, 6 m from a hall walk
+    point - through the plain south wall, where there is NO door. Near the walk only counts
+    as at_the_port when we are IN the building (navmesh hole, fraction < 0.4)."""
+    chain, calls, s = _chain_rig(tmp_path, pos=(1370, 2707))            # the market street, outside
+    res = chain.travel("Theed Spaceport", start="Keren Starport")
+    assert res.ok
+    nav = [c[1] for c in calls if c[0] == "navigate_to"]
+    assert len(nav) == 1
+    assert (nav[0]["x"], nav[0]["z"]) == (1438, 2770) and nav[0]["label"].endswith("_door")
     assert [c[0] for c in calls][-2:] == ["travel_to", "clean_waypoints"]
 
 

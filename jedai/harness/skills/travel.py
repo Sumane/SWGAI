@@ -41,6 +41,20 @@ def cmd_name(name: str) -> str:
     return name.strip().replace(" ", "_")
 
 
+def pick_walk(pos, *walks):
+    """The recorded walk to follow from `pos`: the one we are standing nearest.
+    21 Nov (Keren): the same terminal has two recorded approaches - in by the NE
+    doorway (to_entrance) or straight off the shuttle (to_terminal)."""
+    best, best_d = None, float("inf")
+    for w in walks:
+        if not w:
+            continue
+        d = min(math.hypot(p[0] - pos[0], p[1] - pos[1]) for p in w)
+        if d < best_d:
+            best, best_d = w, d
+    return best
+
+
 def match_point(points: list[dict], name: str) -> dict | None:
     """The travel point called `name` (case and punctuation forgiving, unique prefix allowed)."""
     def norm(s):
@@ -299,8 +313,11 @@ class TravelTo(Skill):
 
         # 1. to the ticket terminal (8 m) — a recorded spot and walk, or, at an unrecorded
         #    port, drive to the port's own point (the terminal is inside, near it)
+        #    21 Nov (Keren): follow whichever recorded walk we stand nearest - the doorway
+        #    walk when we came in on foot, the terminal walk when we just got off the shuttle.
         if port.get("terminal"):
-            pos, err = self._go_to(pos, port.get("terminal"), port.get("to_terminal"), "terminal", 5.0)
+            route = pick_walk(pos, port.get("to_entrance"), port.get("to_terminal"))
+            pos, err = self._go_to(pos, port.get("terminal"), route, "terminal", 5.0)
             if err:
                 self._look(err)
                 self._anomaly(err, **plan)

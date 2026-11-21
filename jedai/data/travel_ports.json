@@ -220,10 +220,93 @@
    "indoor": true,
    "recorded": "2026-11-16 shuttle capture, frames 185-339 (track.json)",
    "entrance": [
-    1371,
-    2703
+    1438,
+    2770
    ],
-   "entrance_note": "2026-11-20: derived, not yet walked: the walkable navmesh cell nearest the walk's south point (1371, 2713), where the recorded walk turns inside the south doorway"
+   "entrance_note": "21 Nov (Marc: 'the waypoint you set is a junk dealer'): the real doorway is the NE arched portal. The 16 Nov capture (frames 240-262) shows the bot walking OUT onto the stone steps at (1434,2773) and back in through the arch at ~(1430,2768). The old (1371,2703) was the junk market against the plain south wall - no door there.",
+   "to_entrance": [
+    [
+     1438,
+     2770
+    ],
+    [
+     1437,
+     2772
+    ],
+    [
+     1434,
+     2773
+    ],
+    [
+     1431,
+     2771
+    ],
+    [
+     1429,
+     2769
+    ],
+    [
+     1428,
+     2767
+    ],
+    [
+     1429,
+     2764
+    ],
+    [
+     1430,
+     2762
+    ],
+    [
+     1431,
+     2759
+    ],
+    [
+     1430,
+     2757
+    ],
+    [
+     1427,
+     2757
+    ],
+    [
+     1424,
+     2756
+    ],
+    [
+     1421,
+     2757
+    ],
+    [
+     1419,
+     2757
+    ],
+    [
+     1416,
+     2757
+    ],
+    [
+     1413,
+     2758
+    ],
+    [
+     1410,
+     2758
+    ],
+    [
+     1408,
+     2758
+    ],
+    [
+     1406,
+     2759
+    ],
+    [
+     1404,
+     2759
+    ]
+   ],
+   "to_entrance_note": "21 Nov: the 16 Nov track t=157-170s through the NE arch: stone steps -> arch -> corridor -> hall -> terminal. Followed when we arrive on foot (the chain sends us to the entrance first); to_terminal stays the walk from the shuttle landing."
   },
   "Theed Spaceport": {
    "arrive": [
