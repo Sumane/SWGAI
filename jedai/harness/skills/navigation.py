@@ -71,34 +71,65 @@ class NavigateTo(Skill):
             print(f"[navigate] panel not read: {e}")
             return []
 
+    def _datapad_rows(self, h):
+        """Open the datapad, read its Waypoints tab the way clean_waypoints does,
+        and close it again. /waypoint rows show there even when the HUD waypoint
+        window is closed (it is, after a fresh login: 21 Nov, the row was only in
+        the datapad while the panel stayed empty). Returns (labels, ok)."""
+        from .datapad import CleanWaypoints, datapad_region, waypoint_labels
+        h = h or self.settings.raw.get("harness", {})
+        prefixes = list(h.get("bot_waypoint_prefixes", ["badge_", "route_", "bot_"]))
+        try:
+            c = CleanWaypoints(self.runner, self.settings, self.sleep)
+            c._step = 10            # don't overwrite clean_waypoints' evidence files
+            if c._ocr() is None:
+                return [], False
+            self.runner.keys.combo(*h.get("datapad_keys", ["CTRL", "d"]))
+            self.sleep(1.5)
+            try:
+                frame, boxes = c._look("check")
+                region = datapad_region(boxes, frame.shape)
+                if region is None:
+                    return [], False
+                # the datapad can open on its Data tab (16 Nov): make sure it's on Waypoints
+                frame, boxes = c._waypoints_tab(frame, boxes, region)
+                labels = [lb for lb, _ in waypoint_labels(boxes, region, prefixes)]
+                return labels, True
+            finally:
+                c._escape()
+        except Exception as e:
+            print(f"[navigate] datapad check failed: {e}")
+            try:                        # make sure the window is closed again
+                self.runner.keys.press("ESC")
+                self.sleep(0.5)
+            except Exception:
+                pass
+            return [], False
+
     def _set_waypoint(self, state, x, z, label, h):
-        """Send /waypoint and prove a row appears on the panel before driving.
-        21 Nov 03:07 (Coronet): the command was sent while mounted, no row ever
-        appeared, and the drive burned ~10 s on the empty panel (no_waypoint,
-        zero movement). The command is only ever proven on foot: dismount for
-        it, verify the panel, retry once, then remount."""
-        was_mounted = getattr(self.runner, "mounted", False)
-        if was_mounted:
-            self.runner.dismount()
-            _sync_mount(self.runner, state)
+        """Send /waypoint and confirm the waypoint exists before driving.
+        21 Nov (after the reboot): the command works mounted or on foot (the
+        03:07 row survived the client death and clean deleted it at 20:29), but it
+        leaves no chat reply, and its row shows only on the HUD waypoint window -
+        which is closed after a fresh login. The row does show in the datapad's
+        Waypoints tab: check there when the panel is empty. The drive itself needs
+        no row: navigate() goes by position when the coordinates are known.
+        Returns (confirmed, via): via in ("panel", "datapad", None)."""
         polls = int(h.get("waypoint_confirm_polls", 6))
-        rows, confirmed = [], False
         for attempt in (1, 2):
             self.runner.keys.chat(h["waypoint_command"].format(x=x, z=z, label=label))
-            rows = []
             for _ in range(polls):
                 self.sleep(1.0)
-                rows = self._panel_rows()
-                if rows:
-                    break
-            if rows:
-                confirmed = True
-                break
-            print(f"[navigate] /waypoint attempt {attempt}: no row on the panel")
-        if was_mounted:
-            self.runner.mount()
-            _sync_mount(self.runner, state)
-        return confirmed, rows
+                if self._panel_rows():
+                    print(f"[navigate] /waypoint attempt {attempt}: row on the panel")
+                    return True, "panel"
+            labels, ok = self._datapad_rows(h)
+            if ok and labels:
+                print(f"[navigate] /waypoint attempt {attempt}: confirmed in the datapad: {labels}")
+                return True, "datapad"
+            print(f"[navigate] /waypoint attempt {attempt}: no row "
+                  f"(panel empty, datapad {'unreadable' if not ok else 'no row'})")
+        return False, None
 
     def _anomaly(self, reason, **info):
         """Failures are data: a folder under data/live/anomalies (conftest points
@@ -126,17 +157,18 @@ class NavigateTo(Skill):
         badge = bool(radius)
         verify = badge and h.get("verify_badges", True)
         baseline = self.runner.chat_mark() if verify else None
-        confirmed, rows = self._set_waypoint(state, x, z, label, h)
+        confirmed, via = self._set_waypoint(state, x, z, label, h)
         if not confirmed:
-            # 21 Nov 03:07: /waypoint never took effect; don't burn a drive on
-            # an empty panel - fail with a name that says the command, not the
-            # drive, is the problem.
-            data = {"x": x, "z": z, "label": label, "attempts": 2,
-                    "panel_rows_after_last_attempt": [(w.name, w.distance) for w in rows]}
+            # 21 Nov: the panel window can be closed and /waypoint leaves no chat
+            # reply; the datapad is the last proof. If even it shows no row, the
+            # command didn't take - fail with a name that says the command, not
+            # the drive, is the problem.
+            data = {"x": x, "z": z, "label": label, "attempts": 2}
             self._anomaly("waypoint_not_set", **data)
+            _sync_mount(self.runner, state)      # keep the state honest even on this path
             return Result("failed", "waypoint_not_set", data)
         outcome, d = self._drive(state, x, z, label)
-        data = {"outcome": outcome}
+        data = {"outcome": outcome, "confirmed_via": via}
         if outcome == "arrived" and stop and not badge and d is not None and d > stop:
             outcome, d = self._walk_in(state, x, z, label, stop)
             data["outcome"] = outcome

@@ -707,7 +707,20 @@ class NavigationRunner:
         c = self.cfg
         if target_name is None:
             self.choose_vehicle()
-        target = self.choose_waypoint(target_name, expect_dist)
+        if target_xz is not None:
+            # 21 Nov: the HUD waypoint window can be closed (a fresh login after the
+            # client died), in which case no row is ever read and the scan burns ~10 s
+            # turning in place. With the target's real coordinates the run needs no
+            # row: the main loop takes the distance from our position (7 Nov fix) and
+            # stops by position. The /waypoint row is player-facing convenience; the
+            # callers (navigate_to, the unrecorded-port approach) confirm it via the
+            # datapad before calling.
+            pos = self.read_position()
+            d0 = (int(round(math.hypot(target_xz[0] - pos[0], target_xz[1] - pos[1])))
+                  if pos is not None else expect_dist)
+            target = {"name": target_name or "coords", "distance": d0}
+        else:
+            target = self.choose_waypoint(target_name, expect_dist)
         if target is None:
             return "no_waypoint"
 

@@ -90,7 +90,7 @@ def test_recent_failures_window():
 
 class FakeKeys:
     def __init__(self):
-        self.typed, self.pressed, self.dismounts = [], [], []
+        self.typed, self.pressed, self.dismounts, self.combos = [], [], [], []
 
     def type_text(self, t):
         self.typed.append(t)
@@ -103,6 +103,9 @@ class FakeKeys:
 
     def dismount(self, *a):
         self.dismounts.append(a)
+
+    def combo(self, *a):
+        self.combos.append(a)
 
 
 class _FakeWaypoint:
@@ -206,12 +209,13 @@ def test_navigate_to_outcomes(outcome, status, reason):
     r = FakeRunner(outcome)
     s = WorldState(":memory:")
     res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=-5000.4, z=4200.6, label="badge_a")
-    # sent on foot (dismounted first, 21 Nov 03:07 fix), the mount commands come
-    # from the remount after the panel row is confirmed
-    assert r.keys.typed == ["/waypoint -5000 4201 badge_a", "/tar spe", "/mount"]
-    assert r.dismounts == 1 and r.mounts == 1
+    # the row is on the panel (panel_wp_after=1): one /waypoint, confirmed, no
+    # vehicle dance - 21 Nov: the command works mounted or on foot
+    assert r.keys.typed == ["/waypoint -5000 4201 badge_a"]
+    assert r.dismounts == 0 and r.mounts == 0
     assert r.navigated == ["badge_a"]
     assert (res.status, res.reason) == (status, reason)
+    assert res.data.get("confirmed_via") == "panel"
     assert s.position() == ("naboo", 10.0, 20.0)
     assert s.get("mounted") is True
 
@@ -223,24 +227,52 @@ def test_navigate_to_passes_expected_distance():
     assert r.expect == 500.0 and r.target_xz == (300.0, 400.0)
 
 
-def test_navigate_to_retries_on_foot_when_the_row_never_appears():
-    """21 Nov 03:07 (Coronet): /waypoint sent while mounted never took effect; the
-    drive then burned ~10 s on the empty panel (no_waypoint, zero movement). The
-    command is only proven on foot: dismount, verify the panel row, retry once."""
+def test_navigate_to_retries_when_the_row_never_appears_on_the_panel():
+    """21 Nov: the command works mounted or on foot (the 03:07 row survived the
+    client death), but the HUD panel window can be closed (fresh login). When the
+    panel never shows a row, /waypoint is sent a second time before giving up -
+    no vehicle dance in between."""
     r = FakeRunner(panel_wp_after=2)      # the first attempt's row never appears
     s = WorldState(":memory:")
     res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=100.0, z=0.0, label="b")
     wps = [t for t in r.keys.typed if t.startswith("/waypoint")]
-    assert len(wps) == 2
-    assert r.keys.typed[2:] == ["/tar spe", "/mount"]     # remount only after confirmation
-    assert r.dismounts == 1 and r.mounts == 1
+    assert wps == ["/waypoint 100 0 b", "/waypoint 100 0 b"]
+    assert r.dismounts == 0 and r.mounts == 0
     assert r.navigated == ["b"] and res.status == "ok"
+    assert res.data.get("confirmed_via") == "panel"
+    assert s.get("mounted") is True
+
+
+class _NavDatapad(NavigateTo):
+    """The datapad says what the test says: (labels, ok) for _datapad_rows."""
+    def __init__(self, *a, dp=(), dp_ok=True, **k):
+        super().__init__(*a, **k)
+        self.dp, self.dp_ok, self.dp_calls = list(dp), dp_ok, 0
+
+    def _datapad_rows(self, h):
+        self.dp_calls += 1
+        return self.dp, self.dp_ok
+
+
+def test_navigate_to_confirms_via_datapad_when_the_panel_is_closed():
+    """21 Nov (the actual case): the HUD waypoint window is closed after a fresh
+    login, the panel stays empty, but the datapad's Waypoints tab shows the row.
+    Confirmed on the first /waypoint - no second send."""
+    r = FakeRunner(panel_wp_after=99)     # the panel never shows a row
+    s = WorldState(":memory:")
+    res = _NavDatapad(r, FakeSettings(), sleep=lambda _: None, dp=["route_b"]).run(s, x=100.0, z=0.0, label="b")
+    wps = [t for t in r.keys.typed if t.startswith("/waypoint")]
+    assert wps == ["/waypoint 100 0 b"]
+    assert r.navigated == ["b"] and res.status == "ok"
+    assert res.data.get("confirmed_via") == "datapad"
     assert s.get("mounted") is True
 
 
 def test_navigate_to_fails_named_when_no_row_ever_appears():
-    """If neither attempt produces a panel row, fail 'waypoint_not_set' before
-    driving: a named reason that says the command, not the drive, is the problem."""
+    """If neither attempt produces a row (panel and datapad), fail
+    'waypoint_not_set' before driving: a named reason that says the command, not
+    the drive, is the problem. The FakeRunner's hud has no ocr reader, so the
+    datapad check reports unreadable."""
     r = FakeRunner(panel_wp_after=99)
     s = WorldState(":memory:")
     res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=100.0, z=0.0, label="b")
@@ -248,6 +280,18 @@ def test_navigate_to_fails_named_when_no_row_ever_appears():
     assert r.navigated == []                       # no wasted drive
     assert len([t for t in r.keys.typed if t.startswith("/waypoint")]) == 2
     assert s.get("mounted") is True                # left mounted, as found
+
+
+def test_navigate_to_fails_when_the_datapad_shows_no_row_either():
+    """The datapad was read fine and shows no bot waypoint: the command really
+    didn't take. Two /waypoint attempts, then waypoint_not_set."""
+    r = FakeRunner(panel_wp_after=99)
+    s = WorldState(":memory:")
+    res = _NavDatapad(r, FakeSettings(), sleep=lambda _: None, dp=[], dp_ok=True).run(
+        s, x=100.0, z=0.0, label="b")
+    assert (res.status, res.reason) == ("failed", "waypoint_not_set")
+    assert r.navigated == []
+    assert len([t for t in r.keys.typed if t.startswith("/waypoint")]) == 2
 
 
 def test_walk_in_accepts_arrived_when_the_game_consumed_the_waypoint():
@@ -304,8 +348,8 @@ def test_badge_walk_in_and_confirm():
     r, s, res = _badge_run([OLD, NEW])
     assert (res.status, res.reason) == ("ok", "badge_confirmed") and "beach" in res.data["badge_message"]
     assert r.keys.dismounts and r.stop == 6.0 and s.get("mounted") is False
-    # off for the /waypoint, back on for the drive, speeder put away after the walk-in
-    assert r.keys.pressed == ["STORE", "F9", "STORE"]
+    # no vehicle dance around /waypoint anymore (21 Nov): only the walk-in's store
+    assert r.keys.pressed == ["STORE"]
     assert res.data["dist_to_target"] == 5.0
 
 
