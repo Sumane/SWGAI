@@ -182,6 +182,44 @@ def test_navigate_to_passes_expected_distance():
     assert r.expect == 500.0 and r.target_xz == (300.0, 400.0)
 
 
+def test_walk_in_accepts_arrived_when_the_game_consumed_the_waypoint():
+    """21 Nov (Keren door, run 010047): the game consumes the route waypoint on arrival.
+    The first drive arrived 7 m from the door (stop 4 m); the walk-in's second drive
+    rescanned the panel and found nothing -> no_waypoint although the bot was within
+    walking distance. Accept the first drive's arrival: the travel skill's RouteFollower
+    (or a blind walk) closes the last metres."""
+    class TwoPhaseRunner(FakeRunner):
+        def __init__(self):
+            super().__init__(outcome="arrived", pos=(1445.0, 2769.0))
+            self.outcomes = ["arrived", "no_waypoint"]
+
+        def navigate(self, target_name=None, expect_dist=None, target_xz=None, stop_dist=None):
+            self.navigated.append(target_name)
+            self.expect, self.target_xz, self.stop = expect_dist, target_xz, stop_dist
+            return self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+    r = TwoPhaseRunner()
+    s = WorldState(":memory:")
+    s.set_position("naboo", 1445.0, 2769.0)
+    res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=1438.0, z=2770.0, label="door", stop=4.0)
+    assert res.ok and res.data["outcome"] == "arrived" and res.data["dist_to_target"] == 7.1
+    assert r.navigated == ["door", "door"] and r.stop == 4.0
+    # a real second-drive failure (stuck) is still a failure
+    class StuckWalkIn(FakeRunner):
+        def __init__(self):
+            super().__init__(outcome="arrived", pos=(1445.0, 2769.0))
+            self.outcomes = ["arrived", "stuck"]
+
+        def navigate(self, target_name=None, expect_dist=None, target_xz=None, stop_dist=None):
+            self.navigated.append(target_name)
+            self.stop = stop_dist
+            return self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+    r2 = StuckWalkIn()
+    s2 = WorldState(":memory:")
+    s2.set_position("naboo", 1445.0, 2769.0)
+    res2 = NavigateTo(r2, FakeSettings(), sleep=lambda _: None).run(s2, x=1438.0, z=2770.0, label="door", stop=4.0)
+    assert not res2.ok and res2.status == "stuck"
+
+
 OLD = ["you have earned the theed falls badge", "you have entered theed"]
 NEW = OLD + ["you have earned the amidala's beach badge"]
 

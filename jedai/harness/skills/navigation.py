@@ -70,6 +70,13 @@ class NavigateTo(Skill):
         if outcome == "arrived" and stop and not badge and d is not None and d > stop:
             outcome, d = self._walk_in(state, x, z, label, stop)
             data["outcome"] = outcome
+            if outcome == "no_waypoint" and d is not None and d <= 15:
+                # 21 Nov (Keren door, run 010047): the game consumes the route waypoint on
+                # arrival, so the walk-in's second panel scan finds nothing even though the
+                # first drive just arrived 7 m from the door. Close enough for a recorded
+                # walk or a few metres of walking to finish the job: accept the arrival.
+                outcome = "arrived"
+                data["outcome"] = "arrived"
         if outcome == "arrived" and badge:
             # a vehicle stops ~50 m out; badges need you inside a ~10 m circle
             if d is not None and d > radius:
