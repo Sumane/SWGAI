@@ -143,6 +143,12 @@ def waypoint_labels(boxes, region, prefixes, keep=(), names=()):
     for text, (bx1, by1, bx2, by2) in boxes:
         if not (gx0 <= bx1 and bx2 <= x1 and y0 <= by1 and by2 <= y1):
             continue
+        # 21 Nov: the "Waypoints" tab row at the top of the window was right-clicked
+        # as an icon label ("waypoints" ~-matches a panel name) - a tab opens no
+        # radial, and the fallback click hit an unrelated icon. Tabs sit in the top
+        # 8% of the region (measured 4%); the first icon-label row starts at ~11%.
+        if (by1 - y0) < 0.08 * (y1 - y0):
+            continue
         hh = by2 - by1
         if any(t.strip(" .") == "waypoint" and 0 <= b[1] - by2 <= 1.5 * hh + 2 and abs(b[0] - bx1) < 6 * hh
                for t, b in boxes):
@@ -395,6 +401,14 @@ class CleanWaypoints(Skill):
                 deleted.append(label)
                 if n_after:
                     tried.remove(norm(label))        # same name, another icon: go again
+            # 21 Nov (01:47-01:50): the datapad grid micro-labels of some active
+            # waypoints don't OCR (the "New Waypoint" icon label was read as 'ym z' or
+            # not at all), so the loop above never targets them and they stay on the HUD
+            # panel, which blocks the chain. The panel reader (a different model) finds
+            # those rows reliably, and each row's right edge carries a ✕ delete button
+            # (shown while the datapad is open). Wipe the remaining rows from the top.
+            if names and not dry_run and not self.anomalies:
+                self._destroy_panel_rows(names)
         except Exception as e:
             self._anomaly("exception", error=f"{type(e).__name__}: {e}")
             self._escape()
@@ -417,6 +431,44 @@ class CleanWaypoints(Skill):
                     self._anomaly("could_not_close")
         except Exception as e:      # never let closing hide the real result
             print(f"[datapad] close check failed: {e}")
+
+    def _destroy_panel_rows(self, names):
+        """Remove the rows of `names` still on the HUD waypoint panel by the ✕ at each
+        row's right edge (21 Nov: the grid loop can't target a row whose icon label
+        doesn't OCR, but the panel reader always finds it). The ✕ is drawn on the
+        topmost row, so delete from the top down; after each click the row must be
+        gone, else the click missed and it's logged, not retried here (the chain
+        turns and retries the whole clean)."""
+        for _ in range(len(names) + 3):
+            try:
+                frame = self.runner.screen.grab()
+                rows = sorted((w for w in self.runner.hud.waypoints(frame, self.runner.should_stop)
+                               if w.name and w.box), key=lambda w: w.box[1])
+            except Exception as e:
+                print(f"[datapad] panel row pass: {e}")
+                return
+            if not rows:
+                return
+            top = rows[0]
+            if not any(title_match(top.name, nm) for nm in names):
+                print(f"[datapad] top panel row {top.name!r} is not one of {names}: leaving it")
+                return
+            x1, y1, x2, y2 = top.box
+            self.runner.keys.click(x2 - max(6, int(0.5 * (y2 - y1))), (y1 + y2) // 2)
+            self.sleep(1.2)
+            try:
+                frame = self.runner.screen.grab()
+                left = [w.name for w in self.runner.hud.waypoints(frame, self.runner.should_stop) if w.name]
+            except Exception:
+                left = None
+            if left is None:
+                return
+            if not any(title_match(nm, top.name) for nm in left):
+                print(f"[datapad] removed {top.name!r} via the panel's ✕")
+                continue
+            print(f"[datapad] the panel's ✕ did not remove {top.name!r}")
+            self._anomaly("panel_cross_no_effect", name=top.name)
+            return
 
     @staticmethod
     def _annotate(frame, region, labels, path):

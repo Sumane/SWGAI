@@ -119,6 +119,7 @@ class Waypoint:
     distance: int | None
     center: tuple[int, int]      # screen position of the panel
     arrow: str | None            # N, NE, E, SE, S, SW, W, NW (relative bearing)
+    box: tuple[int, int, int, int] | None = None    # (x1, y1, x2, y2) of the row, frame coords
 
 
 class WaypointReader:
@@ -205,7 +206,8 @@ class WaypointReader:
                             name = self._ocr_name(c_crop)
                         else:                           # 1 = distance
                             dist = parse_distance(read_digits(self.m_digit, c_crop))
-                yield Waypoint(name, dist, center, self.arrow_direction(p_crop))
+                yield Waypoint(name, dist, center, self.arrow_direction(p_crop),
+                               box=(gx1 + px1, gy1 + py1, gx1 + px2, gy1 + py2))
 
 
 # =============================================================================

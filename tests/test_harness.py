@@ -646,6 +646,107 @@ def test_clean_waypoints_escapes_and_logs_when_label_returns(tmp_path, monkeypat
     assert len(yes_clicks) == 1
 
 
+def test_waypoint_labels_skips_the_tab_row():
+    """21 Nov (01:47): the 'Waypoints' tab at the top of the window was right-clicked as an icon
+    label - a panel name mis-read by the panel OCR ("waypoint") matches it, and a right-click on
+    the tab opens no radial, so the fallback click hit an unrelated icon (anomaly 20261121_014723).
+    Tabs sit in the top 8% of the region (measured 4%); the first icon-label row starts at ~11%."""
+    from jedai.harness.skills.datapad import datapad_region, waypoint_labels
+    boxes = [("datapad", (570, 230, 640, 246)),
+             ("waypoints", (810, 257, 920, 275)),     # the tab: inside the grid zone, in the band
+             ("route_test", (900, 400, 960, 414))]    # a real icon label below the band
+    region = datapad_region(boxes, (1440, 2560, 3))
+    got = waypoint_labels(boxes, region, ["route_"], keep=[], names=["waypoint"])
+    assert [g[0] for g in got] == ["route_test"]       # the tab must not be returned
+
+
+def test_clean_waypoints_removes_unreadable_panel_row_via_cross(tmp_path, monkeypatch):
+    """21 Nov: the 'New Waypoint' grid micro-label OCRs as garbage ('ym z'), so the grid loop
+    never targets its icon, but the HUD panel reader still finds the row; the ✕ at the row's
+    right edge (drawn while the datapad is open) removes it, and the chain's panel check passes."""
+    import numpy as np
+    from jedai.harness.skills import datapad as dp
+    from jedai.perception.hud import Waypoint
+
+    monkeypatch.setattr(dp.CleanWaypoints, "_dir", staticmethod(lambda: tmp_path / "datapad"))
+    grid = [("datapad", (570, 230, 640, 246)), ("ym z", (900, 400, 960, 412))]
+
+    class Keys:
+        def __init__(self):
+            self.clicks, self.pressed = [], []
+        def combo(self, *k): pass
+        def click(self, x, y, b="left"): self.clicks.append((x, y, b))
+        def press(self, k): self.pressed.append(k)
+
+    row = [Waypoint("New Waypoint", 24, (2470, 441), "NW", box=(2388, 431, 2553, 452))]
+    reads = iter([row, [], []])
+    class Runner:
+        keys = Keys()
+        should_stop = staticmethod(lambda: False)
+        class screen:
+            @staticmethod
+            def grab(): return np.zeros((1440, 2560, 3), np.uint8)
+        class hud:
+            class waypoint_reader:
+                ocr = object()
+            @staticmethod
+            def waypoints(frame, should_stop): return next(reads)
+
+    def fake_look(label="look"):
+        boxes = grid if label != "escape" else []
+        return np.zeros((1440, 2560, 3), np.uint8), boxes
+
+    c = dp.CleanWaypoints(Runner, FakeSettings(), sleep=lambda _: None)
+    c._look = fake_look
+    res = c.run(WorldState(":memory:"), extra=["New Waypoint"])
+    assert res.ok, (res.status, res.reason)
+    # the ✕: half a row height in from the row's right edge, at its vertical middle
+    assert (2553 - max(6, int(0.5 * 21)), (431 + 452) // 2, "left") in Runner.keys.clicks
+    assert not (tmp_path / "anomalies").exists()
+
+
+def test_clean_waypoints_panel_cross_no_effect_is_an_anomaly(tmp_path, monkeypatch):
+    """The ✕ click landed but the row survived: one anomaly, not a retry loop (the chain turns
+    and retries the whole clean with a different background)."""
+    import numpy as np
+    from jedai.harness.skills import datapad as dp
+    from jedai.perception.hud import Waypoint
+
+    monkeypatch.setattr(dp.CleanWaypoints, "_dir", staticmethod(lambda: tmp_path / "datapad"))
+    grid = [("datapad", (570, 230, 640, 246))]
+    row = [Waypoint("New Waypoint", 24, (2470, 441), "NW", box=(2388, 431, 2553, 452))]
+    reads = iter([row, row])
+    class Keys:
+        def __init__(self):
+            self.clicks, self.pressed = [], []
+        def combo(self, *k): pass
+        def click(self, x, y, b="left"): self.clicks.append((x, y, b))
+        def press(self, k): self.pressed.append(k)
+
+    class Runner:
+        keys = Keys()
+        should_stop = staticmethod(lambda: False)
+        class screen:
+            @staticmethod
+            def grab(): return np.zeros((1440, 2560, 3), np.uint8)
+        class hud:
+            class waypoint_reader:
+                ocr = object()
+            @staticmethod
+            def waypoints(frame, should_stop): return next(reads)
+
+    def fake_look(label="look"):
+        return np.zeros((1440, 2560, 3), np.uint8), (grid if label != "escape" else [])
+
+    c = dp.CleanWaypoints(Runner, FakeSettings(), sleep=lambda _: None)
+    c._look = fake_look
+    res = c.run(WorldState(":memory:"), extra=["New Waypoint"])
+    assert not res.ok and res.reason == "anomaly"
+    assert "panel_cross_no_effect" in res.data["anomalies"]
+    # exactly one ✕ click (at the row's right edge), then it stops - the tab click isn't a ✕
+    assert [cl for cl in Runner.keys.clicks if cl[0] > 2500] == [(2543, 441, "left")]
+
+
 def test_ensure_chatlog_turns_it_back_on(tmp_path):
     """/logChat answered OFF (it was on, the toggle switched it off): type it again."""
     from jedai.navigation.runner import NavigationRunner
