@@ -1141,16 +1141,20 @@ def test_indoor_port_from_outside_goes_in_by_the_doorway(tmp_path):
 
 
 def test_indoor_port_near_the_walk_but_outside_still_goes_in_by_the_door(tmp_path):
-    """21 Nov (Keren, the 22:12 failure): the bot in the junk market, 6 m from a hall walk
-    point - through the plain south wall, where there is NO door. Near the walk only counts
-    as at_the_port when we are IN the building (navmesh hole, fraction < 0.4)."""
-    chain, calls, s = _chain_rig(tmp_path, pos=(1370, 2707))            # the market street, outside
-    res = chain.travel("Theed Spaceport", start="Keren Starport")
-    assert res.ok
-    nav = [c[1] for c in calls if c[0] == "navigate_to"]
-    assert len(nav) == 1
-    assert (nav[0]["x"], nav[0]["z"]) == (1438, 2770) and nav[0]["label"].endswith("_door")
-    assert [c[0] for c in calls][-2:] == ["travel_to", "clean_waypoints"]
+    """21 Nov (Keren, the 22:12 and 00:51 failures): the bot in the junk market, 6 m from a
+    hall walk point - through the plain south wall, where there is NO door. Near the walk
+    only counts as at_the_port when we are IN the building. The 00:51 case is the nastier
+    one: parked against the wall at (1375,2710), the bot's own 5 m cell is the hole (the
+    street's navmesh stops at the wall) - the ring check (walkable ground within ~15 m)
+    is what tells a bot at the wall from a bot deep in the hall."""
+    for pos in ((1370, 2707), (1375, 2710)):                            # market street / against the wall
+        chain, calls, s = _chain_rig(tmp_path, pos=pos)
+        res = chain.travel("Theed Spaceport", start="Keren Starport")
+        assert res.ok, (pos, res)
+        nav = [c[1] for c in calls if c[0] == "navigate_to"]
+        assert len(nav) == 1
+        assert (nav[0]["x"], nav[0]["z"]) == (1438, 2770) and nav[0]["label"].endswith("_door")
+        assert [c[0] for c in calls][-2:] == ["travel_to", "clean_waypoints"]
 
 
 def test_indoor_port_just_off_the_shuttle_walks_straight_on(tmp_path):

@@ -317,12 +317,13 @@ class Chain:
             # then the travel skill follows the recorded walk from there.
             # 21 Nov (Keren, Marc: "the waypoint you set is a junk dealer"): the bot stood in the
             # junk market 6 m from a hall walk point - through the plain south wall, where there
-            # is NO door; "near the walk" sent it at_the_port and it walked straight into the wall.
-            # A port with two approaches (a doorway walk AND a shuttle walk) can only stand near
-            # the WRONG walk: being near the walk counts as at_the_port when we are IN the building
-            # (navmesh fraction ~0 in the hole), or when there is one walk only (Theed Spaceport's
-            # interior is navmesh-covered, so the fraction can't tell - and its walk starts at the
-            # doorway, which RouteFollower reaches from outside fine).
+            # is NO door; "near the walk" sent it at_the_port and it walked straight into the wall
+            # (again at 00:51, parked against the wall, _in_hole ring check). A port with two
+            # approaches (a doorway walk AND a shuttle walk) can only stand near the WRONG walk:
+            # being near the walk counts as at_the_port when we are IN the building (_in_hole:
+            # no walkable navmesh ground within ~15 m), or when there is one walk only (Theed
+            # Spaceport's interior is navmesh-covered, so the fraction can't tell - and its walk
+            # starts at the doorway, which RouteFollower reaches from outside fine).
             one_walk = not known[name].get("to_entrance")
             if near_walk <= 10 and (one_walk or self._in_hole(pos)):
                 res = Result("ok", "at_the_port")
@@ -352,15 +353,27 @@ class Chain:
 
     def _in_hole(self, pos):
         """21 Nov (Keren): are we inside a building the navmesh doesn't cover? The starport
-        interior is a hole (walkable fraction 0.0), the street around it is ground (>= 0.4).
-        No prior for the spot (no navmesh file, or one we can't load): assume inside - the
-        recorded walk is the best knowledge we have there, as before."""
+        interior is a hole (walkable fraction 0.0) - and the hole also swallows the 5 m cell
+        of a bot standing in the street AGAINST the wall (the street's navmesh stops at the
+        wall: 21 Nov 00:51 the bot parked at (1375,2710), its own cell 0.06, classified
+        inside, RouteFollower pushed it into the wall for 11 stuck events). Deep in the hall,
+        no ground within ~15 m is walkable; against the wall, the street is. Sample a ring:
+        any solidly walkable cell (>= 0.4) means we are at most against the wall.
+        No navmesh coverage at all (no prior for the spot): assume inside - the recorded
+        walk is the best knowledge we have, as before."""
         try:
             from ..navigation.navmesh import PriorIndex
-            frac = PriorIndex().fraction(self.settings.planet, pos[0], pos[1])
+            idx = PriorIndex()
         except Exception:
             return True
-        return frac is None or frac < 0.4
+        samples = [pos]
+        for k in range(8):
+            a = math.pi * k / 4
+            samples.append((pos[0] + 15.0 * math.cos(a), pos[1] + 15.0 * math.sin(a)))
+        fracs = [idx.fraction(self.settings.planet, x, z) for x, z in samples]
+        if any(f is None for f in fracs):
+            return True
+        return max(fracs) < 0.4
 
     def find(self, what: str, dry_run: bool = False, walk_limit_m: float = 1500.0, _hopped: bool = False,
              _avoid_known: bool = False) -> Result:
