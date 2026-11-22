@@ -1122,16 +1122,25 @@ def test_death_leads_to_recovery_in_the_harness():
 
 def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, mounted=False,
                 planet="naboo", purchase_fails_once=False, board_too_far_once=False,
-                already_hold_ticket=False):
+                already_hold_ticket=False, pilot=None):
     import numpy as np
     from jedai.harness.skills import travel as tmod
     monkeypatch.setattr(tmod, "ROOT", tmp_path)
     world = WalkWorld(start, 45)
     world.typed, world.box, world.board_tries = [], [], 0
     world.buy_tries, world.navs = 0, []
+    # pilot: the pad's Ticket Collector droid, at that point. 22 Nov (Coronet).
+    world.droid, world.following = pilot, False
 
     def chat(text):
         world.typed.append(text)
+        if text == "/tar Ticket Collector" and pilot is not None:
+            d = math.hypot(world.x - pilot[0], world.z - pilot[1])
+            world.box = [(f"ticket collector ({int(d)}m)", (300, 8, 620, 21))]
+        if text == "/follow" and pilot is not None:
+            world.following = True
+        if text == "/stopfollow":
+            world.following = False
         if text.startswith("/purchaseTicket"):
             world.buy_tries += 1
             if not buy_ok or (purchase_fails_once and world.buy_tries == 1):
@@ -1142,7 +1151,12 @@ def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, moun
                 world.box = [("ticket purchase complete", (392, 340, 518, 353)), ("ok", (599, 427, 613, 441))]
         if text == "/boardShuttle":
             world.board_tries += 1
-            if board_too_far_once and world.board_tries == 1:
+            if pilot is not None and math.hypot(world.x - pilot[0], world.z - pilot[1]) < 25:
+                dest = text_dest["p"]
+                world.x, world.z = dest["x"] + 3, dest["z"] - 2
+            elif board_too_far_once and world.board_tries == 1:
+                world.box = [("too far from the shuttle", (300, 340, 620, 353))]
+            elif pilot is not None:
                 world.box = [("too far from the shuttle", (300, 340, 620, 353))]
             elif world.board_tries >= shuttle_after:
                 dest = text_dest["p"]
@@ -1163,7 +1177,11 @@ def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, moun
             class waypoint_reader:
                 ocr = object()
             @staticmethod
-            def read_coords(frame): return (round(world.x), 6, round(world.z))
+            def read_coords(frame):
+                if world.following and world.droid is not None:   # the game's follow AI walked us up
+                    world.x, world.z = world.droid[0], world.droid[1] - 5
+                    world.following = False
+                return (round(world.x), 6, round(world.z))
         class screen:
             @staticmethod
             def grab(): return np.zeros((1440, 2560, 3), np.uint8)
@@ -1273,18 +1291,25 @@ def test_travel_interplanetary_rejects_a_non_interplanetary_port(tmp_path, monke
 
 def test_travel_unrecorded_port_interplanetary(tmp_path, monkeypatch):
     """20 Nov: no recorded terminals anywhere on a new planet — approach the port's own point,
-    and when the game says 'too far', walk a different side of it and retry."""
+    and when the game says 'too far', walk a different side of it and retry. 22 Nov: at an
+    unrecorded port the droid is tried first; with no droid the 30 m ring is the fallback."""
     from jedai.harness.skills import travel as tmod
     saved = []
     monkeypatch.setattr(tmod, "save_planet", lambda p: saved.append(p))
     run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-80, -4720), planet="corellia",
-                                purchase_fails_once=True, board_too_far_once=True)
+                                purchase_fails_once=True, shuttle_after=3)
+    orig_chat = world.chat
+    def chat(text):
+        orig_chat(text)
+        if text == "/boardShuttle" and world.board_tries <= 2:   # out of reach twice, then the pad
+            world.box = [("too far from the shuttle", (300, 340, 620, 353))]
+    world.chat = chat
     s = WorldState(":memory:")
     res = run(s, "Nashal Starport", to_planet="talus")
     assert res.ok, res
     assert "/purchaseTicket corellia Coronet_Starport talus Nashal_Starport single" in world.typed
     assert world.typed.count("/purchaseTicket corellia Coronet_Starport talus Nashal_Starport single") == 2
-    assert world.typed.count("/boardShuttle") == 2                              # pad out of reach, re-approached
+    assert world.typed.count("/boardShuttle") == 3                              # pad out of reach, re-approached
     assert world.navs == [("route_port", (-78, -4684)), ("route_port", (-55, -4739))]
     assert s.position() == ("talus", 4457.0, 5352.0)
     assert saved == ["talus"]
@@ -1336,6 +1361,40 @@ def test_travel_board_walks_a_new_side_when_the_chat_says_nothing(tmp_path, monk
     res = run(s, "Bela Vistal Shuttleport B")
     assert res.reason == "board_shuttle_wait_timeout"
     assert len(world.navs) >= 2                               # walked around the port, not sat there
+    assert world.typed.count("/boardShuttle") > 3
+
+
+def test_travel_board_follows_the_ticket_collector_droid(tmp_path, monkeypatch):
+    """22 Nov (Coronet): the pad sits ~70 m from the port point, outside the 30 m re-approach
+    ring's reach, so /boardShuttle answered 'too far' from all four sides. The pad has a
+    Ticket Collector droid (Prima official guide: the silver protocol droid by the travel
+    terminal, whose radial gives the shuttle status, then the board): /tar it and /follow -
+    the game's own follow AI walks the character across the plaza to the pad, where the next
+    /boardShuttle is in range."""
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-92, -4714), planet="corellia",
+                                shuttle_after=99, pilot=(-121, -4673))
+    s = WorldState(":memory:")
+    res = run(s, "Bela Vistal Shuttleport B")
+    assert res.ok, res
+    assert world.typed[:1] == ["/stopfollow"]                 # a crashed run can leave the follow on
+    assert "/tar Ticket Collector" in world.typed
+    assert world.typed.index("/follow") > world.typed.index("/tar Ticket Collector")
+    assert "/stopfollow" in world.typed[world.typed.index("/follow"):]
+    assert world.typed.count("/boardShuttle") == 3            # out of reach, out of reach, in range
+    assert s.get("travel_point") == "Bela Vistal Shuttleport B"
+    assert s.position() == ("corellia", 6934.0, -5537.0)
+
+
+def test_travel_board_falls_back_to_the_ring_without_a_droid(tmp_path, monkeypatch):
+    """22 Nov: the pad's droid isn't targetable (not in view, or named differently here):
+    the old 30 m ring around the port point still runs, then the wait."""
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-92, -4714), planet="corellia",
+                                shuttle_after=99)             # never boards in this window
+    s = WorldState(":memory:")
+    res = run(s, "Bela Vistal Shuttleport B")
+    assert res.reason == "board_shuttle_wait_timeout"
+    assert world.typed.count("/tar Ticket Collector") == 6    # looked all the way round
+    assert len(world.navs) >= 1                               # and walked the ring, not sat there
     assert world.typed.count("/boardShuttle") > 3
 
 

@@ -223,6 +223,38 @@ class TravelTo(Skill):
         # 16 Nov screenshot: OK is 214 px right of and 94 px below the message's top-left corner
         return int(msg[0] + 214 * sx), int(msg[1] + 94 * sy)
 
+    def _board_once(self, dest, start, tag):
+        """One /boardShuttle attempt and the game's verdict. Returns (pos, err): err is None
+        once boarded (the position jumped to the destination), 'far_from_the_shuttle' /
+        'no_shuttle_nearby' / 'not_boarded' mean still here, and 'no_ticket' /
+        'riding_on_a_pet' / 'arrived_elsewhere' are hard stops."""
+        self.runner.keys.chat("/boardShuttle")
+        # loading screen, then the HUD comes back somewhere else
+        t1 = self.clock()
+        while self.clock() - t1 < 25:
+            self.sleep(2.0)
+            pos = self._raw_pos()
+            if pos is not None and math.hypot(pos[0] - start[0], pos[1] - start[1]) > 300:
+                if math.hypot(pos[0] - dest["x"], pos[1] - dest["z"]) < 200:
+                    return pos, None
+                return pos, "arrived_elsewhere"
+            if pos is not None and self.clock() - t1 > 6:
+                break                       # still here: not boarded
+        frame, boxes = self._look(tag)
+        sel = find_text(boxes, "select destination")
+        if sel is not None:
+            # more than one ticket for this point: pick ours
+            row = find_text(boxes, dest["name"].lower())
+            if row is not None:
+                self.runner.keys.click((row[0] + row[2]) // 2, (row[1] + row[3]) // 2)
+                self.sleep(0.4)
+                self.runner.keys.click(*self._ok_under(boxes, row, frame.shape))
+                return self._raw_pos(), "not_boarded"
+        for phrase in ("no ticket", "far from the shuttle", "no shuttle nearby", "riding on a pet"):
+            if find_phrase(boxes, phrase) is not None:
+                return self._raw_pos(), phrase.replace(" ", "_")
+        return self._raw_pos(), "not_boarded"
+
     def _board(self, start, dest, wait_s, on_too_far=None):
         """Type /boardShuttle until the position jumps to the destination. Returns (pos, error).
         on_too_far: at an unrecorded port the shuttle pad isn't mapped; if the game says the
@@ -231,48 +263,29 @@ class TravelTo(Skill):
         out of boarding range for the whole window - after two unanswered tries, walk a
         different side too. The chat scan uses find_phrase: the OCR splits the game's
         'too far from the shuttle to board' across several boxes and find_text missed it
-        for 18 tries."""
+        for 18 tries. 22 Nov: one attempt is _board_once (the ticket-collector follow needs
+        it too); the loop's behaviour is unchanged."""
         t0, n, idle = self.clock(), 0, 0
+        cur = start
         while self.clock() - t0 < wait_s:
             n += 1
-            self.runner.keys.chat("/boardShuttle")
-            # loading screen, then the HUD comes back somewhere else
-            t1 = self.clock()
-            while self.clock() - t1 < 25:
-                self.sleep(2.0)
-                pos = self._raw_pos()
-                if pos is not None and math.hypot(pos[0] - start[0], pos[1] - start[1]) > 300:
-                    if math.hypot(pos[0] - dest["x"], pos[1] - dest["z"]) < 200:
-                        return pos, None
-                    return pos, "arrived_elsewhere"
-                if pos is not None and self.clock() - t1 > 6:
-                    break                       # still here: not boarded
-            frame, boxes = self._look(f"board_try{n}")
-            sel = find_text(boxes, "select destination")
-            if sel is not None:
-                # more than one ticket for this point: pick ours
-                row = find_text(boxes, dest["name"].lower())
-                if row is not None:
-                    self.runner.keys.click((row[0] + row[2]) // 2, (row[1] + row[3]) // 2)
-                    self.sleep(0.4)
-                    self.runner.keys.click(*self._ok_under(boxes, row, frame.shape))
-                    continue
-            bad = None
-            for phrase in ("no ticket", "far from the shuttle", "no shuttle nearby", "riding on a pet"):
-                if find_phrase(boxes, phrase) is not None:
-                    bad = phrase
-                    break
-            if bad is not None:
-                if bad == "far from the shuttle" and on_too_far is not None:
-                    print(f"[travel] shuttle out of reach (try {n}): walking a different side of the port")
-                    on_too_far()
-                    idle = 0
-                    continue
-                if bad == "no shuttle nearby" and on_too_far is not None:
-                    print(f"[travel] no shuttle at the pad yet (try {n}): the pad is unmapped, waiting")
-                    self.sleep(15.0)
-                    continue
-                return None, bad.replace(" ", "_")
+            pos, bad = self._board_once(dest, cur, f"board_try{n}")
+            if bad is None:
+                return pos, None
+            if bad == "arrived_elsewhere":
+                return pos, bad
+            if bad in ("no_ticket", "riding_on_a_pet"):
+                return None, bad
+            if bad == "far_from_the_shuttle" and on_too_far is not None:
+                print(f"[travel] shuttle out of reach (try {n}): re-approaching the pad")
+                on_too_far()
+                idle = 0
+                cur = self._raw_pos() or cur
+                continue
+            if bad == "no_shuttle_nearby" and on_too_far is not None:
+                print(f"[travel] no shuttle at the pad yet (try {n}): the pad is unmapped, waiting")
+                self.sleep(15.0)
+                continue
             idle += 1
             if on_too_far is not None and idle >= 2:
                 # no error text the OCR matched at all: at an unmapped pad, standing still
@@ -280,10 +293,87 @@ class TravelTo(Skill):
                 print(f"[travel] no answer (try {n}): walking a different side of the port")
                 on_too_far()
                 idle = 0
+                cur = self._raw_pos() or cur
                 continue
             print(f"[travel] not boarded yet (try {n}): waiting for the shuttle")
             self.sleep(15.0)
         return None, "shuttle_wait_timeout"
+
+    # -- the ticket collector (22 Nov, Coronet) ------------------------------------
+    def _target_bar(self, label):
+        """The game's own target bar (top-right strip; the same read find.py's /tar probe
+        uses): the OCR'd text, lowercased. Empty if nothing is targeted or unreadable."""
+        import cv2
+        frame = self.runner.screen.grab()
+        fh, fw = frame.shape[:2]
+        x0, y1 = int(fw * 0.74), int(fh * 0.035)
+        big = cv2.resize(frame[0:y1, x0:fw], None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+        boxes = sorted(ocr_boxes(self._ocr(), big), key=lambda tb: tb[1][0]) if self._ocr() is not None else []
+        text = " ".join(t for t, _ in boxes).lower()
+        d = self._dir()
+        d.mkdir(parents=True, exist_ok=True)
+        self._step += 1
+        cv2.imwrite(str(d / f"{self._step:02d}_{label}_bar.png"), big)
+        (d / f"{self._step:02d}_{label}_bar.json").write_text(text)
+        return text
+
+    def _target_droid(self, name="Ticket Collector"):
+        """/tar <name> until the target bar shows it, turning all the way round
+        (/tar only takes what's in view - find.py). True once targeted."""
+        rate = float(self.settings.nav.get("standing_turn_deg_s", 42.0))
+        for i in range(6):
+            self.runner.keys.chat(f"/tar {name}")
+            self.sleep(1.2)
+            if name.lower() in self._target_bar(f"droid_tar{i}"):
+                print(f"[travel] {name} targeted from where we stand")
+                return True
+            self.runner.keys.tap("RIGHT", 60.0 / rate)
+            self.sleep(0.4)
+        return False
+
+    def _pilot_follow(self, dest, pos, wait_s):
+        """The pad's Ticket Collector droid (22 Nov, Coronet; Prima official guide: the
+        silver protocol droid by the travel terminal - its radial gives the shuttle status,
+        then the board). /tar + /follow: the game's own follow AI walks the character across
+        the plaza to the pad - no D* (the plaza's pillars trap it), no guessed geometry.
+        The /boardShuttle answers are the truth: 'too far' means the walk is still going.
+        Returns (pos, err); err is None once boarded."""
+        if not self._target_droid():
+            return self._raw_pos(), "ticket_collector_not_found"
+        self.runner.keys.chat("/follow")
+        t0 = self.clock()
+        last = None
+        try:
+            while self.clock() - t0 < wait_s:
+                self.sleep(20.0)
+                pos, err = self._board_once(dest, pos, "follow")
+                if err is None:
+                    return pos, None
+                if err in ("no_ticket", "riding_on_a_pet", "arrived_elsewhere"):
+                    return pos, err
+                if err != last:
+                    print(f"[travel] following the Ticket Collector: {err}")
+                last = err
+        finally:
+            self.runner.keys.chat("/stopfollow")
+        return pos, "shuttle_wait_timeout"
+
+    def _board_unmapped(self, dest, pos, wait_s, src):
+        """An unrecorded port: the pad isn't mapped and can sit far from the port point
+        (22 Nov, Coronet: ~70 m NW, outside the 30 m re-approach ring's reach). Target the
+        pad's Ticket Collector droid and let /follow walk us to it; if the droid can't be
+        targeted, fall back to the ring (it works when the pad is at the port point)."""
+        new, err = self._pilot_follow(dest, pos, wait_s)
+        if err != "ticket_collector_not_found":
+            return new, err
+        print("[travel] the Ticket Collector isn't targetable from here: the 30 m ring it is")
+        ring_n = {"n": 0}
+
+        def ring():
+            ring_n["n"] += 1
+            self._approach_port(src, 2 + ring_n["n"])
+
+        return self._board(new or pos, dest, wait_s, on_too_far=ring)
 
     def _approach_port(self, point: dict, n: int):
         """Unrecorded port (20 Nov: no recorded terminal walks on a new planet): drive to a
@@ -345,6 +435,8 @@ class TravelTo(Skill):
             return Result("ok", "dry_run", plan)
         self._on_foot(state)
         self.runner.keys.release_all()
+        self.runner.keys.chat("/stopfollow")    # 22 Nov: a crashed run can leave the follow state on
+        self.sleep(0.5)
 
         # 1. to the ticket terminal (8 m) — a recorded spot and walk, or, at an unrecorded
         #    port, drive to the port's own point (the terminal is inside, near it)
@@ -380,15 +472,18 @@ class TravelTo(Skill):
             self._look(err)
             self._anomaly(err, **plan)
             return Result("failed", err, {**plan, "ticket_bought": True, "anomalies": self.anomalies})
-        # 4. board (at an unrecorded port, re-approach from another side if the pad is out of reach)
-        board_n = {"n": 0}
-
-        def _board_approach():
-            board_n["n"] += 1
-            self._approach_port(src, 2 + board_n["n"])
-
-        on_far = _board_approach if not port.get("board") else None
-        new, err = self._board(pos, dest, float(h.get("shuttle_wait_s", 420)), on_too_far=on_far)
+        # 4. board (at an unrecorded port the pad is unmapped and may sit far from the port
+        #    point: 22 Nov, Coronet. One /boardShuttle where we stand, then the pad's
+        #    Ticket Collector droid - the 30 m ring is the fallback)
+        wait_s = float(h.get("shuttle_wait_s", 420))
+        if port.get("board"):
+            new, err = self._board(pos, dest, wait_s)
+        else:
+            t0 = self.clock()
+            new, err = self._board_once(dest, pos, "board_try1")
+            if err not in (None, "no_ticket", "riding_on_a_pet", "arrived_elsewhere"):
+                new, err = self._board_unmapped(dest, new or pos,
+                                                max(30.0, wait_s - (self.clock() - t0)), src)
         if err:
             self._anomaly("board_" + err, **plan)
             return Result("failed", "board_" + err, {**plan, "ticket_bought": True, "anomalies": self.anomalies})
