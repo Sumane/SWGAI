@@ -220,3 +220,21 @@ Three things, in order:
 Then: re-run the street leg once (from wherever the character is now) with 1–2 fixed. If it's
 trapped again in the same block, escalate `coronet_streets_trapped` with both runs, and switch
 to s4/s5 work.
+
+## 14. Added 17:55 (Claude, from Marc's 17:2x message) — (-243,-4640) was never the starport
+(-243,-4640) is a D* intermediate goal, not the starport. The real terminal is (-95,-4710), and
+the 07:50/10:03 tracks show the hall door at about (-51,-4674). Verified against those tracks:
+- **075050** (23.6 min, route_port, started at the east street (-33,-4699)): at the door
+  (-54,-4674) at t=359; entered the hall through the south opening (~(-47,-4718)) around
+  t=240; walked the hall floor for ~20 min across x -100..-2, z -4680..-4785 — real, open,
+  walkable ground (it stood at (-96,-4725), 15 m from the terminal, t=912); came back out
+  through the same side around t=1310.
+- **100336**: walked the east street (z ~ -4685, x -28 -> -60) and stuck against the facade
+  at (-67,-4687). 100517 continued and ended inside at (-100,-4725).
+So the hall is enterable (door ~(-51,-4674), second opening ~(-47,-4718)), the floor is open,
+and the terminal (-95,-4710) sits ~15 m inside the navmesh hole — the closest prior-walkable
+cell is (-125,-4700) at 31.6 m, so the travel skill must close the last ~30 m with a
+straight-line walk (its 40 m blind-walk fallback / a recorded walk), not D*.
+Plan: leg A `goto -125 -4700` (walkable, z -4720 band), record the terminal in
+travel_ports.json ("Coronet Starport"), then `travel "Bela Vistal Shuttleport B"`
+(purchase + the unrecorded-pad fallback), then the badge at (6767,-5617).

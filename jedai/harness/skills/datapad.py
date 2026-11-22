@@ -748,6 +748,13 @@ def confirm_says_vehicle(asked: str, matches) -> bool:
                            for m in matches)
 
 
+def _destroy_text(t: str) -> bool:
+    """Does this OCR read look like the radial's 'Destroy' option?
+    22 Nov 18:02 (anomaly 20261122_175118): EasyOCR read it as '2) destoy' - no 'r'."""
+    t = t.lower()
+    return "destr" in t or "destoy" in t or "destory" in t
+
+
 class DestroyVehicle(CleanWaypoints):
     """Destroy the disabled vehicle's control device (note s9). Only runs when
     the state says vehicle_disabled (or force=True): a working vehicle is kept."""
@@ -814,7 +821,9 @@ class DestroyVehicle(CleanWaypoints):
             destroy = None
             for t, b in zoom:
                 cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
-                if ("destr" in t or "estroy" in t) and 25 * sx < cx - ix < 170 * sx and 20 * sy < cy - iy < 120 * sy:
+                # 22 Nov 18:02 (anomaly 20261122_175118): this radial opened with the option
+                # ABOVE the row (dy negative), so the dy test must allow both sides.
+                if _destroy_text(t) and 25 * sx < cx - ix < 170 * sx and abs(cy - iy) < 120 * sy:
                     destroy = b
                     break
             if destroy is not None:
@@ -829,8 +838,18 @@ class DestroyVehicle(CleanWaypoints):
                     break
             ask = find_text(boxes, "really destroy")
             asked = next((t for t, b in boxes if "really destroy" in t), "")
+            # 22 Nov 18:02 (anomaly 20261122_175118): the dispose can apply with no confirm
+            # dialog at all - the row just grows a 'Disposed' button (visible only in the
+            # zoom crop; full-frame OCR never reads it). That IS success, not a mismatch.
+            disposed = ""
+            if ask is None:
+                disposed = next((t for t, _b in self._zoom_ocr(frame, ix, iy) if "dispos" in t.lower()), "")
+                if disposed:
+                    print(f"[destroy_vehicle] no confirm dialog; {label!r} shows {disposed!r}: disposed at once")
+                    return Result("ok", "", {"destroyed": label, "immediate": True,
+                                             "picture": str(out_dir / f"{self._step:02d}_confirm.jpg")})
             if ask is None or not confirm_says_vehicle(asked, matches):
-                print(f"[destroy_vehicle] confirm box didn't check out: asked={asked!r}")
+                print(f"[destroy_vehicle] confirm box didn't check out: asked={asked!r} disposed={disposed!r}")
                 self._anomaly("confirm_mismatch", label=label, asked=asked)
                 self._escape()
                 return Result("failed", "confirm_mismatch", {"asked": asked})
@@ -847,6 +866,12 @@ class DestroyVehicle(CleanWaypoints):
                 return Result("failed", "confirm_still_open")
             region = datapad_region(boxes, frame.shape) or region
             if vehicle_item(boxes, region, matches):
+                # a disposed row can stay listed with a 'Disposed' button (22 Nov 18:02)
+                still = next((t for t, _b in self._zoom_ocr(frame, ix, iy) if "dispos" in t.lower()), "")
+                if still:
+                    print(f"[destroy_vehicle] {label!r} still listed but shows {still!r}: it is disposed")
+                    pic = out_dir / f"{self._step:02d}_after_yes.jpg"
+                    return Result("ok", "", {"destroyed": label, "picture": str(pic)})
                 print(f"[destroy_vehicle] {label} still listed after Yes: backing out")
                 self._anomaly("still_listed", label=label)
                 self._escape()

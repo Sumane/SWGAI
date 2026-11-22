@@ -433,5 +433,25 @@
    ],
    "entrance_note": "2026-11-20: the recorded walk's first point, already on the navmesh (walkable 1.0)"
   }
+ },
+ "corellia": {
+  "Coronet Starport": {
+   "terminal": [
+    -95,
+    -4710
+   ],
+   "to_terminal": [
+    [
+     -100,
+     -4700
+    ],
+    [
+     -95,
+     -4710
+    ]
+   ],
+   "to_terminal_note": "2026-11-22 18:1x (s14, anomaly 20261122_180439): a partition wall at x~-118, z~-4693 extending west blocks the straight line from (-128,-4702); its east corner is open - the floor opens east, visible in the timeout shot. Route: east past the corner to (-100,-4700) (open floor: 07:50 hall roam x -100..-2 + corner shot), then 11 m SE to the terminal (07:50 track shows open floor all round the path: (-92,-4714), (-84,-4705), (-95,-4723)). The navmesh prior is stale inside this hall (it marks the whole east side '#', the 07:50 track stands on it) - D* can never route the terminal; the recorded walk is the only way.",
+   "recorded": "2026-11-22 (s14): terminal spot per Core3 data + the 07:50/10:03 route_port runs. Hall door ~(-51,-4674), a second opening ~(-47,-4718); the hall floor (x -100..-2, z -4680..-4785) is open and walkable."
+  }
  }
 }

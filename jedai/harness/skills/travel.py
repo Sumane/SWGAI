@@ -509,9 +509,16 @@ class TravelTo(Skill):
             route = pick_walk(pos, port.get("to_entrance"), port.get("to_terminal"))
             pos, err = self._go_to(pos, port.get("terminal"), route, "terminal", 5.0)
             if err:
-                self._look(err)
-                self._anomaly(err, **plan)
-                return Result("failed", err, {**plan, "anomalies": self.anomalies})
+                # 22 Nov 18:05 (anomaly 20261122_180439): the walk can time out at the
+                # kiosk's edge while the bot is still inside the 8 m purchase ring - the
+                # ring is the server's real gate, not the 5 m stop distance.
+                term = port["terminal"]
+                if math.hypot(term[0] - pos[0], term[1] - pos[1]) <= 8.0:
+                    print(f"[travel] {err} at the terminal, but within 8 m of it: buying from here")
+                else:
+                    self._look(err)
+                    self._anomaly(err, **plan)
+                    return Result("failed", err, {**plan, "anomalies": self.anomalies})
         else:
             d0 = math.hypot(pos[0] - src["x"], pos[1] - src["z"])
             if d0 > 60:

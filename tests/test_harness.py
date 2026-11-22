@@ -1163,7 +1163,7 @@ def test_death_leads_to_recovery_in_the_harness():
 
 def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, mounted=False,
                 planet="naboo", purchase_fails_once=False, board_too_far_once=False,
-                already_hold_ticket=False, pilot=None, bar_live=False):
+                already_hold_ticket=False, pilot=None, bar_live=False, ports=None):
     import numpy as np
     from jedai.harness.skills import travel as tmod
     monkeypatch.setattr(tmod, "ROOT", tmp_path)
@@ -1260,13 +1260,13 @@ def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, moun
     fake = FakeSettings()
     fake.planet = planet
     skill = tmod.TravelTo(Runner, fake, sleep=lambda s: t.__setitem__("t", t["t"] + s),
-                          clock=lambda: t["t"] + 0.5 * len(world.taps))
+                          clock=lambda: t["t"] + 0.5 * len(world.taps), ports=ports)
     text_dest["p"] = None
     def run(state, to, **kw):
         p = kw.get("to_planet") or planet
         text_dest["p"] = tmod.match_point(skill.wp.get(p, {}).get("travel", []), to)
         return skill.run(state, to=to, **kw)
-    return run, world, Runner
+    return run, world, skill
 
 
 def test_travel_buys_and_boards_from_lake_retreat(tmp_path, monkeypatch):
@@ -1346,11 +1346,15 @@ def test_travel_unrecorded_port_interplanetary(tmp_path, monkeypatch):
     """20 Nov: no recorded terminals anywhere on a new planet — approach the port's own point,
     and when the game says 'too far', walk a different side of it and retry. 22 Nov: at an
     unrecorded port the droid is tried first; with no droid the 30 m ring is the fallback."""
+    from jedai.data import load_travel_ports
     from jedai.harness.skills import travel as tmod
     saved = []
     monkeypatch.setattr(tmod, "save_planet", lambda p: saved.append(p))
+    # 22 Nov 18:1x (s14): Coronet Starport is now RECORDED (terminal + to_terminal walk),
+    # so drop the corellia ports to keep testing the UNRECORDED-port path
+    ports = {k: v for k, v in load_travel_ports().items() if k != "corellia"}
     run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-80, -4720), planet="corellia",
-                                purchase_fails_once=True, shuttle_after=3)
+                                purchase_fails_once=True, shuttle_after=3, ports=ports)
     orig_chat = world.chat
     def chat(text):
         orig_chat(text)
@@ -1467,6 +1471,39 @@ def test_travel_board_falls_back_to_the_ring_without_a_droid(tmp_path, monkeypat
     assert world.typed.count("/tar Ticket Collector") == 12   # both the bar approach and the follow looked all round
     assert len(world.navs) >= 1                               # and walked the ring, not sat there
     assert world.typed.count("/boardShuttle") > 3
+
+
+def test_travel_buys_from_inside_the_8m_ring_when_the_walk_fails_at_the_kiosk(tmp_path, monkeypatch):
+    """22 Nov 18:05 (anomaly 20261122_180439): the walk to the terminal can fail at the
+    kiosk's edge (the last metres are blocked) while the bot is still inside the 8 m
+    purchase ring. The ring is the server's real gate, not the 5 m stop distance, so the
+    travel must buy from there instead of failing the whole run. The walk is stubbed to
+    fail 6.4 m short of the terminal - outside the 5 m stop, inside the 8 m ring: where a
+    walk ends is a property of the hall, not of this check."""
+    from jedai.data import load_travel_ports
+    tx, tz = load_travel_ports()["corellia"]["Coronet Starport"]["terminal"]   # (-95, -4710)
+    run, world, skill = _travel_rig(tmp_path, monkeypatch, start=(-118, -4695), planet="corellia",
+                                    shuttle_after=3)
+    skill._walk = lambda points, why: ("stuck", {"pos": (tx + 4, tz + 5)})      # 6.4 m from the terminal
+    s = WorldState(":memory:")
+    res = run(s, "Bela Vistal Shuttleport B")
+    assert res.ok, res
+    assert "/purchaseTicket corellia Coronet_Starport corellia Bela_Vistal_Shuttleport_B single" in world.typed
+    assert s.get("travel_point") == "Bela Vistal Shuttleport B"
+
+
+def test_travel_still_fails_when_the_walk_fails_outside_the_8m_ring(tmp_path, monkeypatch):
+    """The same walk failure 27 m short (the 18:05 partition wall) is not a kiosk stop:
+    the old look + anomaly + failed result must still happen."""
+    from jedai.data import load_travel_ports
+    tx, tz = load_travel_ports()["corellia"]["Coronet Starport"]["terminal"]
+    run, world, skill = _travel_rig(tmp_path, monkeypatch, start=(-118, -4695), planet="corellia",
+                                    shuttle_after=3)
+    skill._walk = lambda points, why: ("timeout", {"pos": (tx - 23, tz + 15)})  # ~27 m, the 18:05 spot
+    s = WorldState(":memory:")
+    res = run(s, "Bela Vistal Shuttleport B")
+    assert not res.ok and res.reason == "terminal_timeout", res
+    assert "terminal_timeout" in res.data.get("anomalies", [])
 
 
 def test_pick_walk_follows_the_nearest_recorded_approach():
@@ -1618,6 +1655,12 @@ def test_chain_travel_unrecorded_departure_lets_the_skill_take_it(tmp_path, monk
     Standing 79 m from Coronet Starport, the chain must not go hunting a recorded port (the
     nearest one on a stale "naboo" setting is Keren, 7.7 km away): the travel skill takes the
     departure itself (drive to the port point, re-approach on "too far from the terminal")."""
+    from jedai.data import load_travel_ports
+    from jedai.harness import chain as chain_mod
+    # 22 Nov 18:1x (s14): Coronet Starport is now RECORDED (terminal + to_terminal walk) -
+    # drop the corellia ports to keep testing the UNRECORDED-departure path
+    ports = {k: v for k, v in load_travel_ports().items() if k != "corellia"}
+    monkeypatch.setattr(chain_mod, "load_travel_ports", lambda: ports)
     monkeypatch.setattr(FakeSettings, "planet", "corellia")
     chain, calls, s = _chain_rig(tmp_path, pos=(-92, -4786))
     res = chain.travel("Bela Vistal Shuttleport B")
@@ -1629,6 +1672,12 @@ def test_chain_travel_unrecorded_departure_lets_the_skill_take_it(tmp_path, monk
 def test_chain_travel_unrecorded_departure_checks_the_interplanetary_flag(tmp_path, monkeypatch):
     """An unrecorded port only flies off-planet when its world point says interplanetary:
     Coronet does, Vreni Island Shuttle does not."""
+    from jedai.data import load_travel_ports
+    from jedai.harness import chain as chain_mod
+    # 22 Nov 18:1x (s14): Coronet Starport is now RECORDED - drop the corellia ports to
+    # keep testing the UNRECORDED-departure path (its interplanetary flag, from the world point)
+    ports = {k: v for k, v in load_travel_ports().items() if k != "corellia"}
+    monkeypatch.setattr(chain_mod, "load_travel_ports", lambda: ports)
     monkeypatch.setattr(FakeSettings, "planet", "corellia")
     chain, calls, _ = _chain_rig(tmp_path, pos=(-92, -4786))            # at Coronet Starport
     res = chain.travel("Moenia", to_planet="naboo")
