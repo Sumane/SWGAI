@@ -53,7 +53,7 @@ def main():
 
     from pathlib import Path
     from jedai.config import save_planet, settings
-    from jedai.data import load_world_points, resolve_planet
+    from jedai.data import load_world_points, nearest_known_point, planet_for_city, resolve_planet
     from jedai.harness.chain import Chain
     from jedai.harness.log import SkillLog
     from jedai.harness.skills import default_registry
@@ -92,9 +92,20 @@ def main():
         if booted is None or booted.ok:
             pos = runner.read_position()
             corrected = resolve_planet(pos, settings.planet, load_world_points())
+            source = "standing at a travel point of that planet"
+            if corrected is None and booted is not None and pos is not None \
+                    and booted.data.get("entered_city") \
+                    and nearest_known_point(pos, load_world_points()) > 1500.0:
+                # 22 Nov: a crash between take-off and landing leaves the saved planet
+                # stale (the bot persists it only after its OWN landing). When the position
+                # is nowhere near a known point of any planet, the chat line
+                # 'You have entered <city>' is the ground truth of where we woke up.
+                entered = booted.data["entered_city"]
+                corrected = planet_for_city(entered, load_world_points())
+                source = f"the chat says 'You have entered {entered}'"
             if corrected is not None:
                 print(f"[go] planet corrected {settings.planet} -> {corrected} "
-                      f"(standing at a {corrected} travel point; saved for the next runs)")
+                      f"({source}; saved for the next runs)")
                 save_planet(corrected)
                 settings.raw["game"]["planet"] = corrected
                 state.set("planet", corrected)

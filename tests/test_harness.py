@@ -88,6 +88,24 @@ def test_recent_failures_window():
 
 # --- skills ------------------------------------------------------------------
 
+def test_boot_reads_the_entered_city_from_the_chat():
+    """22 Nov: after a crash mid-flight the saved planet is stale; the login chat re-sends
+    'You have entered <city>' and that line tells go.py where the character woke up. The
+    OCR splits chat lines across boxes, so the reader joins them."""
+    from jedai.harness.skills.boot import BootToGame
+    # one box, plain
+    assert BootToGame._entered_city([("You have entered Coronet.", (100, 1300, 300, 20))]) == "Coronet"
+    # split across boxes on the same line
+    assert BootToGame._entered_city([("You have", (100, 1300, 90, 20)),
+                                     ("entered Coronet.", (200, 1302, 160, 20))]) == "Coronet"
+    # a multi-word city
+    assert BootToGame._entered_city([("You have entered Bela", (100, 1300, 220, 20)),
+                                     ("Vistal", (330, 1300, 60, 20))]) == "Bela Vistal"
+    # other chat lines: nothing
+    assert BootToGame._entered_city([("Payment of 500 credits.", (100, 1300, 200, 20))]) is None
+    assert BootToGame._entered_city([]) is None
+
+
 class FakeKeys:
     def __init__(self):
         self.typed, self.pressed, self.dismounts, self.combos = [], [], [], []

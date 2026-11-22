@@ -112,6 +112,33 @@ class BootToGame(CleanWaypoints):
     """Inherits the screenshot/OCR/anomaly plumbing from the datapad skill."""
     name = "boot"
 
+    @staticmethod
+    def _entered_city(boxes):
+        """The spawn line of the chat, 'You have entered <city>' (22 Nov: a crash between
+        take-off and landing leaves the saved planet stale, and this line - re-sent at
+        login - is the ground truth of where we woke up). The OCR splits chat lines across
+        boxes, so the boxes are joined line by line (find_phrase's approach). Returns the
+        city name or None."""
+        lines, line = [], []
+        for text, b in sorted(boxes, key=lambda tb: (tb[1][1], tb[1][0])):
+            if line and b[1] - line[-1][1][1] > 8:
+                lines.append(line)
+                line = []
+            line.append((text, b))
+        if line:
+            lines.append(line)
+        for ln in lines:
+            ln.sort(key=lambda tb: tb[1][0])
+            joined = " ".join(t for t, _b in ln)
+            i = joined.lower().find("entered")
+            if i == -1:
+                continue
+            rest = joined[i + len("entered"):].strip(" .,;")
+            words = rest.split()
+            if words:
+                return " ".join(words).rstrip(".,").strip()
+        return None
+
     def __init__(self, runner, settings, sleep=time.sleep, clock=time.time):
         super().__init__(runner, settings, sleep)
         self.clock = clock
@@ -271,8 +298,12 @@ class BootToGame(CleanWaypoints):
                 # ("SWGEmu", "loading"), so the HUD decides, not the text.
                 hud_ok = hud_ok + 1 if self._hud_reads() else 0
                 if hud_ok >= self.in_game_reads:
+                    entered = self._entered_city(boxes)
+                    if entered:
+                        print(f"[boot] the chat says 'You have entered {entered}'")
                     print("[boot] in the world")
-                    return Result("ok", "", {"seen": seen, "seconds": round(self.clock() - t0, 1)})
+                    return Result("ok", "", {"seen": seen, "seconds": round(self.clock() - t0, 1),
+                                             "entered_city": entered})
                 self.sleep(1.5 if screen == "other" else 2.0)
                 continue
             hud_ok = 0

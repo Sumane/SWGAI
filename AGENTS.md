@@ -201,6 +201,12 @@ a new model) is an escalation (4c), with the full write-up in `docs/proposals/<t
   walk) and the travel skill walks the last few metres on foot (20 Nov: the bot
   was 6.7 m from Theed Spaceport's terminal, the panel read 13 m as 77 m, `no_waypoint`; a
   plain `travel` re-run then bought + boarded in 75 s).
+- **A crash between take-off and landing leaves the saved planet stale.** Never trust
+  `game.planet` after a crash: the bot persists the planet only after its OWN landing, so a
+  death mid-flight leaves `settings.local.yaml` on the old planet. `data.resolve_planet`
+  checks the position after every boot (75c2b97); the boot skill's "You have entered
+  <city>" chat read is the backstop when the position is inconclusive (22 Nov:
+  `boot._entered_city` + `data.planet_for_city`, wired in `scripts/go.py`).
 
 ## 7. Where things are
 

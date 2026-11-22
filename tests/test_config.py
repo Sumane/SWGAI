@@ -55,6 +55,33 @@ def test_resolve_planet_detects_a_hand_moved_character():
     assert resolve_planet(None, "naboo", wp) is None
 
 
+def test_planet_for_city_matches_the_chat_city():
+    """22 Nov: a crash mid-flight leaves settings.planet stale; the login chat re-sends
+    'You have entered <city>' and the city's planet is where we woke up."""
+    from jedai.data import load_world_points, planet_for_city
+    wp = load_world_points()
+    assert planet_for_city("Coronet", wp) == "corellia"
+    assert planet_for_city("Bela Vistal", wp) == "corellia"
+    assert planet_for_city("Theed", wp) == "naboo"
+    assert planet_for_city("  Coronet. ", wp) == "corellia"
+    # unknown city: never guess
+    assert planet_for_city("Atlantis", wp) is None
+    assert planet_for_city("", wp) is None
+    assert planet_for_city(None, wp) is None
+
+
+def test_nearest_known_point_tells_when_the_position_is_inconclusive():
+    """'No known point within 1.5 km' is what lets the chat line decide the planet."""
+    from jedai.data import load_world_points, nearest_known_point
+    wp = load_world_points()
+    # right at Coronet Starport (corellia)
+    assert nearest_known_point((-66.76, -4711.33), wp) == 0.0
+    assert nearest_known_point((-92, -4786), wp) < 100.0
+    # middle of nowhere: beyond the 1.5 km threshold
+    assert nearest_known_point((99999, 99999), wp) > 1500.0
+    assert nearest_known_point(None, wp) == float("inf")
+
+
 def test_save_planet_creates_the_file(tmp_path):
     from jedai.config import save_planet
     local = tmp_path / "nested" / "local.yaml"
