@@ -358,6 +358,8 @@ class NavigationRunner:
 
     _chat_base = None
     _chat_t = 0.0
+    _clone_check_t = 0.0
+    _clone_check_ans = False
     chatlog = None
 
     # -- chat: the client's own log file when /logChat is on, OCR otherwise --
@@ -515,7 +517,7 @@ class NavigationRunner:
 
     def _chat_watch(self, frame):
         """New chat lines -> 'dead' / 'down' / 'attacked' / None (logged)."""
-        from ..perception.chat import classify, new_lines
+        from ..perception.chat import classify, fresh_window
         # The log file isn't live (written only at /logChat OFF), so combat
         # is spotted by OCR of the chat window every chat_watch_s.
         every = float(self.cfg.get("chat_watch_s", 6.0))
@@ -532,7 +534,7 @@ class NavigationRunner:
         base, self._chat_base = self._chat_base, lines
         if base is None:
             return None
-        fresh = new_lines(base, lines)
+        fresh = fresh_window(base, lines, int(self.cfg.get("chat_fresh_bottom", 2)))
         if not fresh:
             return None
         self.rec.event("chat", lines=fresh)
@@ -552,16 +554,25 @@ class NavigationRunner:
         return kind
 
     def _clone_window_up(self, frame) -> bool:
-        """Is the CLONE ACTIVATED window on screen? (one full-frame OCR pass; only on a suspected death)"""
+        """Is the CLONE ACTIVATED window on screen? (one full-frame OCR pass; only on a
+        suspected death). 22 Nov v13: at most one pass per 60 s, answer cached -
+        v10's stale "slain" lines fired it on 109 consecutive chat passes, each a
+        multi-second EasyOCR stall in the middle of steering."""
+        wait = float(self.cfg.get("clone_check_s", 60.0))
+        now = time.time()
+        if now - self._clone_check_t < wait:
+            return self._clone_check_ans
         try:
             from ..harness.skills.datapad import ocr_boxes
             from ..harness.skills.recover import clone_window
             ocr = getattr(getattr(self.hud, "waypoint_reader", None), "ocr", None)
             if ocr is None:
                 return True                       # can't check: believe the chat, as before
-            return clone_window(ocr_boxes(ocr, frame)) is not None
+            ans = clone_window(ocr_boxes(ocr, frame)) is not None
         except Exception:
             return True
+        self._clone_check_t, self._clone_check_ans = now, ans
+        return ans
 
     def chat_lines(self, frame=None) -> list[str]:
         """OCR the chat window (harness.screen_regions.chat)."""
@@ -849,6 +860,7 @@ class NavigationRunner:
         self._remounts = 0
         self._last_height, self._height_crops = None, 0
         self._chat_base, self._chat_t = None, 0.0
+        self._clone_check_t, self._clone_check_ans = 0.0, False
         self.planner_active = False
         # per-run fields: the harness calls navigate() many times on one runner
         self._end_reason = "stopped"

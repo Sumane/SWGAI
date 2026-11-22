@@ -111,6 +111,35 @@ def make_runner(tmp_path):
     return NavigationRunner(s, hud=FakeHud(), screen=FakeScreen())
 
 
+def test_clone_window_check_is_rate_limited(tmp_path):
+    """22 Nov (note s13.2): _clone_window_up is one full-frame OCR pass; v10's stale
+    "slain" lines fired it on 109 consecutive chat passes. At most one pass per
+    60 s, answer cached."""
+    r = make_runner(tmp_path)
+
+    class _Ocr:
+        calls = 0
+
+        def readtext(self, img, detail=1, paragraph=False):
+            _Ocr.calls += 1
+            return []
+
+    class _Reader:
+        ocr = _Ocr()
+
+    class _Hud:
+        waypoint_reader = _Reader()
+
+    r.hud = _Hud()
+    frame = np.zeros((4, 4, 3), np.uint8)
+    assert r._clone_window_up(frame) is False      # full pass: no window
+    assert r._clone_window_up(frame) is False      # cached: no second OCR pass
+    assert _Ocr.calls == 1
+    r._clone_check_t -= 61.0                       # after the limit: a new pass
+    assert r._clone_window_up(frame) is False
+    assert _Ocr.calls == 2
+
+
 def test_coordinate_jump_filter(tmp_path):
     r = make_runner(tmp_path)
     assert r.update_coords(None)[0] == 100.0

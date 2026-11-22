@@ -69,6 +69,51 @@ def test_confirm_says_vehicle():
     assert not confirm_says_vehicle("", ["swoop"])
 
 
+def test_destroy_vehicle_survives_the_radial_zoom_write():
+    """22 Nov (note s13.1): the radial OCR dump was written with json(...) - calling
+    the module - so every run died at the first radial. Stub the frames and the OCR,
+    run the whole radial branch, and the dump file must be valid JSON."""
+    import json as _json
+    import numpy as np
+
+    from jedai.harness.skills.datapad import DestroyVehicle
+
+    # swoop at (1050..1110, 800..830) -> centre (1080, 815); the "Destroy" radial
+    # option is read at full-frame centre (1190, 855): 110 right / 40 down, in range.
+    PAD = [("datapad", (1000, 500, 1060, 520)),
+           ("Vehicles", (1010, 505, 1090, 525)),
+           ("swoop", (1050, 800, 1110, 830))]
+    CONFIRM = [("really destroy swoop?", (1150, 900, 1450, 925)),
+               ("yes", (1300, 930, 1360, 950)),
+               ("no", (1180, 930, 1240, 950))]
+    CLEAN = [("datapad", (1000, 500, 1060, 520))]
+
+    class _Ocr:
+        def readtext(self, img, detail=1, paragraph=False):
+            # only the radial's zoom crop (520x520 at 2x -> 1040x1040) has text
+            if img.shape[:2] == (1040, 1040):
+                box = [[710, 580], [770, 580], [770, 620], [710, 620]]
+                return [(box, "Destroy", 0.9)]
+            return []
+
+    class _Skill(DestroyVehicle):
+        _LOOKS = {"pad": PAD, "radial": [], "confirm": CONFIRM, "after_yes": CLEAN, "close": CLEAN, "escape": []}
+
+        def _look(self, label="look"):
+            return np.zeros((1440, 2560, 3), np.uint8), self._LOOKS.get(label, [])
+
+    r = _Runner()
+    r.keys = _Keys()
+    r.hud = type("H", (), {"waypoint_reader": type("W", (), {"ocr": _Ocr()})})()
+    sk = _Skill(r, _Settings(), sleep=lambda s: None)
+    res = sk.run(None, force=True)
+    assert res.status == "ok" and res.data.get("destroyed") == "swoop"
+    dumps = sorted(sk._dir().glob("*_radial_zoom.json"))
+    assert dumps, "no radial zoom dump was written"
+    zoom = _json.loads(dumps[-1].read_text())
+    assert any(t == "destroy" for t, _ in zoom)
+
+
 def test_preconditions_refuse_without_the_disabled_flag():
     sk = _skill()
     s = WorldState(":memory:")

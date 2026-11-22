@@ -191,3 +191,32 @@ With it: path cost 510, 0.6 s.
 
 Then: re-run the hospital -> starport leg (on foot). If it reaches open ground, method B
 boards; the pad goes in travel_ports.json.
+
+## 13. Added 16:15 (Claude) — the 15:44 run (v10): out of the hospital, then trapped in the streets
+Good news first: the hole-relax fix worked. `escape_done` came at 49 s and the character left
+the hospital. Then 18.7 min of wandering in a ~100 × 90 m block of Coronet's streets
+(x -516..-414, z -4566..-4475), with 103 stucks, 101 unsticks and 126 pivots, ending `trapped` at
+(-458,-4484), 427 m out. Closest was 383 m at t≈636 s. Shots: night-time streets; at the end the
+character is pressed against a building with an NPC right in front of it.
+
+Three things, in order:
+1. **One-line crash in `destroy_vehicle`** (datapad.py ~line 813):
+   `write_text(json([[t, b] for t, b in zoom]))` calls the `json` module. Should be `json.dumps(...)`
+   (and check that `json` is imported in that file). The skill has never got past the radial
+   because of this. Add a test that runs that branch with a stub frame.
+2. **The stale-chat fix (section 11) is now urgent, for speed.** This run logged 109
+   `dead_false_alarm`, and each one runs `_clone_window_up` = a full-frame EasyOCR pass. That's
+   ~109 multi-second stalls in the middle of steering, which makes pivots and stucks far more
+   likely in tight streets. Fix the "new lines only" diff first; until then, rate-limit
+   `_clone_window_up` (at most once per 60 s, cache the answer).
+3. **City streets.** Claude re-planned offline from the end point (-458,-4484) to the terminal
+   (-243,-4640) with the real Coronet prior: D* finds a route (cost 1587, 133 steps), first
+   heading **east along z ≈ -4485**, which is exactly where it bumped 25 times. So the navmesh
+   says open and contact says blocked. Look at shots 01090–01124: if it's an **NPC** (the
+   final shot has one right in the face), NPC bumps must not make permanent BLOCKED cells.
+   Mark them SUSPECT (they fade or get re-tried), or side-step 2–3 m and continue. If it's a
+   real wall, the prior is off there. Journal which.
+   Add to NEEDS.md: "dense-city navigation (NPC bumps vs walls; night visibility)".
+Then: re-run the street leg once (from wherever the character is now) with 1–2 fixed. If it's
+trapped again in the same block, escalate `coronet_streets_trapped` with both runs, and switch
+to s4/s5 work.

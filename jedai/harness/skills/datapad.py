@@ -810,7 +810,7 @@ class DestroyVehicle(CleanWaypoints):
             # icon; click the OCR'd box when it's in place, otherwise its known spot
             sx, sy = frame.shape[1] / 2560, frame.shape[0] / 1440
             zoom = self._zoom_ocr(frame, ix, iy)
-            (out_dir / f"{self._step:02d}_radial_zoom.json").write_text(json([[t, b] for t, b in zoom]))
+            (out_dir / f"{self._step:02d}_radial_zoom.json").write_text(json.dumps([[t, b] for t, b in zoom]))
             destroy = None
             for t, b in zoom:
                 cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2

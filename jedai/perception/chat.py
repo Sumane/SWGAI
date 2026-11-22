@@ -63,6 +63,31 @@ def new_lines(before: list[str], after: list[str]) -> list[str]:
     return [ln for ln in after if not _seen(ln, before)]
 
 
+def fresh_window(before: list[str], after: list[str], bottom: int = 2) -> list[str]:
+    """New lines for the append-only chat window (newest line at the bottom).
+
+    Only the newest `bottom` lines can be new, and the walk up from the bottom
+    stops at the first line that is (fuzzily) seen in the previous read:
+    everything above it already existed, so however the OCR wobbles it can
+    never be new. 22 Nov v10: an old "...slain by a violent krahb requesting
+    clone activation" line sat in the middle of the window and the night OCR
+    re-fragmented it differently every pass; the per-line new_lines() called
+    each fragment new and fired 109 false "dead" alarms, each one a
+    full-frame OCR check in the middle of steering.
+
+    Limitation: a system line identical to one already in the window (the same
+    death line a second time) is indistinguishable from a static line and is
+    not reported; a real death is still caught by the clone-window check and
+    the stuck detection.
+    """
+    out = []
+    for ln in reversed(after[-bottom:] if bottom > 0 else []):
+        if _seen(ln, before):
+            break
+        out.append(ln)
+    return list(reversed(out))
+
+
 def _seen(line: str, baseline: list[str], ratio: float = 0.85) -> bool:
     return any(difflib.SequenceMatcher(None, line, b).ratio() >= ratio for b in baseline)
 
