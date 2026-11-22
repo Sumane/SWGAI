@@ -1,3 +1,5 @@
+import time
+
 import numpy as np
 
 from jedai.config import load_settings
@@ -139,3 +141,70 @@ def test_set_base_planet_makes_the_corrected_planet_the_base(tmp_path):
     r.set_base_planet("corellia", (0.0, 0.0))
     assert r.planet == "corellia" and r.base_planet == "corellia"
     assert r.planner_active is False
+
+
+# ---------------------------------------------------------------------------
+# 22 Nov (note s9): a disabled vehicle is gone for good - never assume a
+# mount worked, and never press the key of a vehicle that never comes out.
+# ---------------------------------------------------------------------------
+
+def test_mount_reply_classification(tmp_path):
+    r = make_runner(tmp_path)
+    assert r._classify_mount_reply(["You will wait... 15 seconds"]) == "countdown"
+    assert r._classify_mount_reply(["Your speeder is disabled"]) == "disabled"
+    assert r._classify_mount_reply(["You can only unpack vehicles while Outside and not in Combat."]) == "indoor"
+    assert r._classify_mount_reply([]) == "no_reply"
+    assert r._classify_mount_reply(["You are already on a vehicle"]) == "other"
+
+
+def test_mount_speed_check_flips_to_foot_and_disables_the_vehicle(tmp_path):
+    """A 'mounted' bot moving at foot pace for 10 s straight is ON FOOT (v6 rode
+    in this state for 4.5 min until a krahb killed it). No chat reply to the
+    mount attempt -> the vehicle never came out -> disabled, permanently."""
+    r = make_runner(tmp_path)
+    r.mounted, r.last_mount_reply = True, None
+    assert r._mount_speed_check(5.2) is False             # first slow reading: start the clock
+    assert r._slow_since is not None
+    r._slow_since = time.time() - 11.0                    # 11 s straight at foot pace
+    assert r._mount_speed_check(5.2) is True
+    assert r.mounted is False and r.current_vehicle == "running"
+    assert r.vehicle_disabled is not None                 # no reply -> gone for good
+
+    r2 = make_runner(tmp_path)
+    r2.mounted, r2.last_mount_reply = True, None
+    r2._slow_since = time.time() - 99.0
+    assert r2._mount_speed_check(12.0) is False           # above the foot max: a real vehicle
+    assert r2.mounted is True and r2.vehicle_disabled is None
+
+
+def test_mount_speed_check_does_not_disable_a_refused_indoor_mount(tmp_path):
+    """'indoor' is not 'disabled': F1 was refused because we are inside; the bot
+    goes on foot, but the vehicle may still work outdoors."""
+    r = make_runner(tmp_path)
+    r.mounted, r.last_mount_reply = True, "indoor"
+    r._slow_since = time.time() - 99.0
+    assert r._mount_speed_check(5.0) is True
+    assert r.mounted is False and r.current_vehicle == "running"
+    assert r.vehicle_disabled is None
+
+
+def test_can_mount_and_store_refuse_a_disabled_vehicle(tmp_path):
+    r = make_runner(tmp_path)
+    assert r.can_mount() is True
+    r.vehicle_disabled = 123.0
+    assert r.can_mount() is False
+    pressed = []
+    r.keys.press = pressed.append
+    r.store_vehicle()
+    assert pressed == []                                  # nothing to put away: it never came out
+
+
+def test_mount_skips_a_disabled_vehicle(tmp_path):
+    """Note s9: a disabled vehicle is gone for good - mount() must not press its key."""
+    r = make_runner(tmp_path)
+    r.vehicle_disabled = 123.0
+    pressed = []
+    r.keys.press = pressed.append
+    r.mount()
+    assert pressed == []
+    assert r.mounted is False and r.current_vehicle == "running"

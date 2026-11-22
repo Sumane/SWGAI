@@ -698,3 +698,161 @@ class HeldMissions(AbortMissions):
             return Result("ok", "", {"missions": missions, "checked": checked})
         finally:
             self._close(h)
+
+
+# ---------------------------------------------------------------------------
+# 22 Nov (note s9): a disabled vehicle is gone for good. Destroy its control
+# device the way a player would: datapad -> Vehicles/Intangibles -> the device
+# -> right-click radial -> Destroy -> confirm. Reuses CleanWaypoints' eyes
+# (_look/_anomaly/_escape/_dialog_buttons/_zoom_ocr) and the exact same
+# radial/confirm geometry as the waypoint deletion.
+# ---------------------------------------------------------------------------
+
+def vehicle_tab(boxes, region, frame_h):
+    """A datapad tab that could hold the vehicle (Vehicles / Intangibles / Data),
+    or None. Only the tab row counts (the first ~70 px below the region top)."""
+    x0, y0, x1, y1 = region
+    k = frame_h / 1440
+    for t, b in boxes:
+        tl = t.lower()
+        if (("vehicle" in tl or "intangib" in tl or tl.strip(" .|/") == "data")
+                and y0 - 10 * k <= b[1] < y0 + 70 * k and b[0] >= x0 - 20 * k):
+            return b
+    return None
+
+
+def vehicle_item(boxes, region, matches):
+    """Boxes that read like the vehicle's control device: below the tab row,
+    inside the grid, containing or nearly matching one of `matches`.
+    Returns [(label, box)] (OCR reads the label under the icon)."""
+    import difflib
+    x0, y0, x1, y1 = region
+    out = []
+    for t, b in boxes:
+        if not (x0 <= b[0] <= x1 and y0 + 60 <= b[1] <= y1):
+            continue
+        n = _letters(t)
+        if not n:
+            continue
+        if any(_letters(m) in n or difflib.SequenceMatcher(None, _letters(m), n).ratio() >= 0.8
+               for m in matches):
+            out.append((t, b))
+    return out
+
+
+def confirm_says_vehicle(asked: str, matches) -> bool:
+    """The confirm box asks 'Really destroy <name>?': does <name> read like the vehicle?"""
+    import difflib
+    n = _letters(asked.replace("really destroy", ""))
+    return bool(n) and any(_letters(m) in n or difflib.SequenceMatcher(None, _letters(m), n).ratio() >= 0.6
+                           for m in matches)
+
+
+class DestroyVehicle(CleanWaypoints):
+    """Destroy the disabled vehicle's control device (note s9). Only runs when
+    the state says vehicle_disabled (or force=True): a working vehicle is kept."""
+    name = "destroy_vehicle"
+
+    @staticmethod
+    def _dir():
+        return Path(__file__).resolve().parents[3] / "data" / "live" / "datapad_vehicle"
+
+    def preconditions(self, state, **args):
+        if state.get("mounted"):
+            return "mounted"
+        if state.get("vehicle_disabled") is None and not args.get("force"):
+            return "vehicle_not_disabled"
+        return None
+
+    def run(self, state, matches=None, force: bool = False, **_) -> Result:
+        import json
+        matches = list(matches or ["swoop", "speeder"])
+        h = self.settings.raw.get("harness", {})
+        keys = self.runner.keys
+        if self._ocr() is None:
+            return Result("failed", "no_ocr")
+        out_dir = self._dir()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for f in out_dir.glob("[0-9][0-9]_*"):
+            f.unlink()
+        self._step, self.anomalies = 0, []
+        keys.combo(*h.get("datapad_keys", ["CTRL", "d"]))
+        self.sleep(1.5)
+        try:
+            frame, boxes = self._look("pad")
+            region = datapad_region(boxes, frame.shape)
+            if region is None:
+                self._anomaly("datapad_not_found")
+                return Result("failed", "datapad_not_found")
+            # the vehicle sits on whatever tab it is on: try the current view, then each
+            # candidate tab (Vehicles / Intangibles / Data) once - the tab name varies
+            items, tabs_seen = [], []
+            for _ in range(4):
+                items = vehicle_item(boxes, region, matches)
+                if items:
+                    break
+                tab = vehicle_tab(boxes, region, frame.shape[0])
+                if tab is None or (tab[0], tab[1]) in tabs_seen:
+                    break
+                tabs_seen.append((tab[0], tab[1]))
+                keys.click((tab[0] + tab[2]) // 2, (tab[1] + tab[3]) // 2)
+                self.sleep(0.8)
+                frame, boxes = self._look("tab")
+                region = datapad_region(boxes, frame.shape) or region
+            if not items:
+                self._anomaly("vehicle_not_found", matches=matches, tabs_seen=len(tabs_seen))
+                return Result("failed", "vehicle_not_found", {"matches": matches})
+            label, (ix, iy) = items[0][0], ((items[0][1][0] + items[0][1][2]) // 2, (items[0][1][1] + items[0][1][3]) // 2)
+            keys.click(ix, iy, "right")
+            self.sleep(0.8)
+            frame, boxes = self._look("radial")
+            # same radial as the waypoint grid: 'Destroy' sits option-4 below-right of the
+            # icon; click the OCR'd box when it's in place, otherwise its known spot
+            sx, sy = frame.shape[1] / 2560, frame.shape[0] / 1440
+            zoom = self._zoom_ocr(frame, ix, iy)
+            (out_dir / f"{self._step:02d}_radial_zoom.json").write_text(json([[t, b] for t, b in zoom]))
+            destroy = None
+            for t, b in zoom:
+                cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+                if ("destr" in t or "estroy" in t) and 25 * sx < cx - ix < 170 * sx and 20 * sy < cy - iy < 120 * sy:
+                    destroy = b
+                    break
+            if destroy is not None:
+                keys.click((destroy[0] + destroy[2]) // 2, (destroy[1] + destroy[3]) // 2)
+            else:
+                print(f"[destroy_vehicle] 'Destroy' not read for {label}: clicking option 4's spot")
+                keys.click(ix + int(82 * sx), iy + int(58 * sy))
+            for _wait in range(4):
+                self.sleep(0.8)
+                frame, boxes = self._look("confirm")
+                if find_text(boxes, "really destroy") is not None:
+                    break
+            ask = find_text(boxes, "really destroy")
+            asked = next((t for t, b in boxes if "really destroy" in t), "")
+            if ask is None or not confirm_says_vehicle(asked, matches):
+                print(f"[destroy_vehicle] confirm box didn't check out: asked={asked!r}")
+                self._anomaly("confirm_mismatch", label=label, asked=asked)
+                self._escape()
+                return Result("failed", "confirm_mismatch", {"asked": asked})
+            yes, no = self._dialog_buttons(frame, boxes, ask)
+            keys.click(*yes)
+            self.sleep(1.0)
+            frame, boxes = self._look("after_yes")
+            if find_text(boxes, "really destroy") is not None:
+                print(f"[destroy_vehicle] confirm box still open after Yes for {label}: backing out")
+                self._anomaly("confirm_still_open", label=label, yes=yes)
+                keys.click(*no)
+                self.sleep(0.5)
+                self._escape()
+                return Result("failed", "confirm_still_open")
+            region = datapad_region(boxes, frame.shape) or region
+            if vehicle_item(boxes, region, matches):
+                print(f"[destroy_vehicle] {label} still listed after Yes: backing out")
+                self._anomaly("still_listed", label=label)
+                self._escape()
+                return Result("failed", "still_listed")
+            print(f"[destroy_vehicle] destroyed {label} (the vehicle is gone for good)")
+            pic = out_dir / f"{self._step:02d}_after_yes.jpg"
+            return Result("ok", "", {"destroyed": label, "picture": str(pic)})
+        finally:
+            self._close(h)

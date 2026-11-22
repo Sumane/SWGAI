@@ -12,7 +12,7 @@ from jedai.data import load_world_points
 from jedai.harness.log import SkillLog
 from jedai.harness.skill import Result, Skill, SkillRegistry
 from jedai.harness.skills import default_registry
-from jedai.harness.skills.navigation import Dismount, Mount, NavigateTo
+from jedai.harness.skills.navigation import Dismount, Mount, NavigateTo, _sync_mount
 from jedai.harness.state import WorldState
 from jedai.harness.supervisor import Supervisor
 from jedai.harness.system2 import BadgeCollector, Decision
@@ -419,9 +419,32 @@ def test_mount_dismount():
     assert Mount(r, st2, sleep=lambda _: None).run(s).reason == "no_mount_key"
 
 
+def test_mount_refuses_a_disabled_vehicle():
+    """22 Nov (note s9): a disabled vehicle is gone for good. The precondition
+    stops the skill (the chain then walks on foot), and the flag syncs both ways
+    through _sync_mount so no run ever presses the key again."""
+    r = FakeRunner()
+    r.vehicle_disabled = 123.0
+    s = WorldState(":memory:")
+    s.set("vehicle_disabled", {"since": 123.0})
+    assert Mount(r, FakeSettings(), sleep=lambda _: None).preconditions(s) == "vehicle_disabled"
+
+    r2 = FakeRunner()
+    s2 = WorldState(":memory:")
+    s2.set("vehicle_disabled", {"since": 77.0})
+    _sync_mount(r2, s2)
+    assert r2.vehicle_disabled == 77.0                    # state -> runner
+
+    r3 = FakeRunner()
+    r3.vehicle_disabled = 99.0
+    s3 = WorldState(":memory:")
+    _sync_mount(r3, s3)
+    assert s3.get("vehicle_disabled") == {"since": 99.0}  # runner -> state
+
+
 def test_registry():
     reg = default_registry(FakeRunner(), WorldState(":memory:"), FakeSettings())
-    assert reg.names() == ["abort_missions", "boot", "clean_waypoints", "close_in", "dismount", "find_nearest", "follow_waypoint", "held_missions", "level_route", "mission_npc", "mount", "navigate_to", "recover_from_death", "take_mission", "travel_to"]
+    assert reg.names() == ["abort_missions", "boot", "clean_waypoints", "close_in", "destroy_vehicle", "dismount", "find_nearest", "follow_waypoint", "held_missions", "level_route", "mission_npc", "mount", "navigate_to", "recover_from_death", "take_mission", "travel_to"]
     with pytest.raises(ValueError):
         reg.register(Mount(None, None))
     with pytest.raises(KeyError):

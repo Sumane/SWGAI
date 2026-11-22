@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 import re
+import time
 
 from ..data import load_terminals, load_travel_ports, load_world_points
 from .skill import Result
@@ -80,7 +81,28 @@ class Chain:
         # Waypoints tab, it goes when the mission is aborted on the Data tab (16 Nov)
         self.abort_held(skip=keep_missions)
         res = self.clean_waypoints("start of the run", all_active=True, keep=keep_missions)
-        return res if res is not None and not res.ok else None
+        if res is not None and not res.ok:
+            return res
+        self._destroy_disabled_vehicle()
+        return None
+
+    def _destroy_disabled_vehicle(self) -> Result | None:
+        """22 Nov (note s9): a disabled vehicle is gone for good. The first run that sees
+        the flag destroys its control device (datapad radial, like a waypoint), so it
+        stops sitting in the inventory and the mount confusion ends. Only once: the state
+        remembers. A failure doesn't block the run - the vehicle is unusable anyway and
+        the next run retries."""
+        if "destroy_vehicle" not in self.registry.names():
+            return None
+        if self.state.get("vehicle_disabled") is None or self.state.get("vehicle_destroyed"):
+            return None
+        res = self.step("destroy_vehicle", "the vehicle never comes out (disabled) - destroy it")
+        if res.ok:
+            self.state.set("vehicle_destroyed", {"since": time.time()})
+            self.say("[chain] the disabled vehicle is destroyed - it's gone for good")
+        else:
+            self.say(f"[chain] destroy_vehicle failed ({res.reason}) - the vehicle stays, retrying next run")
+        return res
 
     def resume_of(self) -> dict | None:
         """The previous run's unfinished delivery, if it's still held on the datapad:

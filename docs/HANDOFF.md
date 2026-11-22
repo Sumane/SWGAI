@@ -154,3 +154,21 @@ mission details sometimes read "destination: the"; datapad label OCR.
 - **After every write, list the folder and compare file sizes; use a fresh
   staging folder each time.** The PC's working tree is the source of truth.
 - Commit and push at the end of each session (Marc runs git).
+
+## 9. Questions for Marc (22 Nov, note s9: the swoop is disabled)
+
+The bot's swoop is **disabled** (a disabled vehicle is gone for good on this
+server: unrepairable, only destroy-and-replace). It never comes out on F1
+(silence in the chat) and rode at foot pace for 4.5 min in the 22 Nov run until
+a krahb killed the character. The bot now never mounts it (permanent
+`vehicle_disabled` state) and destroys the control device via the datapad on
+the next run. Until answered, **every route is on foot** (shuttles for the
+long legs):
+
+1. **Get a new vehicle.** A swoop deed via vendor, bazaar or crafter — which
+   route works on Core3 for our level/credits, and what does it cost? (Badge
+   runs keep working on foot meanwhile; this unblocks fast travel.)
+2. **Vehicle condition.** The bot will track condition and start looking for a
+   repair below a threshold — **what threshold** (50%?), and where is repair
+   cheapest/reliable (vendor on the port? repair service NPC?)?
+

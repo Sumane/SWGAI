@@ -76,6 +76,12 @@ def main():
     state.set("planet", settings.planet)
     runner = NavigationRunner(settings)
     mounted = bool(state.get("mounted", False))
+    # 22 Nov (note s9): a disabled vehicle is a permanent fact - no profile, no key press
+    if state.get("vehicle_disabled") is not None:
+        since = (state.get("vehicle_disabled") or {}).get("since")
+        runner.vehicle_disabled = float(since) if since else time.time()
+        mounted = False
+        print("[go] vehicle disabled (a previous run found it never comes) - on foot for this run")
     runner.apply_vehicle(settings.nav.get("default_vehicle", "swoop") if mounted
                          else settings.nav.get("foot_vehicle", "running"))
     log = SkillLog(hdir / "logs")

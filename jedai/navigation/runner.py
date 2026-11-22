@@ -43,6 +43,13 @@ class NavigationRunner:
         self.current_vehicle = None
         self.max_speed = 16.0
         self.mounted = False
+        # 22 Nov (note s9): a disabled vehicle is gone for good. Timestamp (or None) of the
+        # moment we found out the vehicle never comes: the Mount skill persists it to the
+        # world state, can_mount() refuses it, and store_vehicle() stops pressing its key.
+        self.vehicle_disabled = None
+        # what the game answered the last mount attempt (see _classify_mount_reply)
+        self.last_mount_reply = None
+        self._slow_since = None
         self.apply_vehicle(self.cfg["default_vehicle"])
 
         db_path = settings.path("nav_db")
@@ -108,6 +115,7 @@ class NavigationRunner:
         c = self.cfg
         print("\n🚶 Dismounting...")
         self.rec.event("dismount", pos=self.player[::2])
+        self._slow_since = None
         self.keys.stop_movement()
         self.keys.dismount(c["dismount_method"], c.get("dismount_command", "/dismount"),
                            c.get("dismount_key", ""))
@@ -120,6 +128,8 @@ class NavigationRunner:
         """Put the vehicle away after getting off (Marc: it must be stored, not
         left standing). Pressing the vehicle's toolbar key again stores it."""
         h = self.s.raw.get("harness", {})
+        if self.vehicle_disabled is not None:
+            return                       # nothing to store: the vehicle never came out
         key = h.get("store_key", h.get("mount_key", ""))
         if not key:
             return
@@ -233,13 +243,46 @@ class NavigationRunner:
         self.rec.event("vehicle_wait", line=None, wait=settle)
 
     def can_mount(self) -> bool:
-        return bool(self.s.raw.get("harness", {}).get("mount_key"))
+        # 22 Nov: a disabled vehicle is gone for good (note s9) - never press its key again.
+        return bool(self.s.raw.get("harness", {}).get("mount_key")) and self.vehicle_disabled is None
+
+    def _classify_mount_reply(self, lines) -> str:
+        """
+        What the game answered a mount attempt (22 Nov: a disabled swoop answers
+        with NOTHING, and the bot rode 'mounted' at foot pace for 4.5 minutes until
+        a krahb killed it).
+        'countdown'  - the vehicle is on its way ("... 15 seconds"): working.
+        'disabled'   - the game says the vehicle is disabled/broken: gone for good.
+        'indoor'     - "You can only unpack vehicles while Outside": not disabled,
+                       just indoors; the vehicle is not out, so the bot is on foot.
+        'no_reply'   - silence: on Core3 that is the signature of a disabled vehicle,
+                       but the chat can also be unreadable - the speed check in the
+                       main loop is the arbiter (see _mount_unconfirmed).
+        'other'      - some other message: assume the best, the speed check decides.
+        """
+        import re
+        joined = " | ".join(lines).lower()
+        if re.search(r"\d+\s*sec", joined):
+            return "countdown"
+        if any(p in joined for p in self.cfg.get("disabled_vehicle_patterns",
+                                                ["disabled", "no longer functional", "broken down"])):
+            return "disabled"
+        if "can only unpack" in joined:
+            return "indoor"
+        if not lines:
+            return "no_reply"
+        return "other"
 
     def mount(self):
         """Call the vehicle and get on (F1, /tar spe, /mount from harness settings)."""
         h = self.s.raw.get("harness", {})
+        if self.vehicle_disabled is not None:
+            print("\n🏍️  Mount skipped: the vehicle is disabled (gone for good - destroy it via the datapad)")
+            self.apply_vehicle(self.cfg.get("foot_vehicle", "running"))
+            return
         print("\n🏍️  Mounting...")
         self.rec.event("mount", pos=self.player[::2])
+        self._slow_since = None
         self.keys.stop_movement()
         mark = self.chat_mark()
         self.keys.press(h["mount_key"])
@@ -247,12 +290,70 @@ class NavigationRunner:
         for cmd in h.get("mount_commands", []):
             self.keys.chat(cmd)
             time.sleep(float(h.get("mount_command_gap_s", 1.0)))
+        # 22 Nov (note s9): never assume the mount worked - the game's answer picks
+        # the profile. The speed check in the main loop confirms it while moving.
+        self.last_mount_reply = self._classify_mount_reply(self.chat_since(mark))
+        if self.last_mount_reply == "disabled":
+            self.vehicle_disabled = time.time()
+            self.rec.event("vehicle_disabled", reply="disabled", pos=self.player[::2])
+            print("\n⚠️  The game says the vehicle is disabled - it's gone for good (note s9). On foot.")
+            self.apply_vehicle(self.cfg.get("foot_vehicle", "running"))
+            return
+        if self.last_mount_reply == "indoor":
+            # inside: F1 was refused, the vehicle is not out, the bot is on foot
+            self.rec.event("mount_indoor", pos=self.player[::2])
+            print("\n[NAV] F1 refused indoors - on foot until outside")
+            self.apply_vehicle(self.cfg.get("foot_vehicle", "running"))
+            self.navigator.after_dismount()
+            self.navigator._stuck_hist.clear()
+            return
         self.apply_vehicle(self.cfg.get("default_vehicle", "swoop"))
         self.navigator.after_dismount()      # same reset: fresh stuck detection
         # FIX (7 Nov): the old stuck points stayed in the history, so one bump
         # after remounting counted as "stuck twice" and it got straight off
         # again (mount, 10 s, dismount; three times in 2 min)
         self.navigator._stuck_hist.clear()
+
+    def _mount_speed_check(self, spd: float) -> bool:
+        """
+        22 Nov (note s9): never assume a mount worked. While "mounted", steady movement
+        at foot pace (above a standing still, below the foot vehicle's max) for
+        mount_confirm_s straight means the bot is ON FOOT: the vehicle never came out.
+        Flips to the foot profile (and marks the vehicle disabled when the mount
+        attempt got no chat reply). Returns True if it flipped.
+        """
+        if not self.mounted:
+            return False
+        foot_max = float((self.vehicle_speeds.get(self.cfg.get("foot_vehicle", "running")) or {}).get("max", 5.8))
+        now = time.time()
+        if 0.5 < spd <= foot_max:
+            if self._slow_since is None:
+                self._slow_since = now
+            elif now - self._slow_since >= float(self.cfg.get("mount_confirm_s", 10.0)):
+                self._mount_unconfirmed(spd)
+                return True
+        elif spd > foot_max:
+            self._slow_since = None      # genuinely fast: a real vehicle
+        return False
+
+    def _mount_unconfirmed(self, spd: float):
+        """
+        A "mounted" bot moving at foot pace for mount_confirm_s straight is not on
+        the vehicle (22 Nov, note s9): the vehicle never came out. Switch to the
+        foot profile, and - if the last mount attempt got NO chat reply - mark the
+        vehicle disabled (on Core3 a vehicle that never answers is gone for good):
+        can_mount() will refuse it and the datapad destroys it.
+        """
+        reply = self.last_mount_reply
+        self._slow_since = None
+        print(f"\n⚠️  Mount unconfirmed: {float(self.cfg.get('mount_confirm_s', 10.0)):.0f} s at foot pace "
+              f"({spd:.1f} m/s; reply: {reply or 'none recorded'}) - on foot, not the vehicle")
+        self.rec.event("mount_unconfirmed", pos=self.player[::2], reply=reply, speed=spd)
+        self.apply_vehicle(self.cfg.get("foot_vehicle", "running"))
+        if reply in (None, "no_reply") and self.vehicle_disabled is None:
+            self.vehicle_disabled = time.time()
+            self.rec.event("vehicle_disabled", reply=reply, pos=self.player[::2])
+            print("   The vehicle never came out: marking it DISABLED (permanent - destroy it via the datapad)")
 
     _chat_base = None
     _chat_t = 0.0
@@ -934,6 +1035,12 @@ class NavigationRunner:
                     return False
             spd = self.vel_tracker.speed()
             spd_pct = spd / self.max_speed if self.max_speed > 0 else 0
+
+            # 22 Nov (note s9): never assume a mount worked. A "mounted" bot that has been
+            # moving at foot pace for mount_confirm_s straight is ON FOOT: the vehicle never
+            # came out (a disabled swoop sits in the inventory, silent). v6 rode in this state
+            # for 4.5 minutes at 4-6.5 m/s until a krahb caught it.
+            self._mount_speed_check(spd)
 
             # Arrival. On foot the bot can stop where it wants, so "there" is
             # much closer than on a vehicle (Marc, 27 Oct: it called a run

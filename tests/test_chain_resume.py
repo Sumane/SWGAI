@@ -173,3 +173,44 @@ def test_resume_keep_applies_to_every_goal_not_just_deliver(tmp_path):
     resume = chain2.resume_keep("goto", False)
     assert chain2.start(keep_missions=[resume["title"]]) is None
     assert "abort_missions" not in [c[0] for c in calls2]
+
+
+def test_start_destroys_the_disabled_vehicle_once(tmp_path):
+    """22 Nov (note s9): the first run that sees vehicle_disabled destroys the
+    control device; the state remembers (once); a failure doesn't block the run
+    and the next run retries."""
+    chain, calls, state = make_chain(tmp_path)
+
+    class DV:
+        name = "destroy_vehicle"
+
+        def __init__(self, into, ok=True):
+            self.into, self.ok = into, ok
+
+        def preconditions(self, state, **a):
+            return None
+
+        def run(self, state, **a):
+            self.into.append(("destroy_vehicle", a))
+            return Result("ok", "", {"destroyed": "swoop"}) if self.ok else Result("failed", "still_listed")
+
+    chain.registry.register(DV(calls))
+
+    assert chain.start() is None
+    assert "destroy_vehicle" not in [c[0] for c in calls]      # no flag: nothing to do
+
+    state.set("vehicle_disabled", {"since": 1.0})
+    assert chain.start() is None
+    assert [c[0] for c in calls].count("destroy_vehicle") == 1
+    assert state.get("vehicle_destroyed") is not None          # remembered: once
+
+    chain.start()
+    assert [c[0] for c in calls].count("destroy_vehicle") == 1
+
+    # a failure doesn't block the run; the next run retries
+    chain2, calls2, state2 = make_chain(tmp_path)
+    state2.set("vehicle_disabled", {"since": 1.0})
+    chain2.registry.register(DV(calls2, ok=False))
+    assert chain2.start() is None                              # the run goes on (on foot)
+    assert [c[0] for c in calls2].count("destroy_vehicle") == 1
+    assert state2.get("vehicle_destroyed") is None             # not remembered: retry next run

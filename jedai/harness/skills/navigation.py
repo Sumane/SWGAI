@@ -16,6 +16,13 @@ ROOT = Path(__file__).resolve().parents[3]
 def _sync_mount(runner, state: WorldState) -> None:
     state.set("mounted", bool(getattr(runner, "mounted", False)))
     state.set("vehicle", getattr(runner, "current_vehicle", None))
+    # 22 Nov (note s9): a disabled vehicle is a permanent fact - both ways.
+    if getattr(runner, "vehicle_disabled", None) is not None:
+        state.set("vehicle_disabled", {"since": runner.vehicle_disabled})
+    elif state.get("vehicle_disabled") is not None:
+        # a previous run marked it disabled: this run must not press its key either
+        since = (state.get("vehicle_disabled") or {}).get("since")
+        runner.vehicle_disabled = float(since) if since else time.time()
 
 
 class NavigateTo(Skill):
@@ -250,6 +257,9 @@ class Mount(Skill):
         self.runner, self.settings, self.sleep = runner, settings, sleep
 
     def preconditions(self, state, **args):
+        if state.get("vehicle_disabled") is not None:
+            # 22 Nov (note s9): a disabled vehicle is gone for good - never mount it again
+            return "vehicle_disabled"
         return "already mounted" if state.get("mounted") else None
 
     def run(self, state, **args) -> Result:
