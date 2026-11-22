@@ -35,11 +35,29 @@ def _load_yolo(path):
     return YOLO(str(path))
 
 
+def _predict(model, image, **kw):
+    """YOLO predict that survives a transient GPU failure by falling back to CPU.
+    The bot's YOLO models share the 3060's VRAM with llama-server (which holds most of
+    it). Under contention `predict` raises (CUDA OOM); before this, the HUD reader
+    swallowed that as 'no detection' and boot timed out after 300 s of reads all None
+    (22 Nov, anomaly 20261122_110212_boot_timeout). A model that has fallen back stays
+    on CPU for the rest of the run (each go.py run is a fresh process, so this costs at
+    most one run's worth of slower inference, and frees the GPU for llama)."""
+    try:
+        return model.predict(image, **kw)
+    except Exception:
+        try:
+            model.to("cpu")
+        except Exception:
+            raise
+        return model.predict(image, **kw)
+
+
 def read_digits(model, crop, conf: float = 0.3) -> str | None:
     """Run a per-character YOLO digit model on a crop and return the string."""
     if crop is None or crop.size == 0:
         return None
-    results = model.predict(crop, conf=conf, verbose=False)
+    results = _predict(model, crop, conf=conf, verbose=False)
     if not results or not results[0].boxes:
         return None
     names = model.names
@@ -66,7 +84,7 @@ class CoordinateReader:
 
     def read(self, frame):
         """Returns (x, y, z); any of them can be None. Ground plane is X/Z."""
-        res_mm = self.m_minimap.predict(frame, conf=0.4, verbose=False)
+        res_mm = _predict(self.m_minimap, frame, conf=0.4, verbose=False)
         if not res_mm or not res_mm[0].boxes:
             return None, None, None
         mx1, my1, mx2, my2 = map(int, res_mm[0].boxes[0].xyxy[0])
@@ -74,7 +92,7 @@ class CoordinateReader:
         if mm_crop is None:
             return None, None, None
 
-        res_co = self.m_coords.predict(mm_crop, conf=0.4, verbose=False)
+        res_co = _predict(self.m_coords, mm_crop, conf=0.4, verbose=False)
         if not res_co or not res_co[0].boxes:
             return None, None, None
 
@@ -165,14 +183,14 @@ class WaypointReader:
         gray = cv2.cvtColor(panel_crop, cv2.COLOR_BGR2GRAY)
         upscaled = cv2.resize(cv2.merge([gray, gray, gray]), None, fx=3, fy=3,
                               interpolation=cv2.INTER_CUBIC)
-        results = self.m_arrow.predict(upscaled, conf=0.3, verbose=False)
+        results = _predict(self.m_arrow, upscaled, conf=0.3, verbose=False)
         if not results or len(results[0].boxes) == 0:
             return None
         return self.m_arrow.names[int(results[0].boxes[0].cls[0])]
 
     def waypoints(self, frame, should_stop: Callable[[], bool] = lambda: False
                   ) -> Iterator[Waypoint]:
-        res_g = self.m_group.predict(frame, conf=0.4, verbose=False)
+        res_g = _predict(self.m_group, frame, conf=0.4, verbose=False)
         if not res_g or not res_g[0].boxes:
             return
         for g_box in res_g[0].boxes:
@@ -182,7 +200,7 @@ class WaypointReader:
             group_crop = safe_crop(frame, gx1, gy1, gx2, gy2)
             if group_crop is None:
                 continue
-            res_p = self.m_panel.predict(group_crop, conf=0.4, verbose=False)
+            res_p = _predict(self.m_panel, group_crop, conf=0.4, verbose=False)
             if not res_p or not res_p[0].boxes:
                 continue
             for p_box in res_p[0].boxes:
@@ -195,7 +213,7 @@ class WaypointReader:
                 center = (gx1 + (px1 + px2) // 2, gy1 + (py1 + py2) // 2)
 
                 name, dist = "unknown", None
-                res_c = self.m_comp.predict(p_crop, conf=0.3, verbose=False)
+                res_c = _predict(self.m_comp, p_crop, conf=0.3, verbose=False)
                 if res_c and res_c[0].boxes:
                     for c_box in res_c[0].boxes:
                         cx1, cy1, cx2, cy2 = map(int, c_box.xyxy[0])

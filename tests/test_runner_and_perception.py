@@ -20,6 +20,36 @@ def test_safe_crop():
     assert safe_crop(img, 20, 20, 30, 30) is None
 
 
+def test_predict_falls_back_to_cpu_when_the_gpu_fails():
+    """22 Nov: the bot's YOLO models share the 3060's VRAM with llama-server; under
+    contention predict raises (CUDA OOM) and the HUD reader used to swallow it as 'no
+    detection' - boot then timed out after 300 s of all-None reads (anomaly
+    20261122_110212_boot_timeout)."""
+    from jedai.perception.hud import _predict
+
+    class StubModel:
+        def __init__(self):
+            self.device = "cuda"
+            self.calls = 0
+
+        def predict(self, image, **kw):
+            self.calls += 1
+            if self.device == "cuda":
+                raise RuntimeError("CUDA error: out of memory")
+            return "ok"
+
+        def to(self, device):
+            self.device = device
+            return self
+
+    m = StubModel()
+    assert _predict(m, None) == "ok"
+    assert m.device == "cpu"                    # fell back, and stays there for the run
+    assert m.calls == 2                         # one failed GPU attempt + one CPU retry
+    assert _predict(m, None) == "ok"
+    assert m.calls == 3                         # afterwards: straight to CPU
+
+
 class FakeHud:
     def __init__(self):
         self.coords = [(100.0, 5.0, 200.0), (400.0, 5.0, 200.0), (None, None, None)]
