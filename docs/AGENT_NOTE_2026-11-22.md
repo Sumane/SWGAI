@@ -129,3 +129,65 @@ Fix (code + tests):
    garage while it still works, below about 50% condition. Ask Marc for the threshold he wants.
 6. Journal the discovery. It also explains part of yesterday's slow "mounted" legs: check
    the 21:39/22:04 ticks the same way.
+
+## 10. Added 11:50 (Claude, for Marc) — death, and what these sessions are for
+The character died on the 11:22 walk (on foot, no combat skills, open country). Marc expects
+things to break: **these sessions exist to find out what needs building.** So:
+1. **Recover:** `python scripts/go.py recover` (clone, then walk out of the cloning facility). If it
+   fails, that's a finding: escalate with the shots and move on.
+2. **Work out the death from the evidence:** the last 60 s of shots and ticks, any health drop,
+   combat text and a creature in frame. What attacked it, where it was, and whether the bot
+   reacted at all. Journal it.
+3. **Keep a needs list:** start `docs/NEEDS.md`, one line per missing capability you hit, with
+   the date, what blocked you, the evidence path and how often it has happened. Starting
+   entries: threat awareness (notice attacks, flee or avoid), route risk (a danger cost in D*
+   from death spots and creature areas), confirming mounts, the vehicle life cycle, Coronet's
+   unrecorded shuttle pad. Add a line or bump the count every time something blocks you. Marc
+   will build from this list.
+4. Then carry on with the next thing that doesn't need the missing capability.
+
+## 11. Added 14:55 (Claude) — why the 14:07 run never moved: stale chat lines
+Run `data/debug_logs/2026-11-22_140814_route_goto` (hospital → Coronet starport, 457 m):
+the character never moved: (-509,-4516) for all 903 s, ending in `no_progress_in_building`.
+It wasn't navigation. Events: 111× `unseal` + 59× `down`, one every ~8 s. The chat window
+still showed the **11:30 death lines** ("You have been incapacitated by a violent krahbu",
+"...Requesting clone activation"), so every chat read re-detected "down", and the
+down handler unsealed and paused the drive, again and again. Shot 00060: alive, standing
+at the hospital wall, old death lines in the chat.
+
+Fix (code + test), same family as the split-line OCR bug:
+1. **Chat events react only to NEW lines.** Snapshot the chat at run start and treat those lines
+   as already seen; after that, diff each read against the previous one and act only on lines
+   that weren't there before (fuzzy match: the OCR differs a little between reads). Apply this to
+   every chat-triggered handler: down/dead, too-far, entered-city, mount replies.
+2. A `down` must be confirmed by a second signal (the HUD health bar empty, or no movement
+   possible) before it pauses the drive. A chat line alone is not enough.
+3. Regression test: the chat holds old death lines at start → the drive proceeds; a new death line
+   mid-run → the down handler fires once.
+Then re-run the hospital → starport leg. If it reaches open ground, carry on with method B.
+
+Also seen in that chat: "You can only unpack vehicles while Outside and not in Combat" from the
+11:2x mount attempts (it was in combat with the krahb). Keep that wording in the mount-reply
+classifier as its own case (`not_here`, **not** `disabled`). And `destroy_vehicle` found no
+'swoop'/'speeder' device in the datapad at 14:07. Before destroying anything, check what the
+Vehicles list actually shows (a screenshot of the tab, in the journal), and don't retry blind.
+
+## 12. Added 15:15 (Claude) — correction to 11: the freeze was D*'s iteration cap, not stale chat
+The stale-chat story in 11 is wrong as the cause of the freeze (the krahb downs were real,
+but the chat alone did not stop the bot). `console.log` of the same run: **"hit iteration
+cap (200000)" 112 times** — every replan. D* Lite starts from the goal; here the start
+(hospital) AND the goal (hall) sat in navmesh holes, so the whole search region was
+blocked-cost (30/cell) and the search churned to the 200k cap on every tick (1-6 s each),
+so the planner never returned a path and the bot had no steering for the whole 900 s.
+Reproduced exactly in test_planner (same start/goal cells as the run: (-255,-2258)/(-119,-2322)).
+
+Fix (committed with this section): `DStarLite(hole_relax_m=30)` — when the START's own
+cell is a hole in the prior (fraction < 0.5), cells within 30 m of the start are treated
+as walkable: the bot stands on that ground, so the prior is wrong there. Start-side only,
+on purpose: a wall within 30 m of a goal in a hole stays a wall (the bot is steered to the
+hole's edge and the approach mode walks the last metres — the 20 Nov starport pattern;
+test_navmesh + test_depth_hints guard it). Without the fix: cap, inf, 6.5 s per replan.
+With it: path cost 510, 0.6 s.
+
+Then: re-run the hospital -> starport leg (on foot). If it reaches open ground, method B
+boards; the pad goes in travel_ports.json.

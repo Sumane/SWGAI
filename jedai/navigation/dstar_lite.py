@@ -92,7 +92,8 @@ class DStarLite:
                  goal_reach_m: float = GOAL_REACH_M,
                  cost_near_blocked: float = 10.0,
                  prior=None, cost_prior_blocked: float = 30.0,
-                 cost_suspect: float = 15.0, bound_margin_m: float = 150.0):
+                 cost_suspect: float = 15.0, bound_margin_m: float = 150.0,
+                 hole_relax_m: float = 30.0):
         self.db         = db
         # Optional prior for UNEXPLORED cells only: prior(wx, wz) -> walkable
         # fraction 0..1, or None where it knows nothing. Used by the navmesh
@@ -132,6 +133,15 @@ class DStarLite:
         self._bounds = None
         self.bound_margin_m = float(bound_margin_m)
         self.cost_suspect = float(cost_suspect)
+        # 22 Nov (note s12): the start can sit in a navmesh hole (the Coronet hospital
+        # spawn). Within this radius of a start that is in a hole, the prior's hole
+        # verdict is overridden — the bot stands on that ground, so it is walkable in
+        # practice. Without it the whole search region is blocked-cost and D* churns to
+        # the iteration cap on every replan (14:07 run: 112 caps in 900 s, the bot
+        # never got a path and never moved).
+        self.hole_relax_m = float(hole_relax_m)
+        self._start_in_hole = False       # set by set_start / update_start (22 Nov s12)
+
 
     # ------------------------------------------------------------------
     # Setup
@@ -150,6 +160,7 @@ class DStarLite:
         self._start = (world_to_cell(wx, self.resolution),
                        world_to_cell(wz, self.resolution))
         self._last_start = self._start
+        self._start_in_hole = self._endpoint_in_hole(self._start)
 
     def initialise(self):
         """
@@ -262,6 +273,34 @@ class DStarLite:
                                                  cell_to_world_centre(node[1], self.resolution))
         return self._prior_cache[node]
 
+    def _hole_relaxed(self, node) -> bool:
+        """True within hole_relax_m of a start that sits in a navmesh hole (22 Nov s12).
+
+        Only the start, and only when the prior says the start's own cell is not
+        walkable: the bot stands on that ground (a hospital spawn, a hall), so the
+        prior is wrong within the radius and D* can route out. A wall within 30 m of
+        a bot on walkable ground is still a wall (test_navmesh), and a goal in a hole
+        keeps its walls: the bot is steered to the hole's edge and the approach mode
+        walks the last metres (the 20 Nov starport pattern).
+        """
+        if self.hole_relax_m <= 0.0 or self._start is None or not self._start_in_hole:
+            return False
+        cx = cell_to_world_centre(node[0], self.resolution)
+        cz = cell_to_world_centre(node[1], self.resolution)
+        return math.hypot(cx - cell_to_world_centre(self._start[0], self.resolution),
+                          cz - cell_to_world_centre(self._start[1], self.resolution)) <= self.hole_relax_m
+
+    def _endpoint_in_hole(self, node) -> bool:
+        """The prior says the endpoint's own cell is not walkable (22 Nov s12)."""
+        if self.prior is None:
+            return False
+        try:
+            f = self.prior(cell_to_world_centre(node[0], self.resolution),
+                           cell_to_world_centre(node[1], self.resolution))
+        except Exception:
+            return False
+        return f is not None and f < 0.5
+
     def _next_to_blocked(self, node) -> bool:
         cx, cz = node
         st = self._cell_states
@@ -289,6 +328,10 @@ class DStarLite:
                 # mostly not walkable is a wall in all but name (finite, so there's still a route
                 # if the navmesh is wrong); a mostly walkable one (a doorway that half-fills its
                 # cell) stays cheap.
+                # 22 Nov (note s12): except within hole_relax_m of a start that sits in a
+                # hole — the bot stands on that ground, so trust it over the prior.
+                if f < 0.5 and self._hole_relaxed(to_node):
+                    f = 1.0
                 base = (self.cost_clear + (1.0 - f) * 10.0) if f >= 0.5 else self.cost_prior_blocked
         # every failed try near here has made this cell dearer (add_penalty)
         base += self._penalty.get(to_node, 0.0)
@@ -375,6 +418,7 @@ class DStarLite:
         if new_start == self._start:
             self._ensure_consistent()
             return  # same cell, nothing else to do
+        self._start_in_hole = self._endpoint_in_hole(new_start)
         b = self._bounds
         if b is not None and not (b[0] <= new_start[0] <= b[1] and b[2] <= new_start[1] <= b[3]):
             # walked out of the search box: start again with a box round here

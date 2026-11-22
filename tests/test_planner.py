@@ -133,6 +133,57 @@ def test_clear_cost_preference_is_configurable(db):
     assert a.path_cost() > b.path_cost()
 
 
+def _coronet_holes(x, z):
+    """Prior for the 22 Nov 14:07 run: the Coronet hospital (the bot's spawn) and the
+    starport hall (the goal) are holes in the navmesh; everything else is walkable."""
+    if -560.0 <= x <= -480.0 and -4545.0 <= z <= -4440.0:
+        return 0.0                        # hospital (start inside)
+    if -260.0 <= x <= -60.0 and -4730.0 <= z <= -4615.0:
+        return 0.0                        # hall (goal inside)
+    return 1.0
+
+
+def test_hole_start_relieves_the_iteration_cap(db):
+    """
+    22 Nov 14:07 (hospital -> Coronet starport): the character spawned in the hospital,
+    a navmesh hole, and the goal sat in the hall, another hole. Every replan hit the
+    200k iteration cap (112 times in 900 s), so D* never returned a path and the bot
+    never moved. hole_relax_m treats the ground within 30 m of a start that sits in a
+    hole as walkable — the bot stands on it — and the plan comes back at once.
+    """
+    pl = DStarLite(db, "corellia", resolution=2, prior=_coronet_holes, hole_relax_m=0.0)
+    pl.set_goal(-238.0, -4643.0)
+    pl.set_start(-510.0, -4516.0)
+    pl.initialise()
+    assert not pl.has_path(), "pre-fix shape must still show the failure (iteration cap)"
+
+    pl = DStarLite(db, "corellia", resolution=2, prior=_coronet_holes)   # hole_relax_m = 30 m
+    pl.set_goal(-238.0, -4643.0)
+    pl.set_start(-510.0, -4516.0)
+    pl.initialise()
+    assert pl.has_path()
+    assert pl.path_cost() < float("inf")
+
+
+def test_hole_relax_zone(db):
+    """Relaxation reaches 30 m from a start in a hole, no further, and never at 0.
+
+    A goal in a hole gets no relaxation: its walls stay walls, and the bot is steered
+    to the hole's edge where the approach mode takes over (the 20 Nov starport pattern).
+    """
+    pl = DStarLite(db, "corellia", resolution=2, prior=_coronet_holes)
+    pl.set_goal(-238.0, -4643.0)
+    pl.set_start(-510.0, -4516.0)
+    near_start = (-255, -2263)                     # 10 m north of the start
+    far = (-200, -2258)                            # 110 m east of the start
+    near_goal = (-119, -2325)                      # 10 m south of the goal (in the hall hole)
+    assert pl._hole_relaxed(near_start)
+    assert not pl._hole_relaxed(far)
+    assert not pl._hole_relaxed(near_goal)
+    pl.hole_relax_m = 0.0
+    assert not pl._hole_relaxed(near_start)
+
+
 def test_marks_near_an_old_obstacle_are_not_ignored(db):
     """
     Regression: blocking a cell creates 1m sub-cells around it. A neighbour

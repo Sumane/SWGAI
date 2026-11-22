@@ -148,7 +148,8 @@ class NavigationRunner:
                          goal_reach_m=p["goal_reach_m"],
                          cost_near_blocked=p.get("cost_near_blocked", 10.0),
                          prior=self._navmesh_prior(p) if prior else None,
-                         cost_prior_blocked=p.get("cost_prior_blocked", 30.0))
+                         cost_prior_blocked=p.get("cost_prior_blocked", 30.0),
+                         hole_relax_m=p.get("hole_relax_m", 30.0))
         planner.cost_slow_max = float(p.get("cost_slow_max", 8.0))
         return planner
 
