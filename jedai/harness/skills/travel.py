@@ -29,6 +29,7 @@ from pathlib import Path
 
 from ...config import save_planet
 from ...data import load_travel_ports, load_world_points
+from ...navigation.places import locate, parse_target, spread
 from ...navigation.route import RouteFollower
 from ..skill import Result, Skill
 from .datapad import find_phrase, find_text, ocr_boxes
@@ -331,6 +332,58 @@ class TravelTo(Skill):
             self.sleep(0.4)
         return False
 
+    def _turn(self, deg):
+        """Turn on the spot. Standing turns are ~42 deg/s (find.py, 16 Nov)."""
+        rate = float(self.settings.nav.get("standing_turn_deg_s", 42.0))
+        self.runner.keys.tap("RIGHT", deg / rate)
+        self.sleep(0.4)
+
+    def _board_by_bar(self, dest, pos, wait_s):
+        """Pad unmapped and out of reach (22 Nov, Coronet: ~70 m NW of the port point):
+        triangulate it from the target bar's OWN distance - /tar the pad's Ticket
+        Collector, read the strip ("ticket collector (42m)"), walk until the reading
+        spots are not in a line, places.locate solves for the pad, walk to it.
+        Within boarding range /boardShuttle is the arbiter ('too far' just means the
+        shuttle is not at the pad yet). Returns (pos, err); err is None once boarded."""
+        if not self._target_droid():
+            return self._raw_pos(), "ticket_collector_not_found"
+        t0, readings, board_n = self.clock(), [], 0
+        while self.clock() - t0 < wait_s:
+            pos = self._raw_pos() or pos
+            got = parse_target(self._target_bar(f"bar{board_n}"))
+            if got is None or "ticket" not in got[0]:
+                # target lost or the bar unreadable: re-target from where we stand
+                self.sleep(1.5)
+                if not self._target_droid():
+                    return self._raw_pos() or pos, "ticket_collector_not_found"
+                continue
+            name, dist = got
+            print(f"[travel] the {name} is {dist} m from ({pos[0]:.0f}, {pos[1]:.0f})")
+            if dist <= 8:
+                board_n += 1
+                p, err = self._board_once(dest, pos, f"bar{board_n}")
+                if err is None:
+                    return p, None
+                if err in ("no_ticket", "riding_on_a_pet", "arrived_elsewhere"):
+                    return p, err
+                print(f"[travel] not boarded yet ({err}): waiting for the shuttle")
+                self.sleep(10.0)
+                continue
+            if len(readings) < 6:
+                readings.append((pos[0], pos[1], dist))
+            if len(readings) >= 3 and spread(readings) >= 1.0:
+                est = locate(readings)
+                print(f"[travel] the pad works out at ({est[0]:.1f}, {est[1]:.1f}), "
+                      f"fit {est[2]:.1f} m from {len(readings)} readings: walking there")
+                self._walk([(est[0], est[1])], "the pad's worked-out position")
+                readings.clear()          # fresh set from the new spot
+            else:
+                # a new reading spot: off the line, ~13 m on foot
+                self._turn(90.0)
+                self.runner.keys.tap("FORWARD", 2.2)
+                self.sleep(0.5)
+        return self._raw_pos(), "shuttle_wait_timeout"
+
     def _pilot_follow(self, dest, pos, wait_s):
         """The pad's Ticket Collector droid (22 Nov, Coronet; Prima official guide: the
         silver protocol droid by the travel terminal - its radial gives the shuttle status,
@@ -360,10 +413,20 @@ class TravelTo(Skill):
 
     def _board_unmapped(self, dest, pos, wait_s, src):
         """An unrecorded port: the pad isn't mapped and can sit far from the port point
-        (22 Nov, Coronet: ~70 m NW, outside the 30 m re-approach ring's reach). Target the
-        pad's Ticket Collector droid and let /follow walk us to it; if the droid can't be
-        targeted, fall back to the ring (it works when the pad is at the port point)."""
-        new, err = self._pilot_follow(dest, pos, wait_s)
+        (22 Nov, Coronet: ~70 m NW, outside the 30 m re-approach ring's reach). Three
+        ways, one clock: the pad's own target bar (triangulate and walk to it), then
+        the droid's /follow (works when the droid is in view), then the 30 m ring
+        (works when the pad is at the port point)."""
+        t0 = self.clock()
+
+        def budget():
+            return max(30.0, wait_s - (self.clock() - t0))
+
+        new, err = self._board_by_bar(dest, pos, budget())
+        if err is None or err in ("no_ticket", "riding_on_a_pet", "arrived_elsewhere"):
+            return new, err
+        print(f"[travel] the target-bar approach didn't board ({err}): the droid's follow it is")
+        new, err = self._pilot_follow(dest, new or pos, budget())
         if err != "ticket_collector_not_found":
             return new, err
         print("[travel] the Ticket Collector isn't targetable from here: the 30 m ring it is")
@@ -373,7 +436,7 @@ class TravelTo(Skill):
             ring_n["n"] += 1
             self._approach_port(src, 2 + ring_n["n"])
 
-        return self._board(new or pos, dest, wait_s, on_too_far=ring)
+        return self._board(new or pos, dest, budget(), on_too_far=ring)
 
     def _approach_port(self, point: dict, n: int):
         """Unrecorded port (20 Nov: no recorded terminal walks on a new planet): drive to a

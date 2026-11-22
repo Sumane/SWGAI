@@ -1163,7 +1163,7 @@ def test_death_leads_to_recovery_in_the_harness():
 
 def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, mounted=False,
                 planet="naboo", purchase_fails_once=False, board_too_far_once=False,
-                already_hold_ticket=False, pilot=None):
+                already_hold_ticket=False, pilot=None, bar_live=False):
     import numpy as np
     from jedai.harness.skills import travel as tmod
     monkeypatch.setattr(tmod, "ROOT", tmp_path)
@@ -1172,10 +1172,14 @@ def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, moun
     world.buy_tries, world.navs = 0, []
     # pilot: the pad's Ticket Collector droid, at that point. 22 Nov (Coronet).
     world.droid, world.following = pilot, False
+    # bar_live: the target bar shows the live distance to the pilot (22 Nov, method B).
+    # Without it the bar keeps the text of the last /tar, as the rig has always faked it.
+    world.targeting, world.bar_live = False, bar_live
 
     def chat(text):
         world.typed.append(text)
         if text == "/tar Ticket Collector" and pilot is not None:
+            world.targeting = True
             d = math.hypot(world.x - pilot[0], world.z - pilot[1])
             world.box = [(f"ticket collector ({int(d)}m)", (300, 8, 620, 21))]
         if text == "/follow" and pilot is not None:
@@ -1209,7 +1213,15 @@ def _travel_rig(tmp_path, monkeypatch, start, shuttle_after=1, buy_ok=True, moun
         world.box = []
     world.click = click
     world.dismount = lambda *a, **k: world.typed.append("/dismount")
-    monkeypatch.setattr(tmod, "ocr_boxes", lambda ocr, frame: list(world.box))
+    def boxes(ocr, frame):
+        if world.bar_live and pilot is not None and frame.shape[0] < 400:
+            # the target bar strip (3x-resized crop, ~150 px tall): live distance while targeted
+            if world.targeting:
+                d = math.hypot(world.x - pilot[0], world.z - pilot[1])
+                return [(f"ticket collector ({int(d)}m)", (300, 8, 620, 21))]
+            return []
+        return list(world.box)
+    monkeypatch.setattr(tmod, "ocr_boxes", boxes)
     text_dest = {"p": None}
 
     class Runner:
@@ -1426,6 +1438,24 @@ def test_travel_board_follows_the_ticket_collector_droid(tmp_path, monkeypatch):
     assert s.position() == ("corellia", 6934.0, -5537.0)
 
 
+def test_travel_board_triangles_the_pad_from_the_target_bar(tmp_path, monkeypatch):
+    """22 Nov (Coronet, method B): the pad sits ~46 m from the port point, out of reach of
+    /boardShuttle, and the bot can't see it. The game's target bar IS the range finder:
+    /tar the Ticket Collector, read the strip's distance at three spots not in a line,
+    places.locate solves for the pad, walk to it - and the first /boardShuttle in range
+    does the rest. No /follow needed: the bar walk is its own legs."""
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-92, -4714), planet="corellia",
+                                shuttle_after=99, pilot=(-121, -4673), bar_live=True)
+    s = WorldState(":memory:")
+    res = run(s, "Bela Vistal Shuttleport B")
+    assert res.ok, res
+    assert "/follow" not in world.typed                       # the bar walk reached the pad
+    assert world.typed.count("/tar Ticket Collector") <= 6    # one look round to find the droid
+    assert any(k == "FORWARD" for k, *_ in world.taps)        # it walked, it didn't sit
+    assert s.get("travel_point") == "Bela Vistal Shuttleport B"
+    assert s.position() == ("corellia", 6934.0, -5537.0)
+
+
 def test_travel_board_falls_back_to_the_ring_without_a_droid(tmp_path, monkeypatch):
     """22 Nov: the pad's droid isn't targetable (not in view, or named differently here):
     the old 30 m ring around the port point still runs, then the wait."""
@@ -1434,7 +1464,7 @@ def test_travel_board_falls_back_to_the_ring_without_a_droid(tmp_path, monkeypat
     s = WorldState(":memory:")
     res = run(s, "Bela Vistal Shuttleport B")
     assert res.reason == "board_shuttle_wait_timeout"
-    assert world.typed.count("/tar Ticket Collector") == 6    # looked all the way round
+    assert world.typed.count("/tar Ticket Collector") == 12   # both the bar approach and the follow looked all round
     assert len(world.navs) >= 1                               # and walked the ring, not sat there
     assert world.typed.count("/boardShuttle") > 3
 
