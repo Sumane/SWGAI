@@ -67,6 +67,34 @@ def find_text(boxes, *words):
     return None
 
 
+def find_phrase(boxes, *words):
+    """find_text for phrases the OCR splits across boxes: chat lines come back as fragments
+    ('farfrom the' + 'shuttle_' + 'board'), so no single box ever contains the phrase and
+    find_text sees nothing (21 Nov: 'too far from the shuttle' went unnoticed for 18 board
+    tries). Joins the boxes of each line (close y, x order) and searches those too, ignoring
+    non-alphanumerics so OCR spacing errors don't matter. Returns the matched text, or None."""
+    def squash(s):
+        return "".join(ch for ch in s.lower() if ch.isalnum())
+    needles = [squash(w) for w in words]
+    for text, _b in boxes:
+        t = squash(text)
+        if any(w in t for w in needles):
+            return text
+    line = []
+    for text, b in sorted(boxes, key=lambda tb: tb[1][1]):
+        if line and b[1] - line[-1][1][1] > 8:
+            joined = squash(" ".join(t for t, _x in line))
+            if any(w in joined for w in needles):
+                return " ".join(t for t, _x in line)
+            line = []
+        line.append((text, b))
+    if line:
+        joined = squash(" ".join(t for t, _x in line))
+        if any(w in joined for w in needles):
+            return " ".join(t for t, _x in line)
+    return None
+
+
 def title_match(a: str | None, b: str | None) -> bool:
     """Waypoint names against the mission title, despite OCR."""
     a, b = norm(a or ""), norm(b or "")

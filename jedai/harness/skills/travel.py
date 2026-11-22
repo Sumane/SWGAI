@@ -31,7 +31,7 @@ from ...config import save_planet
 from ...data import load_travel_ports, load_world_points
 from ...navigation.route import RouteFollower
 from ..skill import Result, Skill
-from .datapad import find_text, ocr_boxes
+from .datapad import find_phrase, find_text, ocr_boxes
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -197,11 +197,15 @@ class TravelTo(Skill):
                     self.runner.keys.click(*self._ok_under(boxes, hold, frame.shape))
                     self.sleep(0.6)
                     return True, None
-                bad = find_text(boxes, "too far from the terminal", "no location was found", "not enough money",
-                                "departure point was not found", "invalid travel route", "inventory is full")
-                if bad is not None:
-                    text = next(t for t, b in boxes if b == bad)
-                    return False, text
+                # find_phrase, not find_text: the OCR splits chat lines across boxes, and a
+                # whole sentence never sits in a single box (21 Nov board tries)
+                # 'far from the terminal', not 'too far ...': the OCR drops the leading words
+                # of chat lines, and the match must survive that (21 Nov board tries)
+                for phrase in ("far from the terminal", "no location was found", "not enough money",
+                               "departure point was not found", "invalid travel route", "inventory is full"):
+                    raw = find_phrase(boxes, phrase)
+                    if raw is not None:
+                        return False, f"{phrase}: {raw}"
             print(f"[travel] no 'Ticket purchase complete' box after try {n + 1}")
         return False, "no_confirmation"
 
@@ -222,8 +226,13 @@ class TravelTo(Skill):
     def _board(self, start, dest, wait_s, on_too_far=None):
         """Type /boardShuttle until the position jumps to the destination. Returns (pos, error).
         on_too_far: at an unrecorded port the shuttle pad isn't mapped; if the game says the
-        shuttle is out of reach, call it to walk a different side of the port, then retry."""
-        t0, n = self.clock(), 0
+        shuttle is out of reach, call it to walk a different side of the port, then retry.
+        21 Nov: at an unrecorded port the pad is unmapped, so a plain 'waiting' loop can sit
+        out of boarding range for the whole window - after two unanswered tries, walk a
+        different side too. The chat scan uses find_phrase: the OCR splits the game's
+        'too far from the shuttle to board' across several boxes and find_text missed it
+        for 18 tries."""
+        t0, n, idle = self.clock(), 0, 0
         while self.clock() - t0 < wait_s:
             n += 1
             self.runner.keys.chat("/boardShuttle")
@@ -248,13 +257,30 @@ class TravelTo(Skill):
                     self.sleep(0.4)
                     self.runner.keys.click(*self._ok_under(boxes, row, frame.shape))
                     continue
-            for bad in ("no ticket", "too far from the shuttle", "no shuttle nearby", "riding on a pet"):
-                if find_text(boxes, bad) is not None:
-                    if bad == "too far from the shuttle" and on_too_far is not None:
-                        print(f"[travel] shuttle out of reach (try {n}): walking a different side of the port")
-                        on_too_far()
-                        continue
-                    return None, bad.replace(" ", "_")
+            bad = None
+            for phrase in ("no ticket", "far from the shuttle", "no shuttle nearby", "riding on a pet"):
+                if find_phrase(boxes, phrase) is not None:
+                    bad = phrase
+                    break
+            if bad is not None:
+                if bad == "far from the shuttle" and on_too_far is not None:
+                    print(f"[travel] shuttle out of reach (try {n}): walking a different side of the port")
+                    on_too_far()
+                    idle = 0
+                    continue
+                if bad == "no shuttle nearby" and on_too_far is not None:
+                    print(f"[travel] no shuttle at the pad yet (try {n}): the pad is unmapped, waiting")
+                    self.sleep(15.0)
+                    continue
+                return None, bad.replace(" ", "_")
+            idle += 1
+            if on_too_far is not None and idle >= 2:
+                # no error text the OCR matched at all: at an unmapped pad, standing still
+                # only waits on our own distance - walk a different side of the port
+                print(f"[travel] no answer (try {n}): walking a different side of the port")
+                on_too_far()
+                idle = 0
+                continue
             print(f"[travel] not boarded yet (try {n}): waiting for the shuttle")
             self.sleep(15.0)
         return None, "shuttle_wait_timeout"
@@ -339,7 +365,7 @@ class TravelTo(Skill):
         # 2. buy (at an unrecorded port, "too far from the terminal" means: walk a different
         #    side of the port and try again)
         ok, why = self._purchase(planet, src["name"], dst_planet, dest["name"])
-        if not ok and "too far from the terminal" in (why or "") and not port.get("terminal"):
+        if not ok and "far from the terminal" in (why or "") and not port.get("terminal"):
             for n in (1, 2):
                 pos = self._approach_port(src, n)
                 ok, why = self._purchase(planet, src["name"], dst_planet, dest["name"])

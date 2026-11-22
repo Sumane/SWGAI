@@ -1290,6 +1290,55 @@ def test_travel_unrecorded_port_interplanetary(tmp_path, monkeypatch):
     assert saved == ["talus"]
 
 
+def test_find_phrase_sees_phrases_the_ocr_splits_across_boxes():
+    """21 Nov: 'You are too far from the shuttle to board.' came back as fragments
+    ('farfrom the' + 'shuttle_' + 'board'); a single-box search never sees the phrase and
+    18 board tries sat out of boarding range."""
+    from jedai.harness.skills.datapad import find_phrase
+    boxes = [("farfrom the", (629, 1377, 687, 1389)), ("shuttle_", (690, 1378, 724, 1386)),
+             ("to", (727, 1378, 737, 1386)), ("board", (740, 1378, 772, 1386))]
+    assert find_phrase(boxes, "far from the shuttle") is not None
+    # a whole phrase in one box still matches, with or without OCR spacing errors
+    assert find_phrase([("farfrom the terminal", (0, 0, 90, 10))], "far from the terminal")
+    assert find_phrase(boxes, "no ticket") is None
+    # words on different lines must not merge: 'far from the' / 'shuttle' on two lines
+    apart = [("far from the", (0, 100, 90, 110)), ("shuttle", (0, 130, 60, 140))]
+    assert find_phrase(apart, "far from the shuttle") is None
+
+
+def test_travel_board_reads_the_split_chat_line_and_walks_a_new_side(tmp_path, monkeypatch):
+    """21 Nov: the Coronet departure. The game answered /boardShuttle with 'You are too far
+    from the shuttle to board.', OCR'd as three fragments - the scan now sees it across the
+    boxes and walks a different side of the port instead of waiting out the window there."""
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-92, -4714), planet="corellia",
+                                shuttle_after=3)
+    orig_chat = world.chat
+    def chat(text):
+        orig_chat(text)
+        if text == "/boardShuttle" and world.board_tries <= 2:   # two out-of-reach answers, then the pad
+            world.box = [("farfrom the", (629, 340, 687, 353)), ("shuttle_", (690, 341, 724, 349)),
+                         ("board", (740, 341, 772, 349))]
+    world.chat = chat
+    s = WorldState(":memory:")
+    res = run(s, "Bela Vistal Shuttleport B")
+    assert res.ok, res
+    assert world.typed.count("/boardShuttle") == 3
+    assert world.navs[0] == ("route_port", (-55, -4739))    # the re-approach, a different side
+    assert s.get("travel_point") == "Bela Vistal Shuttleport B"
+
+
+def test_travel_board_walks_a_new_side_when_the_chat_says_nothing(tmp_path, monkeypatch):
+    """At an unrecorded port the pad is unmapped: standing still only waits on our own
+    distance. No error text the OCR matched -> after two unanswered tries, walk around."""
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-92, -4714), planet="corellia",
+                                shuttle_after=99)            # never boards in this window
+    s = WorldState(":memory:")
+    res = run(s, "Bela Vistal Shuttleport B")
+    assert res.reason == "board_shuttle_wait_timeout"
+    assert len(world.navs) >= 2                               # walked around the port, not sat there
+    assert world.typed.count("/boardShuttle") > 3
+
+
 def test_pick_walk_follows_the_nearest_recorded_approach():
     """21 Nov (Keren): one terminal, two recorded approaches - in by the NE doorway
     (to_entrance) or straight off the shuttle (to_terminal). Follow the walk we're near."""
