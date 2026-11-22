@@ -755,6 +755,23 @@ def _destroy_text(t: str) -> bool:
     return "destr" in t or "destoy" in t or "destory" in t
 
 
+def chat_says_destroyed(boxes, matches, label):
+    """The server's chat line confirming the dispose: 'You have destroyed <name>
+    (Vehicle Control Device)'. 22 Nov 20:1x (anomaly 20261122_195520): after Yes,
+    this line sat in the full-frame OCR while the skill failed - a disposed row
+    STAYS listed, so 'still listed' is not a failure and this line is the
+    authority. Returns the line, or '' when it doesn't name the vehicle."""
+    import difflib
+    chat = next((t for t, _b in boxes if "destroyed" in t.lower()), "")
+    if not chat:
+        return ""
+    n = _letters(chat)
+    if any(_letters(m) in n for m in matches) or (_letters(label) and _letters(label) in n):
+        return chat
+    return chat if any(difflib.SequenceMatcher(None, _letters(m), n).ratio() >= 0.6
+                       for m in matches) else ""
+
+
 class DestroyVehicle(CleanWaypoints):
     """Destroy the disabled vehicle's control device (note s9). Only runs when
     the state says vehicle_disabled (or force=True): a working vehicle is kept."""
@@ -770,6 +787,20 @@ class DestroyVehicle(CleanWaypoints):
         if state.get("vehicle_disabled") is None and not args.get("force"):
             return "vehicle_not_disabled"
         return None
+
+    def _disposed_marker(self, frame, region, ix, iy):
+        """The 'Disposed!' button that appears once the device is disposed. 22 Nov
+        20:1x (anomaly 20261122_195520): it sits somewhere INSIDE the item grid,
+        not next to the clicked row (17:51: upper-mid; 19:55: bottom-right
+        corner), and full-frame OCR never reads it. The row zoom catches it near
+        the row/click; a whole-grid zoom catches it anywhere in the grid.
+        Returns the read text, or '' when the marker is not there."""
+        for t, _b in self._zoom_ocr(frame, ix, iy):
+            if "dispos" in t.lower():
+                return t
+        x0, y0, x1, y1 = region
+        zoom = self._zoom_ocr(frame, 0, 0, rect=(x0, y0 + 60, x1, y1))
+        return next((t for t, _b in zoom if "dispos" in t.lower()), "")
 
     def run(self, state, matches=None, force: bool = False, **_) -> Result:
         import json
@@ -841,9 +872,11 @@ class DestroyVehicle(CleanWaypoints):
             # 22 Nov 18:02 (anomaly 20261122_175118): the dispose can apply with no confirm
             # dialog at all - the row just grows a 'Disposed' button (visible only in the
             # zoom crop; full-frame OCR never reads it). That IS success, not a mismatch.
+            # 22 Nov 20:1x (anomaly 20261122_195520): the button can sit far from the row
+            # (bottom-right corner of the grid), so also scan the whole grid.
             disposed = ""
             if ask is None:
-                disposed = next((t for t, _b in self._zoom_ocr(frame, ix, iy) if "dispos" in t.lower()), "")
+                disposed = self._disposed_marker(frame, region, ix, iy)
                 if disposed:
                     print(f"[destroy_vehicle] no confirm dialog; {label!r} shows {disposed!r}: disposed at once")
                     return Result("ok", "", {"destroyed": label, "immediate": True,
@@ -865,9 +898,17 @@ class DestroyVehicle(CleanWaypoints):
                 self._escape()
                 return Result("failed", "confirm_still_open")
             region = datapad_region(boxes, frame.shape) or region
+            # 22 Nov 20:1x (anomaly 20261122_195520): a disposed row STAYS listed, so
+            # "still listed" is not a failure - the server's chat line 'You have
+            # destroyed <name> (Vehicle Control Device)' is the authority.
+            chat = chat_says_destroyed(boxes, matches, label)
+            if chat:
+                print(f"[destroy_vehicle] chat confirms the destroy: {chat!r}")
+                pic = out_dir / f"{self._step:02d}_after_yes.jpg"
+                return Result("ok", "", {"destroyed": label, "confirmed_by": "chat", "picture": str(pic)})
             if vehicle_item(boxes, region, matches):
                 # a disposed row can stay listed with a 'Disposed' button (22 Nov 18:02)
-                still = next((t for t, _b in self._zoom_ocr(frame, ix, iy) if "dispos" in t.lower()), "")
+                still = self._disposed_marker(frame, region, ix, iy)
                 if still:
                     print(f"[destroy_vehicle] {label!r} still listed but shows {still!r}: it is disposed")
                     pic = out_dir / f"{self._step:02d}_after_yes.jpg"

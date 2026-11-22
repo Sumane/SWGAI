@@ -238,3 +238,36 @@ straight-line walk (its 40 m blind-walk fallback / a recorded walk), not D*.
 Plan: leg A `goto -125 -4700` (walkable, z -4720 band), record the terminal in
 travel_ports.json ("Coronet Starport"), then `travel "Bela Vistal Shuttleport B"`
 (purchase + the unrecorded-pad fallback), then the badge at (6767,-5617).
+
+## 15. Added 20:10 (Claude, for Marc) — STOP destroy_vehicle; you destroyed the WORKING bike
+The chat in the 19:57 `terminal_timeout` shot reads: **"You have destroyed Speederbike Swoop
+(Vehicle Control Device)."** That's the working spare (the col-2 row you flagged as ambiguous
+at 18:0x), not the disabled SWOOP B2. Your own note said "which spare was disposed is
+ambiguous"; it's now settled, and it's the wrong one.
+1. **Disable DestroyVehicle in the chain now** (start() must not call it) until a fix is
+   verified on screen. A destroy is irreversible, so per AGENTS.md: preparatory work, then stop
+   and ask. Journal it, and add to HANDOFF "Questions for Marc": "bot destroyed the working
+   Speederbike Swoop at 19:55 (shot: anomalies/20261122_195733_travel_terminal_timeout)".
+2. A fix must select the row **by its name read in the zoom** ("SWOOP B2"/OCR variants) and
+   confirm that the item named in the radial/dialog matches it before clicking Destroy. Never
+   act on a row picked by position. Add a test with the recorded 3-row geometry where the
+   disabled vehicle is col 1. Don't re-enable it until Marc says so.
+
+## 16. Added 20:10 (Claude) — the hall: same wall twice, and "no waypoints" is expected
+Marc saw no waypoints being set. That's by design for `travel_to`: the walk to the terminal
+follows HUD coordinates and sets no waypoint. The real problem is that both travel attempts
+(18:02, 19:55) ended at the **same spot (-118..-125, -4695..-4701)**, against the partition
+wall. The new `to_terminal` [[-100,-4700],[-95,-4710]] starts by walking straight east into
+that wall, so the change did nothing; this is attempt 2 of rule 4, failed the same way.
+Different method (attempt 3), using ground you have actually walked:
+- Your 07:50 run (`2026-11-22_075050_route_port`) **entered the hall through the south
+  opening ~(-47,-4718)** and then walked the hall floor to 15 m from the terminal
+  ((-96,-4725) at t=912). Build Coronet's walk from that track: downsample its positions
+  from the south opening to its closest point to the terminal (every ~3 m), and store them as
+  `entrance: [-47,-4718]` (just outside) + `to_terminal: [...]`. The bot goes outside → south
+  opening → recorded floor walk.
+- From where the bot is now (inside, west of the wall), the way there is back out the way it
+  came, along the outdoor z ≈ -4720 band to the south opening. Don't try east through the wall
+  a third time.
+If attempt 3 fails too: escalate `coronet_terminal_unreachable` with all three runs, and move
+on to s4/s5 (no game travel needed).

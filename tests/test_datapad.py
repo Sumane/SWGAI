@@ -164,6 +164,121 @@ def test_destroy_vehicle_accepts_an_immediate_dispose_without_a_dialog():
     assert (1080 + 82, 815 + 58) not in [tuple(c) for c in r.keys.clicks]
 
 
+def test_destroy_vehicle_accepts_the_chat_line_when_the_row_stays_listed():
+    """22 Nov 20:1x (anomaly 20261122_195520): after Yes the server chat read
+    'you have destroyed speederbike swoop' while the disposed row stayed listed -
+    the skill failed still_listed on the list check. The chat line is the
+    authority: ok with confirmed_by='chat', no 'Disposed' marker needed."""
+    import numpy as np
+    from jedai.harness.skills.datapad import DestroyVehicle
+
+    PAD = [("datapad", (1000, 500, 1060, 520)),
+           ("Vehicles", (1010, 505, 1090, 525)),
+           ("swoop", (1050, 800, 1110, 830))]
+    CONFIRM = [("really destroy swoop?", (1150, 900, 1450, 925)),
+               ("yes", (1300, 930, 1360, 950)),
+               ("no", (1180, 930, 1240, 950))]
+    # the row is STILL listed after Yes, but the chat confirms the destroy
+    AFTER = [("datapad", (1000, 500, 1060, 520)),
+             ("swoop", (1050, 800, 1110, 830)),
+             ("you have destroyed swoop (vehicle control device)", (1065, 239, 1331, 253))]
+
+    class _Ocr:
+        def readtext(self, img, detail=1, paragraph=False):
+            return []   # no 'Disposed' button anywhere: the chat line must carry it
+
+    class _Skill(DestroyVehicle):
+        _LOOKS = {"pad": PAD, "radial": [], "confirm": CONFIRM,
+                  "after_yes": AFTER, "close": [], "escape": []}
+
+        def _look(self, label="look"):
+            return np.zeros((1440, 2560, 3), np.uint8), self._LOOKS.get(label, [])
+
+    r = _Runner()
+    r.keys = _Keys()
+    r.hud = type("H", (), {"waypoint_reader": type("W", (), {"ocr": _Ocr()})})()
+    sk = _Skill(r, _Settings(), sleep=lambda s: None)
+    res = sk.run(None, force=True)
+    assert res.status == "ok" and res.data.get("destroyed") == "swoop"
+    assert res.data.get("confirmed_by") == "chat"
+
+
+def test_destroy_vehicle_reads_the_disposed_marker_anywhere_in_the_grid():
+    """22 Nov 20:1x (anomaly 20261122_195520): the 'Disposed!' button sits inside
+    the grid, far from the clicked row (19:55: bottom-right corner; the row zoom
+    misses it). No chat line was read this time, so the whole-grid zoom must
+    find the marker and the run must report ok, not still_listed."""
+    import numpy as np
+    from jedai.harness.skills.datapad import DestroyVehicle
+
+    PAD = [("datapad", (1000, 500, 1060, 520)),
+           ("Vehicles", (1010, 505, 1090, 525)),
+           ("swoop", (1050, 800, 1110, 830))]
+    CONFIRM = [("really destroy swoop?", (1150, 900, 1450, 925)),
+               ("yes", (1300, 930, 1360, 950)),
+               ("no", (1180, 930, 1240, 950))]
+    AFTER = [("datapad", (1000, 500, 1060, 520)),
+             ("swoop", (1050, 800, 1110, 830))]   # row still listed, no chat line
+
+    class _Ocr:
+        def readtext(self, img, detail=1, paragraph=False):
+            h, w = img.shape[:2]
+            if w >= 1500 and h >= 1000:  # the whole-grid zoom (~1800x1211), not the 1040x1040 row zoom
+                return [([[1700, 1150], [1780, 1150], [1780, 1190], [1700, 1190]], "Disposed", 0.8)]
+            return []
+
+    class _Skill(DestroyVehicle):
+        _LOOKS = {"pad": PAD, "radial": [], "confirm": CONFIRM,
+                  "after_yes": AFTER, "close": [], "escape": []}
+
+        def _look(self, label="look"):
+            return np.zeros((1440, 2560, 3), np.uint8), self._LOOKS.get(label, [])
+
+    r = _Runner()
+    r.keys = _Keys()
+    r.hud = type("H", (), {"waypoint_reader": type("W", (), {"ocr": _Ocr()})})()
+    sk = _Skill(r, _Settings(), sleep=lambda s: None)
+    res = sk.run(None, force=True)
+    assert res.status == "ok" and res.data.get("destroyed") == "swoop"
+    assert res.data.get("confirmed_by") is None
+
+
+def test_destroy_vehicle_still_fails_when_neither_chat_nor_marker_confirms():
+    """22 Nov 20:1x: 'still listed' with NO chat line and NO 'Disposed' marker
+    anywhere (row zoom or grid zoom) is a real failure - the device may be
+    intact and the run must back out."""
+    import numpy as np
+    from jedai.harness.skills.datapad import DestroyVehicle
+
+    PAD = [("datapad", (1000, 500, 1060, 520)),
+           ("Vehicles", (1010, 505, 1090, 525)),
+           ("swoop", (1050, 800, 1110, 830))]
+    CONFIRM = [("really destroy swoop?", (1150, 900, 1450, 925)),
+               ("yes", (1300, 930, 1360, 950)),
+               ("no", (1180, 930, 1240, 950))]
+    AFTER = [("datapad", (1000, 500, 1060, 520)),
+             ("swoop", (1050, 800, 1110, 830))]
+
+    class _Ocr:
+        def readtext(self, img, detail=1, paragraph=False):
+            return []
+
+    class _Skill(DestroyVehicle):
+        _LOOKS = {"pad": PAD, "radial": [], "confirm": CONFIRM,
+                  "after_yes": AFTER, "close": [], "escape": []}
+
+        def _look(self, label="look"):
+            return np.zeros((1440, 2560, 3), np.uint8), self._LOOKS.get(label, [])
+
+    r = _Runner()
+    r.keys = _Keys()
+    r.hud = type("H", (), {"waypoint_reader": type("W", (), {"ocr": _Ocr()})})()
+    sk = _Skill(r, _Settings(), sleep=lambda s: None)
+    res = sk.run(None, force=True)
+    assert res.status == "failed" and res.reason == "still_listed"
+    assert "still_listed" in sk.anomalies
+
+
 def test_preconditions_refuse_without_the_disabled_flag():
     sk = _skill()
     s = WorldState(":memory:")
