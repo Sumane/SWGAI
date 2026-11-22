@@ -271,3 +271,49 @@ Different method (attempt 3), using ground you have actually walked:
   a third time.
 If attempt 3 fails too: escalate `coronet_terminal_unreachable` with all three runs, and move
 on to s4/s5 (no game travel needed).
+
+## 17. Added 21:55 (Claude, for Marc) — STOP. Two things, then a debug run
+### 17.1 The 21:37 run destroyed the LANDSPEEDER
+`skills.jsonl` 21:37:57: `destroy_vehicle ok {'destroyed': 'landspeeder', 'confirmed_by': 'chat'}`.
+The swoop was already gone at 19:55. The "self-heal" design ran the destroy step again, and
+it destroyed the next vehicle in the list. Do this before anything else:
+- **Remove DestroyVehicle from the chain entirely** (start() must never call it). Leave the skill
+  code in place, unused. It needs Marc's explicit OK to be wired in again.
+- **New hard rule in AGENTS.md section 3:** an irreversible game action (destroy, delete an
+  item, trade, spend more than 1000 credits) runs only when the journal holds a matching
+  instruction from Marc for that *specific* item, and only once. A "self-heal" retry of an
+  irreversible action is never allowed.
+- Escalate `vehicle_destroyed_in_error` with the 21:37 log and the `05_after_yes.jpg` shot, so
+  Marc sees it.
+
+### 17.2 Stop the 520 m "recorded walk"
+`travel_to` failed `terminal_stuck` at (-105,-4685) after 8 min. The attempt-3 to_terminal is
+a 101-point, ~520 m walk stitched together from pieces (reverse approach + outdoor band + the
+07:50 floor). RouteFollower follows HUD coordinates point to point, with no waypoint, no D*
+and no wall handling. On a stitched 520 m path that means running into walls, which is what
+Marc is watching. Recorded walks are for **short indoor** stretches (under ~60 m), recorded in
+one piece. Long or outdoor legs use goto (waypoint + D*).
+
+### 17.3 Debug run: Marc's request. Do it now, before any more travel attempts
+Kill any go.py. Then run these checks in order, from the character's current spot. After
+each, write PASS/FAIL with evidence (a shot path and the numbers) into
+`data/live/agent/debug_run_2026-11-22.md`. **No code changes during the run.** Collect
+first, fix afterwards.
+1. **Boot and HUD:** `go.py boot`. Read the coordinates 10× over 10 s, standing still: the
+   spread must be ≤ 1 m, and record the position. One full-size shot (shrink it before you look).
+2. **Waypoint pipeline:** pick a point ~20 m away on open ground (check the shot). Send
+   `/waypoint x z dbg1`. PASS when (a) the chat shows the echo, (b) the waypoint panel lists
+   "dbg1", (c) the panel's distance is within 3 m of the distance computed from HUD coordinates,
+   and (d) the arrow reads a direction. This is Marc's "no wp": find out exactly which of
+   a–d fails.
+3. **Movement:** hold forward 3 s, then read the HUD. Moved 10–20 m? Did the heading match the
+   camera direction? Then turn left 1 s and right 1 s, and record the heading change for each.
+4. **Short goto:** `go.py goto <dbg1 x> <dbg1 z> --stop 3` (waypoint + D*, 20 m, open ground).
+   PASS = arrived, under 60 s, no stuck events.
+5. **Medium goto, outside:** `goto -47 -4718 --stop 5` (the south opening). Record the time,
+   stucks and the shots of each stuck.
+6. **Short recorded walk:** only the 07:50 hall-floor part, from the south opening to
+   (-92,-4714) (~50 m), as its own walk. PASS = within 8 m of the terminal.
+7. Stop. Write a 10-line summary at the top of the debug file: which step first failed, and
+   your best guess of the cause, with evidence. Then fix only that, add a test, and re-run
+   from that step.

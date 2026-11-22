@@ -95,6 +95,14 @@ too slowly up a hill, D* marking the slow cells blocked" is only visible in the 
    Full-size frames: only between runs. When a YOLO model drops to CPU, the run records a
    `hud_cpu_fallback` event and reports it in the end summary, so a degraded run is visible
    instead of silently slow (22 Nov, 0d475e0 + fallback logging).
+10. **Irreversible actions need a matching instruction.** An irreversible game action
+    (destroy a vehicle or item, delete an item, trade, spend more than 1000 credits) runs
+    only when the journal holds a matching instruction from Marc for that *specific* item,
+    and only once. A "self-heal" retry of an irreversible action is never allowed (22 Nov
+    21:37: the chain's destroy_vehicle step ran a second time and destroyed the x31
+    landspeeder, a spare Marc kept - the swoop had already gone at 19:55, per his OK).
+    A capability that performs such an action (the DestroyVehicle skill, unwired from the
+    chain since then) comes back only on Marc's explicit OK.
 
 ## 4. What to work on
 
