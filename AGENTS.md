@@ -7,6 +7,10 @@ through the DeepSeek harness, with a shell. Repo: `~/dev/SWGAI`.
 
 Read this file fully before doing anything. Then read, in this order:
 
+00. `docs/AGENT_NOTE_2026-11-22.md`: **read and act on this first** (stop the looping run,
+    a correction, the Coronet plan, things not to wait on Marc for).
+0. `docs/AGENT_BRIEF_2026-11-21.md`: **current tasks, in order** (corrections to your journal,
+   depth hints setup, G1 badges, sight fixes). Work from it until every part is done or escalated.
 1. `docs/HANDOFF.md`: what works, what's weak, commands learned in game.
 2. `docs/OBJECTIVES.md`: the road to Jedi and what each step needs.
 3. `docs/ROLES.md`: who does what (you, the decider model, the harness, Marc).
@@ -82,6 +86,15 @@ too slowly up a hill, D* marking the slow cells blocked" is only visible in the 
    never rewrite history, never change the authorship of old commits. All tests must pass
    before a commit: `python -m pytest -q` (~2 min). Marc merges.
 8. **Hard rules can't be relaxed by you.** If a rule blocks the goal, write a proposal for Marc.
+9. **No full-size screenshots into the LLM while a `go.py` run is active.** The 3060's VRAM is
+   shared between the game's YOLO/EasyOCR and `llama-server` (you). A full 2560 px frame pushed
+   through the LLM's vision path can OOM the YOLO predict mid-run and blind the bot (22 Nov:
+   a 2.7 MB screenshot read during a run took VRAM headroom to zero; the next run booted
+   blind for 300 s). If you must look during a run, shrink first (max 1280 px wide):
+   `python -c "import cv2; f=cv2.imread('shot.jpg'); cv2.imwrite('/tmp/s.jpg', cv2.resize(f,(1280,720)))"`.
+   Full-size frames: only between runs. When a YOLO model drops to CPU, the run records a
+   `hud_cpu_fallback` event and reports it in the end summary, so a degraded run is visible
+   instead of silently slow (22 Nov, 0d475e0 + fallback logging).
 
 ## 4. What to work on
 

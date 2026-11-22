@@ -15,7 +15,9 @@ Model cascade for position:   minimap -> coordinate fields -> digits
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Iterator
 
 import cv2
@@ -35,6 +37,23 @@ def _load_yolo(path):
     return YOLO(str(path))
 
 
+CPU_FALLBACKS: list[dict] = []   # per-process: each new go.py run starts back on the GPU
+
+
+def cpu_fallbacks() -> list[dict]:
+    """Every model that dropped from GPU to CPU in this process (model name, error, time).
+    go.py prints these in the run's end summary, so a degraded run is visible instead of
+    silently slow (22 Nov: 300 s of boot blind-reads came from CUDA OOMs logged nowhere)."""
+    return list(CPU_FALLBACKS)
+
+
+def _model_name(model) -> str:
+    ckpt = getattr(model, "ckpt_name", None)
+    if ckpt:
+        return Path(ckpt).name
+    return type(model).__name__
+
+
 def _predict(model, image, **kw):
     """YOLO predict that survives a transient GPU failure by falling back to CPU.
     The bot's YOLO models share the 3060's VRAM with llama-server (which holds most of
@@ -42,10 +61,17 @@ def _predict(model, image, **kw):
     swallowed that as 'no detection' and boot timed out after 300 s of reads all None
     (22 Nov, anomaly 20261122_110212_boot_timeout). A model that has fallen back stays
     on CPU for the rest of the run (each go.py run is a fresh process, so this costs at
-    most one run's worth of slower inference, and frees the GPU for llama)."""
+    most one run's worth of slower inference, and frees the GPU for llama). Every
+    fallback is recorded in CPU_FALLBACKS as a `hud_cpu_fallback` event (model + error),
+    so the end summary and the journal see it."""
     try:
         return model.predict(image, **kw)
-    except Exception:
+    except Exception as e:
+        info = {"model": _model_name(model), "error": f"{type(e).__name__}: {str(e)[:160]}",
+                "time": time.time()}
+        CPU_FALLBACKS.append(info)
+        print(f"[hud] hud_cpu_fallback: {info['model']} failed on GPU, moving to CPU "
+              f"for the rest of this run ({type(e).__name__}: {str(e)[:100]})")
         try:
             model.to("cpu")
         except Exception:

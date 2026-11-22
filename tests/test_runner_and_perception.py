@@ -50,6 +50,40 @@ def test_predict_falls_back_to_cpu_when_the_gpu_fails():
     assert m.calls == 3                         # afterwards: straight to CPU
 
 
+def test_predict_records_a_cpu_fallback_event():
+    """22 Nov: a model dropping to CPU must leave a `hud_cpu_fallback` event (model name +
+    error) so go.py's end summary and the journal see the degraded run (AGENTS.md rule 9)."""
+    from jedai.perception.hud import _predict, CPU_FALLBACKS, cpu_fallbacks
+
+    class StubModel:
+        ckpt_name = "/models/coords.pt"
+
+        def __init__(self):
+            self.device = "cuda"
+
+        def predict(self, image, **kw):
+            if self.device == "cuda":
+                raise RuntimeError("CUDA error: out of memory")
+            return "ok"
+
+        def to(self, device):
+            self.device = device
+            return self
+
+    before = len(CPU_FALLBACKS)
+    assert _predict(StubModel(), None) == "ok"
+    ev = CPU_FALLBACKS[before]
+    assert ev["model"] == "coords.pt"           # the weights' basename, so runs are greppable
+    assert "out of memory" in ev["error"]
+    assert ev["time"] > 0
+    # an already-on-CPU model fails nothing, records nothing
+    m = StubModel()
+    m.device = "cpu"
+    assert _predict(m, None) == "ok"
+    assert len(CPU_FALLBACKS) == before + 1
+    assert cpu_fallbacks()[-1] == ev            # the accessor hands out the events
+
+
 class FakeHud:
     def __init__(self):
         self.coords = [(100.0, 5.0, 200.0), (400.0, 5.0, 200.0), (None, None, None)]

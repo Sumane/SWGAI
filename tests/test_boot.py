@@ -118,3 +118,24 @@ def test_wrong_character_not_listed(monkeypatch, tmp_path):
     monkeypatch.setattr(sk, "_zoom_ocr", lambda *a, **k: [("someone else", [1240, 108, 1308, 116])])
     res = sk.run(state=None, character="Kaelen Vos")
     assert not res.ok and res.reason == "character_not_listed"
+
+
+def test_hud_reads_logs_a_reader_error_instead_of_swallowing_it(capsys):
+    """22 Nov: a RAISED HUD read is not a miss. 86 swallowed CUDA OOMs read as 'nothing
+    detected' and boot timed out blind after 300 s (anomaly 20261122_110212_boot_timeout).
+    The error must be printed, and the read must still count as a failed (not crashed) try."""
+    sk = BootToGame(Runner(), Settings(), sleep=lambda s: None, clock=iter(range(0, 10_000, 1)).__next__)
+
+    class Hud:
+        def read_coords(self, frame):
+            raise RuntimeError("CUDA error: out of memory")
+
+    class Screen:
+        def grab(self):
+            return np.zeros((1440, 2560, 3), np.uint8)
+
+    sk.runner.hud = Hud()
+    sk.runner.screen = Screen()
+    assert sk._hud_reads() is False
+    out = capsys.readouterr().out
+    assert "HUD read failed" in out and "CUDA error" in out

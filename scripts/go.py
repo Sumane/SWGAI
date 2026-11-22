@@ -59,6 +59,7 @@ def main():
     from jedai.harness.skills import default_registry
     from jedai.harness.state import WorldState
     from jedai.navigation.runner import NavigationRunner
+    from jedai.perception.hud import cpu_fallbacks
 
     root = Path(__file__).resolve().parents[1]
     controller = None
@@ -144,6 +145,10 @@ def main():
         print(f"\n[go] {res}")
         for i, (skill, r) in enumerate(chain.steps, 1):
             print(f"   {i}. {skill}: {r.status} {r.reason}")
+        fallbacks = cpu_fallbacks()
+        if fallbacks:
+            print(f"   ! hud_cpu_fallback: {len(fallbacks)} YOLO model(s) dropped to CPU this run: "
+                  + "; ".join(f"{f['model']} ({f['error']})" for f in fallbacks))
     finally:
         runner.shutdown()
         log.close()

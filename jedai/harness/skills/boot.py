@@ -36,6 +36,7 @@ import sys
 import time
 from pathlib import Path
 
+from ...perception.hud import cpu_fallbacks
 from ..skill import Result
 from .datapad import CleanWaypoints, find_text, ocr_boxes
 
@@ -197,7 +198,11 @@ class BootToGame(CleanWaypoints):
         try:
             x, _, z = self.runner.hud.read_coords(self.runner.screen.grab())
             return x is not None and z is not None
-        except Exception:
+        except Exception as e:
+            # An exception is not a miss: all-None reads mean "nothing detected", a raised
+            # exception means the reader itself failed (22 Nov: 86 CUDA OOMs were swallowed
+            # as misses and boot timed out blind after 300 s). Log it, keep trying.
+            print(f"[boot] HUD read failed ({type(e).__name__}): {str(e)[:120]}")
             return False
 
     # --- screens -----------------------------------------------------------------------
@@ -303,7 +308,8 @@ class BootToGame(CleanWaypoints):
                         print(f"[boot] the chat says 'You have entered {entered}'")
                     print("[boot] in the world")
                     return Result("ok", "", {"seen": seen, "seconds": round(self.clock() - t0, 1),
-                                             "entered_city": entered})
+                                             "entered_city": entered,
+                                             "hud_cpu_fallbacks": cpu_fallbacks()})
                 self.sleep(1.5 if screen == "other" else 2.0)
                 continue
             hud_ok = 0
