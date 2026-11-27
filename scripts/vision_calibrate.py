@@ -196,6 +196,7 @@ def do_walk(folder: Path, save: bool = True) -> dict:
     if res > 0.10:
         print("WARNING: matches disagree by over 10%: the floor isn't flat, or something moved")
     out = {"eye_height_m": round(eye, 4), "horizon_frac": round(vh / h, 4),
+           "pitch_down_deg": round(math.degrees(math.atan((h / 2 - vh) / cam.f)), 2),
            "walk_capture": folder.name, "walk_residual": round(res, 4)}
     if save:
         save_cam(out)

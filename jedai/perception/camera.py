@@ -245,7 +245,9 @@ def solve_eye_height_chain(pair_rows, run_lengths_m, f: float, height: int, rows
     Returns (eye_height_m, horizon_row, median within-pair spread).
     """
     cy = height / 2
-    rows = rows if rows is not None else np.arange(int(0.25 * height), int(0.75 * height), 0.5)
+    # the horizon can be well above the frame: the game's first-person camera is often pitched
+    # down (27 Nov: ~37 deg, horizon ~0.1 frame-heights above the top edge)
+    rows = rows if rows is not None else np.arange(-1.0 * height, 0.75 * height, 0.5)
     best = None
     for vh in rows:
         p = math.atan((cy - vh) / f)
