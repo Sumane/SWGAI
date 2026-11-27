@@ -4,6 +4,7 @@ in one folder for review (27 Nov 2026). Run it from wherever the character stand
 
     python scripts/vision_selftest.py            # checks + spin calibration
     python scripts/vision_selftest.py --walk     # also a straight walk (needs >= 10 m clear ahead)
+    python scripts/vision_selftest.py --walk-only --face-deg -159   # turn first, then just the walk
 
 Before: game in the world, controller running (`python scripts/go.py boot`), no go.py run active,
 character on foot. Don't touch anything while it runs (about 2 minutes). F8 stops it.
@@ -191,6 +192,22 @@ def run(a, rep: Report):
     if st == "FAIL":
         raise Stop("HUD toggle")
 
+    if a.walk_only:
+        import vision_calibrate as vc
+        cam = vc.load_cam()
+        if "hfov_deg" not in cam:
+            raise Stop("--walk-only needs the spin FOV in camera.json")
+        a._spin = {"hfov_deg": cam["hfov_deg"]}
+        if a.face_deg:
+            rate = float(cam.get("standing_turn_deg_s") or settings.nav.get("standing_turn_deg_s", 42))
+            key = "RIGHT" if a.face_deg > 0 else "LEFT"
+            r.keys.tap(key, abs(a.face_deg) / rate)
+            time.sleep(0.8)
+            rep.add("face", "PASS", turned=key, deg=a.face_deg, secs=round(abs(a.face_deg) / rate, 2))
+        save(rep.out, "07_walk_start_view.jpg", r.screen.grab())
+        walk_check(a, rep, r, start)
+        return
+
     # 7. turn direction: RIGHT should move the scene left (feature dx < 0), LEFT the other way
     r.hud(False)
     turns = {}
@@ -242,43 +259,47 @@ def run(a, rep: Report):
         res = vc.do_spin(r.out, save=False)
         hf = res["hfov_deg"]
         st = "PASS" if 40 <= hf <= 110 and res["step_deg_spread"] < 2.0 else "WARN"
+        if res.get("gap_steps", 0) > 0.3 * res["loop_frame"]:
+            st = "WARN"                                    # many blank-wall steps: rerun somewhere open
         rep.add("FOV from spin", st, **res)
         a._spin = res
     except Exception as e:  # noqa: BLE001
         rep.add("FOV from spin", "FAIL", error=f"{type(e).__name__}: {e}")
         a._spin = None
-
-    # 10. optional walk (eye height); needs a clear straight run ahead
     if a.walk:
-        if not a._spin:
-            rep.add("walk calibration", "SKIP", note="needs the spin FOV")
-        else:
-            r.n = 0
-            r.out = settings.path("data_dir") / "vision" / "captures" / f"{time.strftime('%Y%m%d_%H%M%S')}_walk_selftest"
-            r.out.mkdir(parents=True, exist_ok=True)
-            r.log.close()
-            r.log = open(r.out / "frames.jsonl", "a")
-            r.a.mode = "walk"
-            from vision_capture import run_walk
-            run_walk(r, argparse.Namespace(steps=a.walk_steps, walk_secs=a.walk_secs))
-            r.log.flush()
-            sheet(r.out, rep.out / "08_walk_sheet.jpg")
-            cam_backup = vc.load_cam()
-            try:
-                vc.CAM_FILE.parent.mkdir(parents=True, exist_ok=True)
-                tmp = dict(cam_backup, hfov_deg=a._spin["hfov_deg"])
-                vc.CAM_FILE.write_text(json.dumps(tmp))           # do_walk reads the FOV from here
-                res = vc.do_walk(r.out, save=False)
-                st = "PASS" if 1.2 <= res["eye_height_m"] <= 2.2 and res["walk_residual"] < 0.10 else "WARN"
-                rep.add("eye height from walk", st, **res)
-                a._walk = res
-            except Exception as e:  # noqa: BLE001
-                rep.add("eye height from walk", "FAIL", error=f"{type(e).__name__}: {e}")
-            finally:
-                if cam_backup:
-                    vc.CAM_FILE.write_text(json.dumps(cam_backup, indent=2))
-                elif vc.CAM_FILE.exists():
-                    vc.CAM_FILE.unlink()
+        walk_check(a, rep, r, start)
+
+def walk_check(a, rep, r, start):
+    import vision_calibrate as vc
+    if not a._spin:
+        rep.add("walk calibration", "SKIP", note="needs the spin FOV")
+    else:
+        r.n = 0
+        r.out = settings.path("data_dir") / "vision" / "captures" / f"{time.strftime('%Y%m%d_%H%M%S')}_walk_selftest"
+        r.out.mkdir(parents=True, exist_ok=True)
+        r.log.close()
+        r.log = open(r.out / "frames.jsonl", "a")
+        r.a.mode = "walk"
+        from vision_capture import run_walk
+        run_walk(r, argparse.Namespace(steps=a.walk_steps, walk_secs=a.walk_secs))
+        r.log.flush()
+        sheet(r.out, rep.out / "08_walk_sheet.jpg")
+        cam_backup = vc.load_cam()
+        try:
+            vc.CAM_FILE.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dict(cam_backup, hfov_deg=a._spin["hfov_deg"])
+            vc.CAM_FILE.write_text(json.dumps(tmp))           # do_walk reads the FOV from here
+            res = vc.do_walk(r.out, save=False)
+            st = "PASS" if 1.2 <= res["eye_height_m"] <= 2.2 and res["walk_residual"] < 0.10 else "WARN"
+            rep.add("eye height from walk", st, **res)
+            a._walk = res
+        except Exception as e:  # noqa: BLE001
+            rep.add("eye height from walk", "FAIL", error=f"{type(e).__name__}: {e}")
+        finally:
+            if cam_backup:
+                vc.CAM_FILE.write_text(json.dumps(cam_backup, indent=2))
+            elif vc.CAM_FILE.exists():
+                vc.CAM_FILE.unlink()
 
 
 def do_save(folder: Path):
@@ -300,6 +321,10 @@ def do_save(folder: Path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--walk", action="store_true", help="also calibrate eye height (needs 10+ m clear ahead)")
+    ap.add_argument("--walk-only", action="store_true",
+                    help="skip the turn/spin checks; walk with the FOV already in camera.json")
+    ap.add_argument("--face-deg", type=float, default=0.0,
+                    help="--walk-only: first turn this many degrees on the spot (+ right, - left)")
     ap.add_argument("--walk-steps", type=int, default=8)
     ap.add_argument("--walk-secs", type=float, default=0.5)
     ap.add_argument("--turn-secs", type=float, default=0.3)

@@ -95,19 +95,27 @@ def do_spin(folder: Path, save: bool = True) -> dict:
     recs, imgs = load_frames(folder)
     h, w = imgs[0].shape
     feats = [features(im) for im in imgs]
-    pairs = []
+    pairs, gaps = [], []
     for i in range(len(imgs) - 1):
         p1, p2 = match(feats[i], feats[i + 1])
         if p1 is None:
-            raise CalibError(f"frames {i}->{i + 1}: no reliable matches (turn step too big? try --turn-secs 0.2)")
-        pairs.append((p1[:, 0], p2[:, 0]))
-    # rough cumulative yaw at a guessed FOV, to find the frame that has come round to frame 0
+            pairs.append(None)                              # blank wall etc.: filled with a typical step
+            gaps.append(i)
+        else:
+            pairs.append((p1[:, 0], p2[:, 0]))
+    good = [p for p in pairs if p is not None]
+    if len(good) < max(4, 0.6 * len(pairs)):
+        raise CalibError(f"only {len(good)}/{len(pairs)} frame steps matched (blank walls in view?): "
+                         "spin somewhere with more to see, or --turn-secs 0.2")
+    # rough yaw at a guessed FOV, to know the direction and when the view has come round
     f60 = (w / 2) / math.tan(math.radians(60) / 2)
-    raw = [math.degrees(yaw_from_matches(a, b, f60, w / 2)) for a, b in pairs]
-    direction = 1 if np.median(raw) >= 0 else -1            # -1: the "RIGHT" key turned the view left
+    raw = [None if p is None else math.degrees(yaw_from_matches(p[0], p[1], f60, w / 2)) for p in pairs]
+    known = [x for x in raw if x is not None]
+    direction = 1 if np.median(known) >= 0 else -1          # -1: the "RIGHT" key turned the view left
     if direction < 0:
-        pairs = [(b, a) for a, b in pairs]                  # the solver wants positive turns
-    cum = np.cumsum([abs(x) for x in raw])
+        pairs = [None if p is None else (p[1], p[0]) for p in pairs]   # the solver wants positive turns
+    typical = float(np.median(np.abs(known)))
+    cum = np.cumsum([typical if x is None else abs(x) for x in raw])
     best = None
     for k in range(1, len(imgs)):
         if cum[k - 1] < 200:                                # nowhere near round yet
@@ -120,22 +128,25 @@ def do_spin(folder: Path, save: bool = True) -> dict:
     k, n, p1, p2 = best
     close_pair = (p1[:, 0], p2[:, 0]) if direction > 0 else (p2[:, 0], p1[:, 0])
     loop = pairs[:k] + [close_pair]
+    gaps_in_loop = [g for g in gaps if g < k]
     hfov = solve_hfov_from_spin(loop, w)
     f = (w / 2) / math.tan(math.radians(hfov) / 2)
-    steps = [math.degrees(yaw_from_matches(a, b, f, w / 2)) for a, b in pairs[:k]]
+    steps = [math.degrees(yaw_from_matches(p[0], p[1], f, w / 2)) for p in pairs[:k] if p is not None]
     secs = float(recs[0].get("turn_secs") or 0) or None
     rate = (float(np.median(steps)) / secs) if secs else None
-    print(f"loop closed at frame {k} ({n} matches back to frame 0)")
+    print(f"loop closed at frame {k} ({n} matches back to frame 0); {len(gaps_in_loop)} of {k} steps had no "
+          f"matches and count as typical steps{f' (frames {gaps_in_loop})' if gaps_in_loop else ''}")
     print(f"hfov = {hfov:.2f} deg   (vfov {2 * math.degrees(math.atan((h / 2) / f)):.1f} deg at {w}x{h})")
     print(f"yaw per step: median {np.median(steps):.2f} deg, spread {np.std(steps):.2f}"
           + (f"  -> standing turn rate {rate:.1f} deg/s (settings: navigation.standing_turn_deg_s)" if rate else ""))
+    if direction < 0:
+        print("NOTE: the spin turned the view LEFT although the RIGHT key was held")
     out = {"hfov_deg": round(hfov, 3), "width": recs[0]["w"], "height": recs[0]["h"],
            "spin_capture": folder.name, "standing_turn_deg_s": None if rate is None else round(rate, 2)}
     if save:
         save_cam(out)
-    if direction < 0:
-        print("NOTE: the spin turned the view LEFT although the RIGHT key was held")
-    return dict(out, turn_direction="right" if direction > 0 else "LEFT (key inverted?)", loop_frame=k, loop_matches=n, step_deg_median=round(float(np.median(steps)), 3),
+    return dict(out, turn_direction="right" if direction > 0 else "LEFT (key inverted?)", loop_frame=k,
+                loop_matches=n, gap_steps=len(gaps_in_loop), step_deg_median=round(float(np.median(steps)), 3),
                 step_deg_spread=round(float(np.std(steps)), 3), frames=len(imgs))
 
 

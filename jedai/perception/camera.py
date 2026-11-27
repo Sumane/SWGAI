@@ -162,6 +162,8 @@ def solve_hfov_from_spin(pairs, width: int, total_deg: float = 360.0,
     """
     pairs: [(u_prev, u_next), ...] matched columns for consecutive frames of a spin that turns
     exactly `total_deg` in all (close the loop by matching the last frame back to the first).
+    A pair may be None (no matches, e.g. facing a blank wall): it counts as a typical step, which
+    holds because every step is the same key-hold. Keep those few: each one adds its spread.
     The summed yaw shrinks as the FOV grows, so bisect on the FOV. Returns hfov in degrees.
     """
     cx = width / 2
@@ -169,7 +171,10 @@ def solve_hfov_from_spin(pairs, width: int, total_deg: float = 360.0,
 
     def total(hfov):
         f = cx / math.tan(math.radians(hfov) / 2)
-        return sum(yaw_from_matches(a, b, f, cx) for a, b in pairs)
+        yaws = [None if p is None else yaw_from_matches(p[0], p[1], f, cx) for p in pairs]
+        known = [y for y in yaws if y is not None]
+        fill = float(np.median(known)) if known else 0.0      # a step with no matches (blank wall):
+        return sum(fill if y is None else y for y in yaws)     # same key-hold, so the typical step
 
     a, b = lo_deg, hi_deg
     ta, tb = total(a), total(b)

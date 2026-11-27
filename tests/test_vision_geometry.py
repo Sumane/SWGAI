@@ -271,3 +271,10 @@ def test_vision_map_steers_d_star_through_the_doorway(tmp_path):
     seen = crossing(plan(vm.layer))
     assert seen and all(abs(x) <= 2.0 for x in seen), f"vision path crosses the wall at {seen}"
     assert any(abs(x) > 2.0 for x in blind), "test is too easy: the blind path already used the door"
+
+
+def test_fov_from_a_spin_with_blank_wall_steps():
+    pairs = _spin_matches(70.0)
+    for i in (5, 6, 7, 8, 9):                       # five steps facing a blank wall: no matches
+        pairs[i] = None
+    assert solve_hfov_from_spin(pairs, 640) == pytest.approx(70.0, abs=0.7)
