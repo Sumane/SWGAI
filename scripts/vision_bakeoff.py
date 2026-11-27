@@ -16,11 +16,13 @@ For every backend it measures, with no hand labels:
             and the share of floor pixels within 10% once the frame's scale is fixed (shape).
             da2_rel_ground is fitted on that floor, so its floor numbers are ~perfect by
             construction: judge it on contact and the map.
-  approach  THE 1:1 TEST (Marc, 27 Nov: 1 m in game = 1 m in the map). `vision_capture.py bump`
-            walks straight at a wall, a HUD position per frame. The depth straight ahead must shrink
-            metre for metre with the HUD distance still to go: slope of depth vs HUD distance,
-            1.00 = true scale. Needs a bump capture started at least ~5 m from the wall.
-  contact   The depth at the touching frame (how far the eye stops from the wall).
+  approach  THE 1:1 TEST (Marc, 27 Nov: 1 m in game = 1 m in the map). Any capture that walks
+            straight into something and stops (`bump`, or a walk that ends stuck), a HUD position per
+            frame. The distance to the obstacle in the path (from depth, floor scale divided out)
+            must shrink metre for metre with the HUD distance still to go: slope 1.00 = true scale.
+  contact   That distance at the stopped frame (how far the eye stops from the obstacle).
+  walls     --contact X Z (places the character was physically stopped) and the nav DB's blocked
+            marks near the walks: share of them with a vision wall within 1.5 m.
   map       All posed frames (walk / bump) fused into the occupancy grid, drawn from above with the
             nav DB's contact marks (green clear, red blocked, orange suspect) and --points. Walls
             should sit on the red marks and doorways should be white.
@@ -55,15 +57,38 @@ def load_capture(folder: Path):
     recs = [json.loads(ln) for ln in open(folder / "frames.jsonl") if ln.strip()]
     for r in recs:
         r["_path"] = folder / r["file"]
-    # heading for walk / bump frames: the straight line the walk took (first -> last position)
+    # a walk that ends stuck against something (the last positions stop changing) is an approach
+    # with a known contact point, just like a bump capture
     posed = [r for r in recs if r.get("pos")]
+    if len(posed) >= 4 and not any(r.get("contact") for r in recs):
+        last = posed[-1]["pos"]
+        k = len(posed) - 1
+        while k > 0 and math.hypot(posed[k - 1]["pos"][0] - last[0], posed[k - 1]["pos"][1] - last[1]) < 0.5:
+            k -= 1
+        moved = math.hypot(posed[0]["pos"][0] - last[0], posed[0]["pos"][1] - last[1])
+        if len(posed) - k >= 2 and moved >= 3.0:
+            posed[k]["contact"] = True                     # first frame standing at the obstacle
+    # heading for walk / bump frames: the straight line the walk took (first -> contact or last)
     if recs and recs[0].get("mode") in ("walk", "bump") and len(posed) >= 2:
-        a, b = posed[0]["pos"], posed[-1]["pos"]
+        end = next((r for r in posed if r.get("contact")), posed[-1])
+        a, b = posed[0]["pos"], end["pos"]
         d = math.hypot(b[0] - a[0], b[1] - a[1])
         if d >= 3.0:
             for r in recs:
                 r["_heading"] = ((b[0] - a[0]) / d, (b[1] - a[1]) / d)
     return recs
+
+
+def obstacle_ahead(depth, cam, half_width=0.75):
+    """Horizontal distance to the nearest obstacle in the character's path (a 1.5 m wide corridor
+    straight ahead, 0.35-2.2 m above the floor), from the depth. Works at any camera pitch,
+    unlike the image centre (which is floor 4 m ahead at the game's 22 deg pitch). None if
+    nothing is in the way as far as the depth reaches."""
+    r, up, fw, _, _ = cam.backproject(depth, step=2, max_range=40)
+    sel = (np.abs(r) < half_width) & (up > 0.35) & (up < 2.2)
+    if sel.sum() < 20:
+        return None
+    return float(np.percentile(fw[sel], 5))
 
 
 def depth_png(frame, depth, path, max_m=20.0):
@@ -99,13 +124,15 @@ def run_backend(name, frames, cam_full, a, out: Path):
     except Exception:  # noqa: BLE001
         torch = None
     ratios, shapes, contact, ms, focal = [], [], [], [], []
-    approach = {}                          # bump capture -> [(pos, centre depth, contact?)]
+    approach = {}                          # approach capture -> [(pos, obstacle ahead m, contact?)]
+    first_error = None
     raw_points = []                        # (depth, cam, pos, heading) for the scale-corrected map
     for i, r in enumerate(frames):
         frame = cv2.imread(str(r["_path"]))
         depth = md.infer(frame, cam_full)
         if depth is None:
             print(f"  {name}: frame {r['file']} failed: {md.error}")
+            first_error = first_error or md.error
             if md.error and "out of memory" in md.error.lower():
                 break
             md.error = None
@@ -118,21 +145,23 @@ def run_backend(name, frames, cam_full, a, out: Path):
         cam = cam_full.resized(w, h)
         if i in (0, len(frames) // 2, len(frames) - 1):
             depth_png(frame, depth, out / f"{name}_depth_{i:03d}.png")
-        centre = depth[int(0.45 * h):int(0.55 * h), int(0.47 * w):int(0.53 * w)]
-        centre = float(np.nanmedian(np.where(np.isfinite(centre), centre, np.nan)))
-        if r.get("mode") == "bump" and r.get("pos"):
-            approach.setdefault(str(r["_path"].parent), []).append((r["pos"], centre, bool(r.get("contact"))))
+        # floor scale of this frame (model metres / true metres on the floor in front)
+        rf = None
+        vs, us = ground_band(cam, h, w)
+        geo = cam.ground_depth(vs.astype(np.float64))
+        pred = depth[vs, us].astype(np.float64)
+        ok = np.isfinite(geo) & np.isfinite(pred) & (pred > 0) & (geo < 30)
+        if ok.sum() > 100 and not r.get("contact"):
+            rf = float(np.median(pred[ok] / geo[ok]))
+            ratios.append(rf)
+            shapes.append(float(np.mean(np.abs(pred[ok] / (rf * geo[ok]) - 1) < 0.10)))
+        # obstacle in the path, with the floor scale divided out (that's what the map will use)
+        k = 1.0 / (rf or (float(np.median(ratios)) if ratios else 1.0))
+        ahead = obstacle_ahead(depth * k, cam)
+        if r.get("_approach") and r.get("pos"):
+            approach.setdefault(str(r["_path"].parent), []).append((r["pos"], ahead, bool(r.get("contact"))))
         if r.get("contact"):
-            contact.append(centre)
-        else:
-            vs, us = ground_band(cam, h, w)
-            geo = cam.ground_depth(vs.astype(np.float64))
-            pred = depth[vs, us].astype(np.float64)
-            ok = np.isfinite(geo) & np.isfinite(pred) & (pred > 0) & (geo < 30)
-            if ok.sum() > 100:
-                rf = float(np.median(pred[ok] / geo[ok]))
-                ratios.append(rf)
-                shapes.append(float(np.mean(np.abs(pred[ok] / (rf * geo[ok]) - 1) < 0.10)))
+            contact.append(ahead)
         if r.get("pos") and r.get("_heading"):
             raw_points.append((depth, cam, r["pos"], r["_heading"]))
     peak = None
@@ -150,10 +179,11 @@ def run_backend(name, frames, cam_full, a, out: Path):
         end = [p for p, _, c in seq if c]
         if not end:
             continue
-        ex, ez = end[-1]
-        for p, d, _ in seq:
-            if np.isfinite(d) and d < 25:
-                xs.append(math.hypot(p[0] - ex, p[1] - ez))
+        ex, ez = end[0]
+        for p, d, c in seq:
+            to_go = math.hypot(p[0] - ex, p[1] - ez)
+            if d is not None and d < 25 and (c or to_go > 0.5):
+                xs.append(to_go)
                 ys.append(d)
     slope = gap = None
     if len(xs) >= 4 and (max(xs) - min(xs)) >= 3.0:
@@ -164,7 +194,7 @@ def run_backend(name, frames, cam_full, a, out: Path):
     for tag, k in (("raw", 1.0), ("scaled", 1.0 / scale)):
         g = OccupancyGrid()
         for depth, cam, pos, head in raw_points:
-            rr, up, fw, _, _ = cam.backproject(depth * k, step=4, max_range=25)
+            rr, up, fw, _, _ = cam.backproject(depth * k, step=4, max_range=a.map_range)
             wx, wz, up = to_world(rr, up, fw, pos, head)
             g.integrate(wx, wz, up, pos)
         maps[tag] = g
@@ -173,7 +203,8 @@ def run_backend(name, frames, cam_full, a, out: Path):
         "floor_scale": None if not ratios else round(scale, 3),
         "scale_spread": None if len(ratios) < 2 else round(float(np.median(np.abs(np.log(np.array(ratios) / scale)))), 3),
         "floor_shape_10pct": None if not shapes else round(float(np.mean(shapes)), 3),
-        "contact_m": [round(c, 2) for c in contact],
+        "contact_m": [None if c is None else round(c, 2) for c in contact],
+        "first_error": first_error,
         "approach_slope": None if slope is None else round(slope, 3),
         "approach_gap_m": None if gap is None else round(gap, 2),
         "ms_per_frame": None if not ms else round(float(np.median(ms)), 1),
@@ -193,6 +224,9 @@ def main():
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--points", choices=sorted(POINTS), help="known places to draw on the maps")
     ap.add_argument("--margin", type=float, default=15.0, help="metres round the walked area in the maps")
+    ap.add_argument("--map-range", type=float, default=15.0, help="trust depth out to here in the maps")
+    ap.add_argument("--contact", type=float, nargs=2, action="append", metavar=("X", "Z"), default=[],
+                    help="a place the character was physically stopped (wall check); repeatable")
     a = ap.parse_args()
 
     cam_file = settings.path("data_dir") / "vision" / "camera.json"
@@ -204,7 +238,11 @@ def main():
             raise SystemExit(f"camera.json has no {k}: finish the calibration (spin, then walk)")
     frames = []
     for f in a.folders:
-        frames += load_capture(Path(f))
+        recs = load_capture(Path(f))
+        if any(r.get("contact") for r in recs):
+            for r in recs:
+                r["_approach"] = True
+        frames += recs
     if not frames:
         raise SystemExit("no frames")
     cam = Camera(int(frames[0]["w"]), int(frames[0]["h"]), float(cam_d["hfov_deg"]),
@@ -231,6 +269,19 @@ def main():
         x0, x1 = min(xs) - a.margin, max(xs) + a.margin
         z0, z1 = min(zs) - a.margin, max(zs) + a.margin
         marks = nav_marks(x0, z0, x1, z1)
+        # walls check: places the character was physically stopped must be walls in vision
+        stops = [(x, z) for x, z, st in marks if st == 2] + [tuple(c) for c in a.contact]
+        stops = [p for p in stops if min(math.hypot(p[0] - q[0], p[1] - q[1]) for q in poses) < 12]
+        from jedai.navigation.occupancy import OCC
+        for r in results:
+            if "_maps" not in r:
+                continue
+            g = r["_maps"]["scaled"]
+            hit = 0
+            for x, z in stops:
+                l, _, _ = g.window(x - 1.5, z - 1.5, x + 1.5, z + 1.5)
+                hit += int((g.classify(l) == OCC).any())
+            r["walls"] = f"{hit}/{len(stops)}" if stops else "-"
         for r in results:
             if "_maps" not in r:
                 continue
@@ -242,18 +293,20 @@ def main():
              f"Captures: {', '.join(Path(f).name for f in a.folders)} ({len(frames)} frames)  ",
              f"Camera: hfov {cam.hfov_deg:.2f} deg, eye {cam.eye_height_m:.3f} m, horizon {cam.horizon_frac:.3f}, "
              f"model input {a.width} px wide", "",
-             "| backend | approach slope (1.00 = 1:1) | gap m | floor scale (1.00 = metric) | scale spread | floor shape (within 10%) | contact depth m | ms/frame | GPU GB | notes |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "| backend | approach slope (1.00 = 1:1) | gap m | walls seen | floor scale (1.00 = metric) | scale spread | floor shape (within 10%) | contact depth m | ms/frame | GPU GB | notes |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
         if r.get("error"):
-            lines.append(f"| {r['backend']} | - | - | - | - | - | - | - | - | failed: {r['error'][:80]} |")
+            lines.append(f"| {r['backend']} | - | - | - | - | - | - | - | - | - | failed: {r['error'][:80]} |")
             continue
         note = "fitted on floor (scale ~1 by construction)" if r["backend"] == "da2_rel_ground" else ""
         if r.get("depth_pro_hfov"):
             note += f"its own FOV estimate {r['depth_pro_hfov']} deg"
         c = r["contact_m"]
-        lines.append(f"| {r['backend']} | {r['approach_slope']} | {r['approach_gap_m']} | {r['floor_scale']} | {r['scale_spread']} | {r['floor_shape_10pct']} | "
-                     f"{', '.join(map(str, c)) if c else '-'} | {r['ms_per_frame']} | {r['peak_gpu_gb']} | {note} |")
+        if r.get("first_error"):
+            note += f" errors: {r['first_error'][:120]}"
+        lines.append(f"| {r['backend']} | {r['approach_slope']} | {r['approach_gap_m']} | {r.get('walls', '-')} | {r['floor_scale']} | {r['scale_spread']} | {r['floor_shape_10pct']} | "
+                     f"{', '.join('-' if x is None else str(x) for x in c) if c else '-'} | {r['ms_per_frame']} | {r['peak_gpu_gb']} | {note} |")
     lines += ["", "Maps: `<backend>_map.png`, left raw, right with the floor scale divided out. "
               "Black = wall, white = open, grey = unseen; squares = nav DB contact marks; blue = the walk.",
               "", "How to read it (docs/VISION_NAV_PLAN.md step 3): pick the backend whose scale-corrected "
