@@ -5,6 +5,7 @@ in one folder for review (27 Nov 2026). Run it from wherever the character stand
     python scripts/vision_selftest.py            # checks + spin calibration
     python scripts/vision_selftest.py --walk     # also a straight walk (needs >= 10 m clear ahead)
     python scripts/vision_selftest.py --walk-only --face-deg -159   # turn first, then just the walk
+    python scripts/vision_selftest.py --walk-only --auto-aim        # find the clearest way, then walk
 
 Before: game in the world, controller running (`python scripts/go.py boot`), no go.py run active,
 character on foot. Don't touch anything while it runs (about 2 minutes). F8 stops it.
@@ -204,6 +205,9 @@ def run(a, rep: Report):
             r.keys.tap(key, abs(a.face_deg) / rate)
             time.sleep(0.8)
             rep.add("face", "PASS", turned=key, deg=a.face_deg, secs=round(abs(a.face_deg) / rate, 2))
+        if a.auto_aim:
+            rate = float(cam.get("standing_turn_deg_s") or settings.nav.get("standing_turn_deg_s", 42))
+            aim(a, rep, r, rate)
         save(rep.out, "07_walk_start_view.jpg", r.screen.grab())
         walk_check(a, rep, r, start)
         return
@@ -269,6 +273,38 @@ def run(a, rep: Report):
     if a.walk:
         walk_check(a, rep, r, start)
 
+def aim(a, rep, r, rate, step_deg=30.0, probe_secs=0.8):
+    """
+    Find the clearest straight line from here by feel: at every 30 deg, a short forward probe;
+    the HUD says how far it really got. Then face the best one. Moves the character a few metres.
+    (A run into a wall goes nowhere, sliding along one goes a little: the open way goes furthest.)
+    """
+    probes = []
+    n = int(round(360 / step_deg))
+    for j in range(n):
+        p0 = r.pos(tries=2)
+        r.keys.tap("FORWARD", probe_secs)
+        time.sleep(0.6)
+        p1 = r.pos(tries=2)
+        d = None if not (p0 and p1) else math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+        probes.append({"deg": j * step_deg, "moved_m": None if d is None else round(d, 1),
+                       "dir": None if not d else round(math.degrees(math.atan2(p1[0] - p0[0], p1[1] - p0[1])) % 360)})
+        r.keys.tap("RIGHT", step_deg / rate)
+        time.sleep(0.4)
+    good = [p for p in probes if p["moved_m"] is not None]
+    if not good:
+        rep.add("auto aim", "FAIL", probes=probes, note="no HUD reads during the probes")
+        return
+    best = max(good, key=lambda p: p["moved_m"])
+    turn = best["deg"] if best["deg"] <= 180 else best["deg"] - 360
+    if turn:
+        r.keys.tap("RIGHT" if turn > 0 else "LEFT", abs(turn) / rate)
+        time.sleep(0.6)
+    top = sorted(p["moved_m"] for p in good)[-1]
+    rep.add("auto aim", "PASS" if top >= 2.0 else "WARN", best=best, probes=probes,
+            note=None if top >= 2.0 else "no direction moved 2 m in a probe: boxed in?")
+
+
 def walk_check(a, rep, r, start):
     import vision_calibrate as vc
     if not a._spin:
@@ -325,6 +361,8 @@ def main():
                     help="skip the turn/spin checks; walk with the FOV already in camera.json")
     ap.add_argument("--face-deg", type=float, default=0.0,
                     help="--walk-only: first turn this many degrees on the spot (+ right, - left)")
+    ap.add_argument("--auto-aim", action="store_true",
+                    help="--walk-only: probe 12 directions with short forward steps, face the clearest")
     ap.add_argument("--walk-steps", type=int, default=8)
     ap.add_argument("--walk-secs", type=float, default=0.5)
     ap.add_argument("--turn-secs", type=float, default=0.3)
