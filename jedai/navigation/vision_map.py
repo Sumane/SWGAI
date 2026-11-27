@@ -46,6 +46,8 @@ class VisionMapper:
         self._t = -1e9
         self._mask = None
         self.frames = 0
+        self.dropped = 0
+        self.last_drop = None
         self.last = {}
 
     @classmethod
@@ -62,14 +64,25 @@ class VisionMapper:
                          input_width=int(c.get("width", 640)), settings=settings)
         return cls(md, cam, d_res, c)
 
+    def preload(self) -> bool:
+        """Load the depth model now (before moving), not on the first moving frame: loading
+        takes ~1.5 s, and on 27 Nov that froze the loop while the character ran 9 m blind."""
+        load = getattr(self.depth, "load", None)
+        return bool(load()) if load else True
+
     def tick(self, frame, pos, heading, now=None) -> set:
         """One depth frame into the map if it's time. Returns D* cells whose multiplier changed."""
         now = self.clock() if now is None else now
         if now - self._t < self.interval or pos is None or heading is None:
             return set()
         self._t = now
-        depth = self.depth.infer(frame, self.camera)
+        try:
+            depth = self.depth.infer(frame, self.camera, mask_boxes=self.boxes)
+        except TypeError:                          # a depth source without HUD masking (tests)
+            depth = self.depth.infer(frame, self.camera)
         if depth is None:
+            self.dropped += 1                      # model failed or no floor to scale by
+            self.last_drop = getattr(self.depth, "error", None) or "no trusted floor fit"
             return set()
         if self.scale != 1.0:
             depth = depth / self.scale

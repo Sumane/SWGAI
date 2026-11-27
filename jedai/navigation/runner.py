@@ -934,7 +934,14 @@ class NavigationRunner:
 
         self.hard_align("N")
         if self.vision is not None:
-            self._vision_first_person(True)
+            if not self.vision.preload():
+                why = getattr(self.vision.depth, "error", "?")
+                print(f"\n[vision] depth model won't load, vision map off: {why}")
+                self.rec.event("vision_off", why=f"load: {why}")
+                self.vision = None
+                self.planner.hints = None
+            else:
+                self._vision_first_person(True)
         self.keys.key_down("FORWARD")
 
         try:
@@ -1057,15 +1064,20 @@ class NavigationRunner:
             if float(frame.mean()) < 3.0:
                 return                                  # black frame: nothing to see
             t0 = time.time()
+            drops = vm.dropped
             changed = vm.tick(frame, (float(pos[0]), float(pos[1])), nav.heading)
+            if vm.dropped > drops and vm.dropped <= 3:  # say why the first few frames were dropped
+                self.rec.event("vision_drop", frame if vm.dropped == 1 else None,
+                               why=vm.last_drop, dropped=vm.dropped, frames=vm.frames)
             if not vm.last and not changed:
-                return                                  # throttled: not this tick
+                return                                  # throttled or dropped: not this tick
             self.planner.note_hints(changed)
             self._vision_poses.append((float(pos[0]), float(pos[1])))
             now = time.time()
             if now - self._vision_t_log >= 30.0 or (changed and len(changed) > 20):
                 self._vision_t_log = now
-                self.rec.event("vision_map", frames=vm.frames, last=vm.last, cells=len(vm.layer),
+                self.rec.event("vision_map", frames=vm.frames, dropped=vm.dropped, last=vm.last,
+                               cells=len(vm.layer),
                                changed=len(changed), ms=round((now - t0) * 1000, 1),
                                depth_ms=getattr(vm.depth, "last_ms", None))
             vm.last = {}
@@ -1080,6 +1092,9 @@ class NavigationRunner:
         """Top-down picture of what vision mapped this run, with the walked path and the nav DB's
         contact marks: the evidence for every review (vision_map.png in the run folder)."""
         vm, d = self.vision, getattr(self.rec, "dir", None)
+        if vm is not None and not self._vision_poses:
+            self.rec.event("vision_map_saved", frames=vm.frames, dropped=vm.dropped, cells=len(vm.layer),
+                           note="nothing mapped this run")
         if vm is None or d is None or not self._vision_poses:
             return
         try:
@@ -1096,7 +1111,7 @@ class NavigationRunner:
                 marks.append(((c["cx"] + 0.5) * res, (c["cz"] + 0.5) * res, c["state"]))
             img = render_topdown(vm.grid, x0, z0, x1, z1, marks=marks, path=self._vision_poses)
             cv2.imwrite(str(d / "vision_map.png"), img)
-            self.rec.event("vision_map_saved", frames=vm.frames, cells=len(vm.layer))
+            self.rec.event("vision_map_saved", frames=vm.frames, dropped=vm.dropped, cells=len(vm.layer))
         except Exception as e:  # noqa: BLE001
             print(f"\n[vision] map picture failed: {e}")
         finally:

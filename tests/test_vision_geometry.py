@@ -295,3 +295,16 @@ def test_floor_fit_is_held_when_a_wall_hides_the_floor():
     d1, ab1 = fit_relative_to_ground(rel_near, cam, prev=ab)
     assert ab1 == ab
     assert np.median(d1) == pytest.approx(0.6, rel=0.05)
+
+
+def test_floor_fit_ignores_hud_panels_over_the_floor():
+    from jedai.perception.camera import hud_mask
+    from jedai.perception.metric_depth import fit_relative_to_ground
+
+    cam = Camera(320, 180, hfov_deg=63.3, eye_height_m=1.66, horizon_frac=-0.098)   # the game's pitch
+    d = render_depth(cam, (0, 0), (0, 1), [(-30, 60, 30, 60)])
+    rel = 2.5 / np.where(np.isfinite(d), d, 1e6) + 0.07
+    box = [0.21, 0.80, 0.74, 1.0]                     # the chat window, over the floor band
+    rel[int(0.80 * 180):, int(0.21 * 320):int(0.74 * 320)] = 0.9    # a flat panel: not floor
+    dep, ab = fit_relative_to_ground(rel, cam, mask=hud_mask(180, 320, [box]))
+    assert ab == pytest.approx((2.5, 0.07), rel=0.05)

@@ -51,7 +51,7 @@ def ground_band(camera, h: int, w: int, rows=(0.30, 0.95), cols=(0.30, 0.70)):
 
 
 def fit_relative_to_ground(rel: np.ndarray, camera, min_px: int = 200, min_floor_share: float = 0.5,
-                           prev=None):
+                           prev=None, mask: np.ndarray | None = None):
     """
     rel (relative inverse depth, bigger = nearer) -> metric depth, by fitting
         rel = a / z + b
@@ -61,6 +61,9 @@ def fit_relative_to_ground(rel: np.ndarray, camera, min_px: int = 200, min_floor
     h, w = rel.shape
     cam = camera.resized(w, h)
     vs, us = ground_band(cam, h, w)
+    if mask is not None:                       # HUD left on (live): its panels aren't floor
+        keep = mask[vs, us]
+        vs, us = vs[keep], us[keep]
     z = cam.ground_depth(vs.astype(np.float64))
     ok = np.isfinite(z) & (z > 0.3) & (z < 30)
     if ok.sum() < min_px:
@@ -164,7 +167,7 @@ class MetricDepth:
             pass
 
     # -- inference -----------------------------------------------------------------
-    def infer(self, frame_bgr: np.ndarray, camera) -> np.ndarray | None:
+    def infer(self, frame_bgr: np.ndarray, camera, mask_boxes=None) -> np.ndarray | None:
         """Metric depth at the input size (frame shrunk to input_width wide first), or None."""
         if not self.load():
             return None
@@ -181,7 +184,11 @@ class MetricDepth:
                 if self.name == "da2_rel_ground":
                     rel = self._m.infer(small)
                     prev = self._fit if (self._fit and time.time() - self._fit_t <= self.fit_hold_s) else None
-                    depth, ab = fit_relative_to_ground(rel, camera, prev=prev)
+                    mask = None
+                    if mask_boxes:
+                        from .camera import hud_mask
+                        mask = hud_mask(rel.shape[0], rel.shape[1], mask_boxes)
+                    depth, ab = fit_relative_to_ground(rel, camera, prev=prev, mask=mask)
                     if ab is not None and ab != prev:
                         self._fit, self._fit_t = ab, time.time()      # a fresh, trusted fit
                 elif self.name == "depth_pro":
