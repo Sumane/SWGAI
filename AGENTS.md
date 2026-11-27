@@ -7,6 +7,9 @@ through the DeepSeek harness, with a shell. Repo: `~/dev/SWGAI`.
 
 Read this file fully before doing anything. Then read, in this order:
 
+000. `docs/VISION_NAV_PLAN.md`: **the current top priority (Marc, 27 Nov)**: the bot builds its
+     own map from first-person depth; the navmesh comes out of runtime. Do its steps in order
+     before anything else below; it replaces the goto/indoor steps of the 22 Nov note's §17.3.
 00. `docs/AGENT_NOTE_2026-11-22.md`: **read and act on this first** (stop the looping run,
     a correction, the Coronet plan, things not to wait on Marc for).
 0. `docs/AGENT_BRIEF_2026-11-21.md`: **current tasks, in order** (corrections to your journal,

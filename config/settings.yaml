@@ -236,6 +236,22 @@ depth_hints:
   half_life_s: 180.0
   blocked_depth_m: 2.0
 
+# Vision map (27 Nov, docs/VISION_NAV_PLAN.md): the bot's own occupancy map from first-person depth,
+# replacing the navmesh prior. Same planner.hints slot as depth_hints: turn depth_hints off when on.
+# Calibrate first: scripts/vision_capture.py + scripts/vision_calibrate.py -> data/vision/camera.json.
+vision:
+  enabled: false
+  backend: da2_rel_ground       # the bake-off winner (scripts/vision_bakeoff.py)
+  scale: 1.0                    # the winner's floor scale from the bake-off: depth is divided by it
+  device: cuda
+  width: 640                    # model input width
+  interval_s: 0.5               # one depth frame per this many seconds while moving straight
+  refresh_radius_m: 25          # depth trusted out to here; D* cells within it are re-priced
+  hud_mask_boxes: []            # [[x0, y0, x1, y1] screen fractions]: HUD parts the depth must ignore (step 5)
+  clear_mult: 0.3333            # unexplored (3.0) seen open -> 1.0, like a known-clear cell
+  blocked_mult: 20.0            # unexplored seen as wall -> 60: go round, but never a closed door
+  fit_m: 1.0                    # a 2 m D* cell stays open if a clear block this size fits (doorways)
+
 tools:
   tesseract_cmd: ""             # only for tools/validation/test_hud_ocr.py, e.g. "E:/New folder/tesseract.exe"
   label_studio_exe: ""          # only for tools/labeling/label_studio.bat
