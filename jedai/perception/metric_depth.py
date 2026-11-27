@@ -50,7 +50,8 @@ def ground_band(camera, h: int, w: int, rows=(0.30, 0.95), cols=(0.30, 0.70)):
     return vs.ravel(), us.ravel()
 
 
-def fit_relative_to_ground(rel: np.ndarray, camera, min_px: int = 200):
+def fit_relative_to_ground(rel: np.ndarray, camera, min_px: int = 200, min_floor_share: float = 0.5,
+                           prev=None):
     """
     rel (relative inverse depth, bigger = nearer) -> metric depth, by fitting
         rel = a / z + b
@@ -63,7 +64,13 @@ def fit_relative_to_ground(rel: np.ndarray, camera, min_px: int = 200):
     z = cam.ground_depth(vs.astype(np.float64))
     ok = np.isfinite(z) & (z > 0.3) & (z < 30)
     if ok.sum() < min_px:
-        return None, None
+        if prev is None:
+            return None, None
+        a, b = prev
+        with np.errstate(divide="ignore", invalid="ignore"):
+            d = a / (rel.astype(np.float64) - b)
+        d[~np.isfinite(d) | (d <= 0)] = np.inf
+        return d.astype(np.float32), (a, b)
     x = 1.0 / z[ok]
     y = rel[vs[ok], us[ok]].astype(np.float64)
     keep = np.ones(x.size, bool)
@@ -74,8 +81,14 @@ def fit_relative_to_ground(rel: np.ndarray, camera, min_px: int = 200):
         res = np.abs(sol[0] * x + sol[1] - y)
         keep = res <= np.quantile(res, 0.75)
     a, b = float(sol[0]), float(sol[1])
-    if a <= 0:
-        return None, None
+    # 27 Nov: right up against a wall the "floor band" is wall, and a fit to it is nonsense
+    # (16 m at a pillar the eye was touching). Trust a fit only when at least half the band
+    # behaves like floor; otherwise reuse the previous frame's fit (prev = (a, b)) if there is one.
+    share = float(np.mean(np.abs(a * x + b - y) <= 0.10 * np.abs(y))) if a > 0 else 0.0
+    if a <= 0 or share < min_floor_share:
+        if prev is None:
+            return None, None
+        a, b = prev
     with np.errstate(divide="ignore", invalid="ignore"):
         d = a / (rel.astype(np.float64) - b)
     d[~np.isfinite(d) | (d <= 0)] = np.inf          # at/behind the fitted "infinity": sky, far
@@ -92,6 +105,9 @@ class MetricDepth:
         self.error = None
         self.last_ms = None
         self.last_focal_px = None         # depth_pro: its own focal estimate at input size
+        self._fit = None                  # da2_rel_ground: last good floor fit (a, b) and when
+        self._fit_t = 0.0
+        self.fit_hold_s = 3.0             # reuse a floor fit this long when the floor is hidden
 
     # -- loading -------------------------------------------------------------------
     def load(self) -> bool:
@@ -164,7 +180,10 @@ class MetricDepth:
             with torch.no_grad():
                 if self.name == "da2_rel_ground":
                     rel = self._m.infer(small)
-                    depth, _ = fit_relative_to_ground(rel, camera)
+                    prev = self._fit if (self._fit and time.time() - self._fit_t <= self.fit_hold_s) else None
+                    depth, ab = fit_relative_to_ground(rel, camera, prev=prev)
+                    if ab is not None and ab != prev:
+                        self._fit, self._fit_t = ab, time.time()      # a fresh, trusted fit
                 elif self.name == "depth_pro":
                     proc, model, dtype = self._m
                     rgb = small[:, :, ::-1].copy()

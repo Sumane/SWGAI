@@ -278,3 +278,20 @@ def test_fov_from_a_spin_with_blank_wall_steps():
     for i in (5, 6, 7, 8, 9):                       # five steps facing a blank wall: no matches
         pairs[i] = None
     assert solve_hfov_from_spin(pairs, 640) == pytest.approx(70.0, abs=0.7)
+
+
+def test_floor_fit_is_held_when_a_wall_hides_the_floor():
+    from jedai.perception.metric_depth import fit_relative_to_ground
+
+    cam = Camera(320, 180, hfov_deg=70, eye_height_m=1.7, horizon_frac=0.48)
+    far = render_depth(cam, (0, 0), (0, 1), ROOM)
+    rel = 2.5 / np.where(np.isfinite(far), far, 1e6) + 0.07
+    _, ab = fit_relative_to_ground(rel, cam)
+    # nose against the wall: the whole picture is wall 0.6 m away, no floor at all
+    near = np.full((180, 320), 0.6)
+    rel_near = 2.5 / near + 0.07
+    d0, ab0 = fit_relative_to_ground(rel_near, cam)
+    assert ab0 is None or np.median(d0) > 2.0          # alone, the fit is lost or nonsense
+    d1, ab1 = fit_relative_to_ground(rel_near, cam, prev=ab)
+    assert ab1 == ab
+    assert np.median(d1) == pytest.approx(0.6, rel=0.05)

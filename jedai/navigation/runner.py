@@ -12,8 +12,11 @@ import time
 
 from ..control.channel import CommandChannel
 from ..control.keys import KeyClient, kill_pressed
+from ..perception.depth_columns import column_rays
+from ..perception.depth_model import DepthModel
 from ..perception.screen import Screen
 from ..perception.text import fuzzy_match, repair_extra_digit
+from .depth_hints import DepthHints
 from .dstar_lite import DStarLite
 from .grid_db import CLEAR, NavDatabase
 from .navigator import Navigator
@@ -57,6 +60,33 @@ class NavigationRunner:
         self.db = db or NavDatabase(str(db_path), resolution=int(settings.planner.get("resolution_m", 5)))
         self.base_planet = self.planet
         self.area = None                    # problem area whose layer we're mapping, or None
+        # 21 Nov: depth hints (Depth Anything -> "looks open / looks blocked" nudges for D*'s
+        # untested cells). Off unless depth_hints.enabled; turns itself off if the model won't load.
+        dh = dict(settings.raw.get("depth_hints", {}) or {})
+        self.depth_cfg = dh
+        self.depth_hints = DepthHints(self.db.res, dh) if dh.get("enabled") else None
+        # 27 Nov: the vision map (docs/VISION_NAV_PLAN.md step 5). The bot's own occupancy map from
+        # first-person metric depth; it takes the planner's hints slot, so depth hints go off.
+        # Off unless vision.enabled; turns itself off (logged) if it can't start or errors.
+        self.vision_cfg = dict(settings.raw.get("vision", {}) or {})
+        self.vision = None
+        self._vision_t_log = 0.0
+        self._vision_poses = []
+        if self.vision_cfg.get("enabled"):
+            try:
+                from .vision_map import VisionMapper
+                self.vision = VisionMapper.from_settings(settings, d_res=float(self.db.res))
+                self.depth_hints = None
+                print(f"[runner] vision map ON: {self.vision_cfg.get('backend')} "
+                      f"(scale {self.vision_cfg.get('scale', 1.0)})")
+            except Exception as e:  # noqa: BLE001 - e.g. no data/vision/camera.json yet
+                print(f"[runner] vision map OFF, can't start: {type(e).__name__}: {e}")
+                self.vision = None
+        self.depth_model = None
+        self._depth_t = 0.0
+        self._depth_expire_t = 0.0
+        self._depth_log_t = 0.0
+        self._depth_frames = 0
         self.planner = self._make_planner(self.planet, prior=True)
         self.planner_active = False
         self.navigator = Navigator(self, self.cfg)
@@ -151,6 +181,11 @@ class NavigationRunner:
                          cost_prior_blocked=p.get("cost_prior_blocked", 30.0),
                          hole_relax_m=p.get("hole_relax_m", 30.0))
         planner.cost_slow_max = float(p.get("cost_slow_max", 8.0))
+        # depth hints only on the main map: an area layer maps a problem spot from scratch
+        if prior and getattr(self, "vision", None) is not None:
+            planner.hints = self.vision.layer
+        elif prior and getattr(self, "depth_hints", None) is not None:
+            planner.hints = self.depth_hints
         return planner
 
     # -- problem areas: "stuck in a box" ------------------------------------
@@ -898,6 +933,8 @@ class NavigationRunner:
             self.navigator.run_cross_exploration(origin)
 
         self.hard_align("N")
+        if self.vision is not None:
+            self._vision_first_person(True)
         self.keys.key_down("FORWARD")
 
         try:
@@ -909,6 +946,9 @@ class NavigationRunner:
         finally:
             print("\n\n🧹  Shutting down...")
             self.shutdown()
+            if self.vision is not None:
+                self._vision_first_person(False)
+                self._vision_save_map()
             self.rec.close(result, *self._cells_for_report())
         if arrived:
             print("\n\n🏁  SUCCESS!")
@@ -940,6 +980,127 @@ class NavigationRunner:
             return blocked, clear
         except Exception:
             return (), ()
+
+    def _depth_tick(self, frame, pos):
+        """Every depth_hints.interval_s while moving with a steady heading: depth -> rays ->
+        hint multipliers -> D*. Never raises; a failure turns depth hints off for the run."""
+        dh = self.depth_hints
+        if dh is None or pos is None or frame is None:
+            return
+        nav = self.navigator
+        now = time.time()
+        try:
+            if now - self._depth_expire_t >= 10.0:
+                self._depth_expire_t = now
+                self.planner.note_hints(dh.expire(now))
+            if now - self._depth_t < float(self.depth_cfg.get("interval_s", 1.0)):
+                return
+            if nav.heading is None or not nav.heading_stable() or nav.state != nav.MOVING:
+                return                       # rays need to know which way the camera looks
+            if float(frame.mean()) < 3.0:
+                return                       # black frame (dead display): nothing to see
+            self._depth_t = now
+            if self.depth_model is None:
+                self.depth_model = DepthModel.from_settings(self.s, self.depth_cfg)
+            import cv2
+            w = int(self.depth_cfg.get("frame_width", 640))
+            small = cv2.resize(frame, (w, max(1, int(frame.shape[0] * w / frame.shape[1]))),
+                               interpolation=cv2.INTER_AREA) if frame.shape[1] > w else frame
+            t0 = time.time()
+            rel = self.depth_model.infer(small)
+            if rel is None:
+                if self.depth_model.error is not None:
+                    self.depth_hints = None
+                    self.planner.hints = None
+                    self.rec.event("depth_hints_off", why=self.depth_model.error)
+                return
+            rays = column_rays(rel, self.depth_cfg)
+            changed = dh.observe_rays(pos, nav.heading, rays, now,
+                                      min_range_m=float(self.depth_cfg.get("min_range_m", 2.0)))
+            self.planner.note_hints(changed)
+            self._depth_frames += 1
+            if now - self._depth_log_t >= 30.0:
+                self._depth_log_t = now
+                blocked = sum(1 for r in rays if r.blocked_at_m is not None)
+                self.rec.event("depth_hints", rays=len(rays), blocked_rays=blocked, changed=len(changed),
+                               hinted_cells=len(dh), frames=self._depth_frames, ms=(time.time() - t0) * 1000)
+        except Exception as e:  # noqa: BLE001 - depth is a nudge; never let it stop the drive
+            print(f"\n[depth] error, depth hints off for this run: {type(e).__name__}: {e}")
+            self.depth_hints = None
+            if self.planner is not None:
+                self.planner.hints = None
+
+    # -- vision map (27 Nov) ------------------------------------------------------
+    def _vision_first_person(self, on: bool):
+        """The vision map needs the first-person camera (its calibration is first person)."""
+        h = self.s.raw.get("harness", {}) or {}
+        try:
+            if on:
+                self.keys.tap("ZOOM_IN", float(h.get("first_person_zoom_in_s", 3.0)))
+            else:
+                self.keys.tap("ZOOM_OUT", float(h.get("third_person_zoom_out_s", 1.5)))
+            time.sleep(0.3)
+        except Exception as e:  # noqa: BLE001
+            print(f"\n[vision] camera zoom failed: {e}")
+
+    def _vision_tick(self, frame, pos):
+        """One depth frame into the vision map while walking straight (the heading comes from
+        movement, so turning on the spot is blind for now). Never raises; an error turns the
+        vision map off for the rest of the run and is logged."""
+        vm = self.vision
+        if vm is None or pos is None or frame is None:
+            return
+        nav = self.navigator
+        try:
+            if nav.heading is None or not nav.heading_stable() or nav.state != nav.MOVING:
+                return
+            if float(frame.mean()) < 3.0:
+                return                                  # black frame: nothing to see
+            t0 = time.time()
+            changed = vm.tick(frame, (float(pos[0]), float(pos[1])), nav.heading)
+            if not vm.last and not changed:
+                return                                  # throttled: not this tick
+            self.planner.note_hints(changed)
+            self._vision_poses.append((float(pos[0]), float(pos[1])))
+            now = time.time()
+            if now - self._vision_t_log >= 30.0 or (changed and len(changed) > 20):
+                self._vision_t_log = now
+                self.rec.event("vision_map", frames=vm.frames, last=vm.last, cells=len(vm.layer),
+                               changed=len(changed), ms=round((now - t0) * 1000, 1),
+                               depth_ms=getattr(vm.depth, "last_ms", None))
+            vm.last = {}
+        except Exception as e:  # noqa: BLE001 - the map is a guide; never let it stop the drive
+            print(f"\n[vision] error, vision map off for this run: {type(e).__name__}: {e}")
+            self.rec.event("vision_off", why=f"{type(e).__name__}: {e}")
+            self.vision = None
+            if self.planner is not None:
+                self.planner.hints = None
+
+    def _vision_save_map(self):
+        """Top-down picture of what vision mapped this run, with the walked path and the nav DB's
+        contact marks: the evidence for every review (vision_map.png in the run folder)."""
+        vm, d = self.vision, getattr(self.rec, "dir", None)
+        if vm is None or d is None or not self._vision_poses:
+            return
+        try:
+            import cv2
+
+            from .occupancy import render_topdown
+            xs = [p[0] for p in self._vision_poses]
+            zs = [p[1] for p in self._vision_poses]
+            m = float(self.vision_cfg.get("refresh_radius_m", 15)) + 5
+            x0, x1, z0, z1 = min(xs) - m, max(xs) + m, min(zs) - m, max(zs) + m
+            res = self.db.res
+            marks = []
+            for c in self.db.get_cells_in_region(self.planet, x0, x1, z0, z1):
+                marks.append(((c["cx"] + 0.5) * res, (c["cz"] + 0.5) * res, c["state"]))
+            img = render_topdown(vm.grid, x0, z0, x1, z1, marks=marks, path=self._vision_poses)
+            cv2.imwrite(str(d / "vision_map.png"), img)
+            self.rec.event("vision_map_saved", frames=vm.frames, cells=len(vm.layer))
+        except Exception as e:  # noqa: BLE001
+            print(f"\n[vision] map picture failed: {e}")
+        finally:
+            self._vision_poses = []
 
     def _main_loop(self, run_id) -> bool:
         c, k, nav = self.cfg, self.keys, self.navigator
@@ -1142,6 +1303,8 @@ class NavigationRunner:
             else:
                 self.close_read_count = 0
 
+            self._depth_tick(frame, pos)
+            self._vision_tick(frame, pos)
             steer = nav.tick(pos, spd_pct, arrow, dist)
             est = (nav.target_wx, nav.target_wz) if nav.target_wx is not None else None
             self.rec.tick(frame, pos=pos, height=self.player[1], layer=self.planet, coords_raw=self.last_raw_coords, dist=dist,
