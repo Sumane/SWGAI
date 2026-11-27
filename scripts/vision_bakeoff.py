@@ -66,7 +66,10 @@ def load_capture(folder: Path):
         while k > 0 and math.hypot(posed[k - 1]["pos"][0] - last[0], posed[k - 1]["pos"][1] - last[1]) < 0.5:
             k -= 1
         moved = math.hypot(posed[0]["pos"][0] - last[0], posed[0]["pos"][1] - last[1])
-        if len(posed) - k >= 2 and moved >= 3.0:
+        # only steps long enough to always show on the whole-metre HUD count: 0.4 s steps often
+        # read 0 m in open ground (27 Nov: a false "wall" in the middle of the plaza)
+        step_secs = float(posed[-1].get("walk_secs") or 0)
+        if len(posed) - k >= 2 and moved >= 3.0 and step_secs >= 0.8:
             posed[k]["contact"] = True                     # first frame standing at the obstacle
     # heading for walk / bump frames: the straight line the walk took (first -> contact or last)
     if recs and recs[0].get("mode") in ("walk", "bump") and len(posed) >= 2:
@@ -185,6 +188,9 @@ def run_backend(name, frames, cam_full, a, out: Path):
             if d is not None and d < 25 and (c or to_go > 0.5):
                 xs.append(to_go)
                 ys.append(d)
+    detail = [{"capture": Path(cap).name, "pos": p, "obstacle_ahead_m": None if d is None else round(d, 2),
+               "contact": c} for cap, seq in approach.items() for p, d, c in seq]
+    (out / f"{name}_approach.json").write_text(json.dumps(detail, indent=1))
     slope = gap = None
     if len(xs) >= 4 and (max(xs) - min(xs)) >= 3.0:
         A = np.stack([np.array(xs), np.ones(len(xs))], 1)
@@ -219,7 +225,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folders", nargs="+")
     ap.add_argument("--backends", nargs="+", default=["da2_rel_ground", "da2_metric_indoor_s",
-                                                      "da2_metric_outdoor_s", "depth_pro"], choices=BACKENDS)
+                                                      "da2_metric_outdoor_s"], choices=BACKENDS,
+                    help="depth_pro needs ~3.5 GB free on the 3060: not with llama-server running")
     ap.add_argument("--width", type=int, default=640, help="frames shrunk to this before the model")
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--points", choices=sorted(POINTS), help="known places to draw on the maps")
