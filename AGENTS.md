@@ -66,8 +66,10 @@ too slowly up a hill, D* marking the slow cells blocked" is only visible in the 
 1. **Credentials.** Never read `~/.config/jedai/`. Logging in is `keys.type_secret()`, done by
    the boot skill. Never print, log or commit a password, token or key.
 2. **Runtime knowledge.** The bot may use what a player could know (wiki: places, quests,
-   NPC names). Not server internals (spawn tables, enemy positions, live telemetry). The navmesh
-   is the one allowed exception. Reading Core3 source to learn how a *command* works is fine.
+   NPC names). Not server internals (spawn tables, enemy positions, live telemetry). **No game
+   geometry either: not the Core3 navmesh, not the client's .pob/.flr/.ws files** (Marc, 25 and
+   27 Nov: the navmesh made navigation much worse; the bot builds its own map from what it sees
+   and bumps into). Reading Core3 source to learn how a *command* works is fine.
 3. **Stay in cities. No combat.** Delivery missions only, until combat is built.
 4. **No mindless loops. Struggling to get somewhere? Find another way.** (Marc, 20 Nov: "find
    another way, rather than trying the same thing over and over.") A method gets **two tries**.
@@ -205,6 +207,8 @@ a new model) is an escalation (4c), with the full write-up in `docs/proposals/<t
   walls that aren't there (check the run's `events.jsonl` / shots), undo them:
   `python scripts/clear_marks.py --since "YYYY-MM-DD HH:MM" --near X Z RADIUS` (dry run),
   then the same with `--apply`, and journal it.
+- (Navmesh history, 27 Nov: the navmesh is gone from runtime; this note explains the old
+  hand-made workarounds below, which retire one by one as vision handles each building.)
 - **Indoor starports are holes in the navmesh** (Keren, Theed Spaceport: the terminal sits
   inside the building, where the city navmesh has no walkable ground). D* can't plan in there;
   aimed at the terminal from outside it crawls along the outer wall (20 Nov: 34 min, 143

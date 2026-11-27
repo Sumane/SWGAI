@@ -194,7 +194,8 @@ planner:
   cost_near_blocked: 10.0       # unexplored cell next to a known blocked one (walls are long)
   # Variant switch. false = navmesh-free (default): the bot only knows what it
   # has seen. true = Core3 navmesh maps price unexplored cells (comparison runs).
-  navmesh_prior: true           # 8 Nov (Marc): navmesh on as the base map
+  navmesh_prior: false          # 27 Nov (Marc): navmesh OUT, completely. With it on, the plaza -> starport door
+                                # goto took 13.5 min and 285 m of wandering; off, ~30 s. No game data at runtime.
   navmesh_prior_dir: data/navmesh_priors
   cost_prior_blocked: 500.0     # unexplored cell the navmesh says is mostly not walkable: a wall in all but name (was 30)
   cost_suspect: 15.0            # a cell bumped into once
@@ -240,7 +241,7 @@ depth_hints:
 # replacing the navmesh prior. Same planner.hints slot as depth_hints: turn depth_hints off when on.
 # Calibrate first: scripts/vision_capture.py + scripts/vision_calibrate.py -> data/vision/camera.json.
 vision:
-  enabled: false                # turn on per test in settings.local.yaml (with planner.navmesh_prior: false)
+  enabled: false                # turn on per test in settings.local.yaml (navmesh_prior is off for good)
   backend: da2_rel_ground       # 27 Nov bake-off: the only clean map (metric models paint false walls on
                                 # open floor past ~8 m); made metric by the floor in view, the last
                                 # floor fit held up to 3 s when a wall hides the floor

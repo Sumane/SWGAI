@@ -191,14 +191,28 @@ the test). Then, from outside the south opening:
 - Compare against one run with `navmesh_prior: true, vision.enabled: false` from the same
   start. Journal both.
 
-### 7. Navmesh out
+### 7. Navmesh out: DONE in settings (Marc, 27 Nov), code removal next
 
-Once step 6 passes, make these changes on the branch for Marc to merge:
-- `planner.navmesh_prior: false` in `config/settings.yaml`;
-- AGENTS.md rule 2: delete "The navmesh is the one allowed exception." The navmesh stays for
-  offline scoring only, per Marc's 25 Nov decision.
-- The hand-made indoor workarounds (recorded walks, `entrance` points) stay until vision handles
-  that building, then retire one by one.
+Marc, 27 Nov 22:52: "Quality dropped majorly when we implemented navmesh data, I think we need to
+remove it completely." Evidence the same evening: plaza -> starport door took 13.5 min, 285 m of
+wandering and 60 stucks with the navmesh prior on; with it off, ~30 s.
+
+Done (Claude, 27 Nov): `planner.navmesh_prior: false` in `config/settings.yaml`; AGENTS.md rule 2
+now forbids all game geometry (navmesh included). Not even offline scoring: removed completely.
+
+To do (agent, on agent/vision-nav, one commit per item, full pytest after each):
+1. Remove the navmesh from the planner: the `prior` code path in `navigation/dstar_lite.py`
+   (prior costs, `cost_prior_blocked`, `hole_relax_m`, holes/"goal in navmesh hole" handling),
+   `_navmesh_prior` and the `prior=` plumbing in `runner.py`, the `navmesh_prior*` settings.
+2. Delete `navigation/navmesh.py`, `scripts/build_navmesh_priors.py`, `data/navmesh_priors/`
+   (git rm; the raw dumps under `paths.navmesh_dir` stay on disk, untouched, just unused), and
+   their tests (`tests/test_navmesh.py`, navmesh cases elsewhere). `scripts/level_route.py` plans
+   over the raw navmesh dumps: remove it too, and anything that calls it (grep `level_route`,
+   `navmesh`).
+3. Decide with Marc: `navigation.map_only_when_stuck` (8 Nov: "navmesh is the map; record cells
+   only where stuck"). With no navmesh, recording CLEAR cells again may help D*; propose, don't flip.
+4. Keep the hand-made indoor workarounds (recorded walks, `entrance` points) until vision handles
+   that building; retire them one by one with evidence.
 
 ## Later, not now
 
