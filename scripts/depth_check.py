@@ -7,15 +7,21 @@ running, game focused within the countdown):
     python scripts/depth_check.py                 # first person, hide HUD (Shift+Ctrl+H), grab, HUD back
     python scripts/depth_check.py --repeat 10     # a shot every 2 s while you walk about
     python scripts/depth_check.py --image shot.png --no-keys   # an existing screenshot
+    python scripts/depth_check.py --columns --no-keys          # third person, HUD on: the depth hints view
+
+--columns checks what the bot actually uses while driving (perception/depth_columns.py): one ray
+per direction, green up to where the ground stops, a red tick at the obstacle's foot with its
+distance. If the distances are off, adjust depth_hints.cam_height_m (all distances scale with it)
+and depth_hints.horizon_frac (where the horizon sits) in config/settings.yaml.
 
 For each shot it saves data/depth_checks/<time>.png:  frame | depth | bird's-eye
 cells (green clear, red blocked, grey unknown; you are the dot at the bottom,
 each square 5 m), and prints the grid. If walls show up at the wrong distance,
 adjust --fov (field of view) and --eye (eye height): those two set the scale.
 
-Needs Depth Anything V2 Small, as in tools/experiments/depth/depth_perception.py:
-the depth_anything_v2 package in tools/experiments/depth/ and
-<models_dir>/depth_anything_v2_vits.pth.
+Needs Depth Anything V2 Small: either the depth_anything_v2 package in tools/experiments/depth/
+plus <models_dir>/depth_anything_v2_vits.pth, or `pip install transformers` (downloads
+depth-anything/Depth-Anything-V2-Small-hf once). See jedai/perception/depth_model.py.
 """
 import _bootstrap  # noqa: F401
 
@@ -32,16 +38,50 @@ from jedai.perception import depth_grid as dg
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def load_model(device):
-    import torch
+def load_model(device, input_size=518):
+    from jedai.perception.depth_model import DepthModel
 
-    sys.path.insert(0, str(ROOT / "tools" / "experiments" / "depth"))
-    from depth_anything_v2.dpt import DepthAnythingV2
+    cfg = dict(settings.raw.get("depth_hints", {}) or {})
+    cfg.update(device=device, input_size=input_size)
+    m = DepthModel.from_settings(settings, cfg)
+    if not m.load():
+        sys.exit(f"Depth model didn't load: {m.error}")
+    return m
 
-    m = DepthAnythingV2(encoder="vits", features=64, out_channels=[48, 96, 192, 384])
-    m.load_state_dict(torch.load(str(settings.path("models_dir") / "depth_anything_v2_vits.pth"),
-                                 map_location="cpu"))
-    return m.to(device).eval()
+
+def render_columns(frame, rel, rays, cfg):
+    """The frame with one line per ray from the bottom centre: green = clear, red tick = obstacle."""
+    import math
+
+    import numpy as np
+
+    from jedai.perception import depth_columns as dc
+
+    c = dc._cfg(cfg)
+    out = frame.copy()
+    h, w = out.shape[:2]
+    f = (w / 2) / math.tan(math.radians(c["hfov_deg"]) / 2)
+    vh = c["horizon_frac"] * h
+    cv2.line(out, (0, int(vh)), (w, int(vh)), (255, 255, 0), 1)
+    x0, y0, x1, y1 = c["player_mask"]
+    cv2.rectangle(out, (int(x0 * w), int(y0 * h)), (int(x1 * w), int(y1 * h)), (128, 128, 128), 1)
+    for r in rays:
+        u = int(w / 2 + f * math.tan(math.radians(r.angle_deg)))
+        def row(d):                      # image row of ground d metres away
+            return int(vh + c["cam_height_m"] * f / max(d, 0.1))
+        top = row(r.clear_m)
+        cv2.line(out, (u, int(c["rows"][1] * h)), (u, top), (60, 200, 60), 2)
+        if r.blocked_at_m is not None:
+            cv2.line(out, (u - 12, top), (u + 12, top), (40, 40, 230), 3)
+            cv2.putText(out, f"{r.blocked_at_m:.0f}", (u - 10, top - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
+                        (40, 40, 230), 1)
+    dn = (rel - rel.min()) / max(float(rel.max() - rel.min()), 1e-6)
+    dv = cv2.applyColorMap((dn * 255).astype(np.uint8), cv2.COLORMAP_INFERNO)
+    dv = cv2.resize(dv, (w, h))
+    small = 640
+    a = cv2.resize(out, (small, int(h * small / w)))
+    b = cv2.resize(dv, (small, int(h * small / w)))
+    return np.hstack([a, b])
 
 
 HUD_KEYS = list(settings.raw.get("game", {}).get("hud_toggle_keys", ["shift", "ctrl", "h"]))
@@ -69,7 +109,11 @@ def main():
     ap.add_argument("--zoom-secs", type=float, default=2.0, help="how long to hold NUMPAD+ to reach first person")
     ap.add_argument("--settle", type=float, default=0.15, help="wait after the HUD toggle before grabbing")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--columns", action="store_true",
+                    help="third person, HUD on: show the depth-hint rays the bot drives with")
     a = ap.parse_args()
+    if a.columns:
+        a.no_keys = True                    # no zoom, no HUD toggle: exactly what the bot sees
 
     out = settings.path("data_dir") / "depth_checks"
     out.mkdir(parents=True, exist_ok=True)
@@ -95,7 +139,23 @@ def main():
         else:
             frame = screen.grab()
         t0 = time.time()
-        rel = model.infer_image(frame)
+        rel = model.infer(frame)
+        if rel is None:
+            sys.exit(f"Depth failed: {model.error}")
+        if a.columns:
+            from jedai.perception.depth_columns import column_rays
+            cfg = dict(settings.raw.get("depth_hints", {}) or {})
+            rays = column_rays(rel, cfg)
+            ms = (time.time() - t0) * 1000
+            name = out / f"{time.strftime('%Y%m%d_%H%M%S')}_{n:02d}_columns.png"
+            cv2.imwrite(str(name), render_columns(frame, rel, rays, cfg))
+            print(f"\n{name}  ({ms:.0f} ms)  {len(rays)} rays")
+            for r in rays:
+                what = f"blocked at {r.blocked_at_m:5.1f} m" if r.blocked_at_m is not None else f"clear to {r.clear_m:5.1f} m"
+                print(f"  {r.angle_deg:+6.1f} deg  {what}")
+            if n + 1 < a.repeat:
+                time.sleep(a.interval)
+            continue
         h, w = rel.shape
         f, cx, cy = dg.intrinsics(w, h, a.fov)
         fit = dg.fit_ground_scale(rel, f, cy, a.eye, a.pitch)

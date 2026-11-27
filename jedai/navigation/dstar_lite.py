@@ -105,6 +105,7 @@ class DStarLite:
         self._penalty = {}        # node -> extra cost from failed tries near it (add_penalty)
         self._slow = {}           # node -> extra cost: slow ground, e.g. a hillside (note_slow)
         self.cost_slow_max = 8.0  # the slowest ground costs at most this much extra per cell
+        self.hints = None         # DepthHints (depth_hints.py): soft multipliers on untested cells
         self.planet     = planet
         self.resolution = resolution
         self.cost_clear      = cost_clear
@@ -333,6 +334,12 @@ class DStarLite:
                 if f < 0.5 and self._hole_relaxed(to_node):
                     f = 1.0
                 base = (self.cost_clear + (1.0 - f) * 10.0) if f >= 0.5 else self.cost_prior_blocked
+        # 21 Nov: depth hints nudge untested cells only (never CLEAR/BLOCKED/SUSPECT, never a cell
+        # the navmesh calls wall), capped, and never below a known-clear cell (keeps h admissible)
+        if to_state == UNEXPLORED and self.hints is not None and base < self.cost_prior_blocked:
+            m = self.hints.multiplier(to_node)
+            if m != 1.0:
+                base = max(self.cost_clear, base * m)
         # every failed try near here has made this cell dearer (add_penalty)
         base += self._penalty.get(to_node, 0.0)
         # slow ground (a hill): dearer by how slow, never a wall (20 Nov)
@@ -477,6 +484,21 @@ class DStarLite:
         if self._goal is not None and self._start is not None:
             self._update_vertex(node)
             self._dirty = True
+
+    def note_hints(self, nodes):
+        """Depth hint multipliers changed for these nodes (DepthHints.observe/expire): replan lazily."""
+        if not nodes or self._goal is None or self._start is None:
+            return
+        b = self._bounds
+        for node in nodes:
+            if b is not None and not (b[0] <= node[0] <= b[1] and b[2] <= node[1] <= b[3]):
+                continue
+            if self._cell_states.get(node, UNEXPLORED) != UNEXPLORED:
+                continue                    # tested cells ignore hints: nothing to update
+            # an edge's cost depends on the cell it enters, so the cells next to it change
+            for nb in self._neighbours(node):
+                self._update_vertex(nb)
+        self._dirty = True
 
     def add_penalty(self, wx: float, wz: float, radius_m: float, amount: float):
         """
