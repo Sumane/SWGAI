@@ -68,10 +68,10 @@ mount. Nothing in these steps is irreversible.
 
 ### 1. Calibrate the camera (once; redo only if Marc changes the game's FOV or resolution)
 
-Game units are metres (Marc, 27 Nov): 1 m in game = 1 m in the maths. No unit conversion anywhere.
-So the HUD distances are true metres, a human eye height should come out around 1.5–1.9 m, and the
-metric depth models should be right with a scale near 1.0. A result far outside that means the
-calibration is wrong, not the units.
+**The target (Marc, 27 Nov): 1 m in the game = 1 m in the bot's map.** Every distance the map
+holds must match the HUD's coordinates one for one, so a wall the map puts 7 m ahead is reached
+after 7 m of walking by the HUD. Calibration is the first half of that: the HUD is the ruler, so
+the eye height comes out in HUD metres. Step 3's approach test is the proof (slope 1.00).
 
 Find a spot outdoors near the Coronet starport with open, textured ground (paving, not a blank
 floor) and nothing within about 10 m. Don't touch the mouse: pitch must stay level.
@@ -104,9 +104,11 @@ Targets come from the handoff (walked doorways, world_points), never from planne
 - a. **South opening walk-in.** `go.py goto -47 -4730 --walk --stop 3`, then
   `go.py goto -47 -4723 --walk --stop 2`. You now face north at the opening. Then
   `vision_capture.py walk --label coronet_south_in --steps 8 --walk-secs 0.4`.
-- b. **Wall contact.** From inside the hall, `vision_capture.py bump --label coronet_hall_wall`.
-  It walks forward until a wall stops it. Do it twice, facing different walls (turn with a
-  short goto). The partition at about (-118, -4693) is the best one.
+- b. **Wall approach (the 1:1 test).** `vision_capture.py bump --label coronet_hall_wall`
+  walks forward in short steps, recording the HUD position each time, until a wall stops it.
+  **Start 6–10 m from the wall and face it squarely** (a short goto to a point straight out
+  from the wall). Do it at least twice on different walls: the partition at about
+  (-118, -4693), and one plain outdoor wall.
 - c. **Spin inside the hall** at about (-60, -4700): `vision_capture.py spin --label coronet_hall`.
   It isn't used by the bake-off yet; it's for the look-around work later.
 - d. **Street walk** outdoors, 12 steps straight along an open street:
@@ -126,6 +128,9 @@ open, grey unseen; red/green/orange squares are the nav DB's contact marks; cyan
 Coronet points).
 
 A backend **passes** when all of these hold:
+- **`approach slope` between 0.95 and 1.05**: the 1:1 test. Depth straight ahead shrinks metre
+  for metre with the HUD distance to the wall. A steady slope outside that range (the same on
+  every wall) is one constant: put it in `vision.scale` and rerun. That should give 1.00;
 - floor `scale spread` < 0.10 (a steady scale is one constant to correct);
 - `floor shape` > 0.6 (not for `da2_rel_ground`: it is fitted on the floor);
 - `contact depth` < 1.5 m on the bump frames;
@@ -137,7 +142,7 @@ Pick the **cheapest backend that passes**, in this order: `da2_rel_ground` → `
 - the table;
 - the winner and why;
 - the map image paths;
-- the winner's measured floor scale, which goes in `vision.scale` if it isn't about 1.0
+- the winner's approach slope, which goes in `vision.scale` if it isn't 1.00 ± 0.05
   (`VisionMapper` divides depth by it).
 
 If **no backend passes**, escalate as `vision_no_backend` with the report folder. Don't tune
@@ -179,7 +184,8 @@ the test). Then, from outside the south opening:
 `go.py goto -95 -4710 --walk --stop 4` (the real terminal; never (-243, -4640)).
 
 - **PASS:** it arrives within 5 m, with no `no_progress`, and with fewer bumps than the
-  20–22 Nov runs. Save the map render.
+  20–22 Nov runs. Save the map render. On the render, the walls the bot bumped (red marks) must
+  sit on the walls vision drew, within a metre (1:1 again, now live).
 - Then try the same through the north door (-51, -4674).
 - Then an outdoor leg past the trap block.
 - Compare against one run with `navmesh_prior: true, vision.enabled: false` from the same

@@ -29,6 +29,10 @@ import numpy as np
 from jedai.config import settings
 from jedai.perception.camera import Camera, solve_hfov_from_spin, yaw_from_matches
 
+class CalibError(Exception):
+    """A calibration that can't produce a trustworthy number (the message says what to change)."""
+
+
 CAM_FILE = settings.path("data_dir") / "vision" / "camera.json"
 WORK_W = 1280                     # frames shrunk to this for matching
 
@@ -87,7 +91,7 @@ def save_cam(update: dict):
     print(f"saved {CAM_FILE}: {json.dumps(d)}")
 
 
-def do_spin(folder: Path):
+def do_spin(folder: Path, save: bool = True) -> dict:
     recs, imgs = load_frames(folder)
     h, w = imgs[0].shape
     feats = [features(im) for im in imgs]
@@ -95,11 +99,15 @@ def do_spin(folder: Path):
     for i in range(len(imgs) - 1):
         p1, p2 = match(feats[i], feats[i + 1])
         if p1 is None:
-            sys.exit(f"frames {i}->{i + 1}: no reliable matches (turn step too big? try --turn-secs 0.2)")
+            raise CalibError(f"frames {i}->{i + 1}: no reliable matches (turn step too big? try --turn-secs 0.2)")
         pairs.append((p1[:, 0], p2[:, 0]))
     # rough cumulative yaw at a guessed FOV, to find the frame that has come round to frame 0
     f60 = (w / 2) / math.tan(math.radians(60) / 2)
-    cum = np.cumsum([math.degrees(yaw_from_matches(a, b, f60, w / 2)) for a, b in pairs])
+    raw = [math.degrees(yaw_from_matches(a, b, f60, w / 2)) for a, b in pairs]
+    direction = 1 if np.median(raw) >= 0 else -1            # -1: the "RIGHT" key turned the view left
+    if direction < 0:
+        pairs = [(b, a) for a, b in pairs]                  # the solver wants positive turns
+    cum = np.cumsum([abs(x) for x in raw])
     best = None
     for k in range(1, len(imgs)):
         if cum[k - 1] < 200:                                # nowhere near round yet
@@ -108,9 +116,10 @@ def do_spin(folder: Path):
         if p1 is not None and (best is None or len(p1) > best[1]):
             best = (k, len(p1), p1, p2)
     if best is None:
-        sys.exit("never came back round to the first frame: spin further (--spin-deg 450)")
+        raise CalibError("never came back round to the first frame: spin further (--spin-deg 450)")
     k, n, p1, p2 = best
-    loop = pairs[:k] + [(p1[:, 0], p2[:, 0])]
+    close_pair = (p1[:, 0], p2[:, 0]) if direction > 0 else (p2[:, 0], p1[:, 0])
+    loop = pairs[:k] + [close_pair]
     hfov = solve_hfov_from_spin(loop, w)
     f = (w / 2) / math.tan(math.radians(hfov) / 2)
     steps = [math.degrees(yaw_from_matches(a, b, f, w / 2)) for a, b in pairs[:k]]
@@ -120,14 +129,20 @@ def do_spin(folder: Path):
     print(f"hfov = {hfov:.2f} deg   (vfov {2 * math.degrees(math.atan((h / 2) / f)):.1f} deg at {w}x{h})")
     print(f"yaw per step: median {np.median(steps):.2f} deg, spread {np.std(steps):.2f}"
           + (f"  -> standing turn rate {rate:.1f} deg/s (settings: navigation.standing_turn_deg_s)" if rate else ""))
-    save_cam({"hfov_deg": round(hfov, 3), "width": recs[0]["w"], "height": recs[0]["h"],
-              "spin_capture": folder.name, "standing_turn_deg_s": None if rate is None else round(rate, 2)})
+    out = {"hfov_deg": round(hfov, 3), "width": recs[0]["w"], "height": recs[0]["h"],
+           "spin_capture": folder.name, "standing_turn_deg_s": None if rate is None else round(rate, 2)}
+    if save:
+        save_cam(out)
+    if direction < 0:
+        print("NOTE: the spin turned the view LEFT although the RIGHT key was held")
+    return dict(out, turn_direction="right" if direction > 0 else "LEFT (key inverted?)", loop_frame=k, loop_matches=n, step_deg_median=round(float(np.median(steps)), 3),
+                step_deg_spread=round(float(np.std(steps)), 3), frames=len(imgs))
 
 
-def do_walk(folder: Path):
+def do_walk(folder: Path, save: bool = True) -> dict:
     cam_d = load_cam()
     if "hfov_deg" not in cam_d:
-        sys.exit("no FOV yet: run the spin calibration first")
+        raise CalibError("no FOV yet: run the spin calibration first")
     recs, imgs = load_frames(folder)
     h, w = imgs[0].shape
     cam = Camera(w, h, float(cam_d["hfov_deg"]))
@@ -160,7 +175,7 @@ def do_walk(folder: Path):
     close(len(imgs) - 1 if cur else 0)
     used = sum(len(r) for r in runs)
     if used < 3 or sum(run_m) < 6:
-        sys.exit(f"only {used} usable frame pairs ({sum(run_m):.1f} m): walk further on textured floor "
+        raise CalibError(f"only {used} usable frame pairs ({sum(run_m):.1f} m): walk further on textured floor "
                  "(--steps 15, --walk-secs 0.8)")
     from jedai.perception.camera import solve_eye_height_chain
     eye, vh, res = solve_eye_height_chain(runs, run_m, cam.f, h)
@@ -169,8 +184,11 @@ def do_walk(folder: Path):
           f"pitch {math.degrees(math.atan((h / 2 - vh) / cam.f)):+.2f} deg, fit residual {res * 100:.1f}%")
     if res > 0.10:
         print("WARNING: matches disagree by over 10%: the floor isn't flat, or something moved")
-    save_cam({"eye_height_m": round(eye, 4), "horizon_frac": round(vh / h, 4),
-              "walk_capture": folder.name, "walk_residual": round(res, 4)})
+    out = {"eye_height_m": round(eye, 4), "horizon_frac": round(vh / h, 4),
+           "walk_capture": folder.name, "walk_residual": round(res, 4)}
+    if save:
+        save_cam(out)
+    return dict(out, floor_matches=n_match, pairs=used, hud_metres=round(sum(run_m), 2))
 
 
 def main():
@@ -183,7 +201,10 @@ def main():
         return
     if not a.folder:
         sys.exit("give the capture folder")
-    {"spin": do_spin, "walk": do_walk}[a.what](Path(a.folder))
+    try:
+        {"spin": do_spin, "walk": do_walk}[a.what](Path(a.folder))
+    except CalibError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

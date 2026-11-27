@@ -16,8 +16,11 @@ For every backend it measures, with no hand labels:
             and the share of floor pixels within 10% once the frame's scale is fixed (shape).
             da2_rel_ground is fitted on that floor, so its floor numbers are ~perfect by
             construction: judge it on contact and the map.
-  contact   Frames from `vision_capture.py bump`: the character is touching a wall, so the wall
-            straight ahead is under a metre away. Reports the depth the model gives there.
+  approach  THE 1:1 TEST (Marc, 27 Nov: 1 m in game = 1 m in the map). `vision_capture.py bump`
+            walks straight at a wall, a HUD position per frame. The depth straight ahead must shrink
+            metre for metre with the HUD distance still to go: slope of depth vs HUD distance,
+            1.00 = true scale. Needs a bump capture started at least ~5 m from the wall.
+  contact   The depth at the touching frame (how far the eye stops from the wall).
   map       All posed frames (walk / bump) fused into the occupancy grid, drawn from above with the
             nav DB's contact marks (green clear, red blocked, orange suspect) and --points. Walls
             should sit on the red marks and doorways should be white.
@@ -96,6 +99,7 @@ def run_backend(name, frames, cam_full, a, out: Path):
     except Exception:  # noqa: BLE001
         torch = None
     ratios, shapes, contact, ms, focal = [], [], [], [], []
+    approach = {}                          # bump capture -> [(pos, centre depth, contact?)]
     raw_points = []                        # (depth, cam, pos, heading) for the scale-corrected map
     for i, r in enumerate(frames):
         frame = cv2.imread(str(r["_path"]))
@@ -114,9 +118,12 @@ def run_backend(name, frames, cam_full, a, out: Path):
         cam = cam_full.resized(w, h)
         if i in (0, len(frames) // 2, len(frames) - 1):
             depth_png(frame, depth, out / f"{name}_depth_{i:03d}.png")
+        centre = depth[int(0.45 * h):int(0.55 * h), int(0.47 * w):int(0.53 * w)]
+        centre = float(np.nanmedian(np.where(np.isfinite(centre), centre, np.nan)))
+        if r.get("mode") == "bump" and r.get("pos"):
+            approach.setdefault(str(r["_path"].parent), []).append((r["pos"], centre, bool(r.get("contact"))))
         if r.get("contact"):
-            c = depth[int(0.4 * h):int(0.6 * h), int(0.45 * w):int(0.55 * w)]
-            contact.append(float(np.nanmedian(np.where(np.isfinite(c), c, np.nan))))
+            contact.append(centre)
         else:
             vs, us = ground_band(cam, h, w)
             geo = cam.ground_depth(vs.astype(np.float64))
@@ -134,6 +141,25 @@ def run_backend(name, frames, cam_full, a, out: Path):
     md.unload()
 
     scale = float(np.median(ratios)) if ratios else 1.0
+    # 1:1 check (Marc, 27 Nov: 1 m in game must be 1 m in the map). Walking straight at a wall,
+    # the depth straight ahead must shrink metre for metre with the HUD distance still to go:
+    # fit  depth = slope * hud_distance_to_contact + gap;  slope 1.00 = true scale, gap = how
+    # far the eye stops from the wall.
+    xs, ys = [], []
+    for seq in approach.values():
+        end = [p for p, _, c in seq if c]
+        if not end:
+            continue
+        ex, ez = end[-1]
+        for p, d, _ in seq:
+            if np.isfinite(d) and d < 25:
+                xs.append(math.hypot(p[0] - ex, p[1] - ez))
+                ys.append(d)
+    slope = gap = None
+    if len(xs) >= 4 and (max(xs) - min(xs)) >= 3.0:
+        A = np.stack([np.array(xs), np.ones(len(xs))], 1)
+        (slope, gap), *_ = np.linalg.lstsq(A, np.array(ys), rcond=None)
+        slope, gap = float(slope), float(gap)
     maps = {}
     for tag, k in (("raw", 1.0), ("scaled", 1.0 / scale)):
         g = OccupancyGrid()
@@ -148,6 +174,8 @@ def run_backend(name, frames, cam_full, a, out: Path):
         "scale_spread": None if len(ratios) < 2 else round(float(np.median(np.abs(np.log(np.array(ratios) / scale)))), 3),
         "floor_shape_10pct": None if not shapes else round(float(np.mean(shapes)), 3),
         "contact_m": [round(c, 2) for c in contact],
+        "approach_slope": None if slope is None else round(slope, 3),
+        "approach_gap_m": None if gap is None else round(gap, 2),
         "ms_per_frame": None if not ms else round(float(np.median(ms)), 1),
         "peak_gpu_gb": None if peak is None else round(peak, 2),
         "depth_pro_hfov": None if not focal else round(2 * math.degrees(math.atan(cam_full.width / 2 / float(np.median(focal)))), 1),
@@ -214,17 +242,17 @@ def main():
              f"Captures: {', '.join(Path(f).name for f in a.folders)} ({len(frames)} frames)  ",
              f"Camera: hfov {cam.hfov_deg:.2f} deg, eye {cam.eye_height_m:.3f} m, horizon {cam.horizon_frac:.3f}, "
              f"model input {a.width} px wide", "",
-             "| backend | floor scale (1.00 = metric) | scale spread | floor shape (within 10%) | contact depth m | ms/frame | GPU GB | notes |",
-             "|---|---|---|---|---|---|---|---|"]
+             "| backend | approach slope (1.00 = 1:1) | gap m | floor scale (1.00 = metric) | scale spread | floor shape (within 10%) | contact depth m | ms/frame | GPU GB | notes |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
     for r in results:
         if r.get("error"):
-            lines.append(f"| {r['backend']} | - | - | - | - | - | - | failed: {r['error'][:80]} |")
+            lines.append(f"| {r['backend']} | - | - | - | - | - | - | - | - | failed: {r['error'][:80]} |")
             continue
         note = "fitted on floor (scale ~1 by construction)" if r["backend"] == "da2_rel_ground" else ""
         if r.get("depth_pro_hfov"):
             note += f"its own FOV estimate {r['depth_pro_hfov']} deg"
         c = r["contact_m"]
-        lines.append(f"| {r['backend']} | {r['floor_scale']} | {r['scale_spread']} | {r['floor_shape_10pct']} | "
+        lines.append(f"| {r['backend']} | {r['approach_slope']} | {r['approach_gap_m']} | {r['floor_scale']} | {r['scale_spread']} | {r['floor_shape_10pct']} | "
                      f"{', '.join(map(str, c)) if c else '-'} | {r['ms_per_frame']} | {r['peak_gpu_gb']} | {note} |")
     lines += ["", "Maps: `<backend>_map.png`, left raw, right with the floor scale divided out. "
               "Black = wall, white = open, grey = unseen; squares = nav DB contact marks; blue = the walk.",
