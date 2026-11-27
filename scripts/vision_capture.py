@@ -194,6 +194,8 @@ def main():
     ap.add_argument("--settle", type=float, default=0.25, help="wait after a HUD toggle")
     ap.add_argument("--stop-settle", type=float, default=0.5, help="wait after moving, before reading")
     ap.add_argument("--no-zoom", action="store_true", help="already in first person")
+    ap.add_argument("--face-deg", type=float, default=0.0,
+                    help="turn this many degrees on the spot first (+ right, - left), at the calibrated rate")
     ap.add_argument("--stay-first-person", action="store_true")
     a = ap.parse_args()
     if a.mode == "walk" and not a.steps:
@@ -205,6 +207,13 @@ def main():
     try:
         if not a.no_zoom:
             r.first_person()
+        if a.face_deg:
+            cam_file = settings.path("data_dir") / "vision" / "camera.json"
+            cam = json.loads(cam_file.read_text()) if cam_file.exists() else {}
+            rate = float(cam.get("standing_turn_deg_s") or r_standing_rate())
+            r.keys.tap("RIGHT" if a.face_deg > 0 else "LEFT", abs(a.face_deg) / rate)
+            time.sleep(0.8)
+            print(f"turned {a.face_deg:+.0f} deg ({abs(a.face_deg) / rate:.2f} s at {rate:.1f} deg/s)")
         {"spin": run_spin, "walk": run_walk, "bump": run_bump,
          "still": lambda r, a: r.posed_frame(0)}[a.mode](r, a)
     except KeyboardInterrupt as e:
