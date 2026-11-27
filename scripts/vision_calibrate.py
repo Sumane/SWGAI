@@ -190,6 +190,14 @@ def do_walk(folder: Path, save: bool = True) -> dict:
                  "(--steps 15, --walk-secs 0.8)")
     from jedai.perception.camera import solve_eye_height_chain
     eye, vh, res = solve_eye_height_chain(runs, run_m, cam.f, h)
+    # Aliasing check (27 Nov): on a repeating floor (tiles) a step longer than about half a tile
+    # matches the *next* tile, so the floor seems to move a fraction of the true step and the eye
+    # height comes out several times too big (16.4 m from 6 m steps on the Coronet plaza). Every
+    # pair aliases the same way, so the fit itself looks perfect: only plausibility catches it.
+    if not (1.0 <= eye <= 2.5):
+        raise CalibError(f"eye height {eye:.2f} m is not a person's: on a tiled floor that means the steps were "
+                         "too long and the floor matched the next tile. Use short steps (--walk-secs 0.4, "
+                         "about half a metre each) and more of them (--walk-steps 40)")
     print(f"{n_match} floor matches from {used} pairs in {len(runs)} run(s), {sum(run_m):.1f} m by HUD")
     print(f"eye height = {eye:.3f} m, horizon row = {vh:.1f}/{h} ({vh / h:.3f}), "
           f"pitch {math.degrees(math.atan((h / 2 - vh) / cam.f)):+.2f} deg, fit residual {res * 100:.1f}%")
