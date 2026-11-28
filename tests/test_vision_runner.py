@@ -5,6 +5,7 @@ maps only while moving straight, and turns itself off instead of stopping a run.
 
 import json
 import math
+import time
 
 import numpy as np
 
@@ -138,3 +139,138 @@ def test_visual_heading_can_be_switched_off(tmp_path):
     assert r.vision is not None and r._yaw is None
     from jedai.perception.visual_yaw import TurnSpy
     assert not isinstance(r.keys, TurnSpy)
+
+
+# -- look before moving: compass + 360 scan (28 Nov) ------------------------------------------
+
+class SimWorld:
+    """The character's true facing, turned by the keys at a fixed rate, and the waypoint arrow
+    it would show (8 sectors, relative bearing to the waypoint)."""
+
+    def __init__(self, heading_deg, wp_xz, pos, rate_deg_s):
+        self.h = math.radians(heading_deg)       # compass bearing, clockwise from north (+z)
+        self.wp, self.pos, self.rate = wp_xz, pos, math.radians(rate_deg_s)
+        self.down = {}
+
+    def now_h(self):
+        h = self.h
+        for key, t0 in self.down.items():
+            h += (1 if key == "RIGHT" else -1) * self.rate * (time.time() - t0)
+        return h
+
+    def settle(self, key):
+        t0 = self.down.pop(key, None)
+        if t0 is not None:
+            self.h += (1 if key == "RIGHT" else -1) * self.rate * (time.time() - t0)
+
+    def arrow(self):
+        b = math.atan2(self.wp[0] - self.pos[0], self.wp[1] - self.pos[1])     # bearing to waypoint
+        rel = (b - self.now_h() + math.pi) % (2 * math.pi) - math.pi
+        names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        return names[int(round(math.degrees(rel) / 45.0)) % 8]
+
+
+class SimKeys:
+    def __init__(self, world):
+        self.w = world
+        self.autorun_active = False
+
+    def key_down(self, k):
+        if k in ("LEFT", "RIGHT"):
+            self.w.down[k] = time.time()
+
+    def key_up(self, k):
+        self.w.settle(k)
+
+    def tap(self, k, duration=0.0):
+        if k in ("LEFT", "RIGHT"):
+            self.w.h += (1 if k == "RIGHT" else -1) * self.w.rate * duration
+
+    def stop_movement(self):
+        pass
+
+    def release_all(self):
+        pass
+
+
+def _scan_runner(tmp_path, world, rate_deg_s):
+    r = make_vision_runner(tmp_path)
+    r.vision.depth = FakeDepth()
+    from jedai.perception.visual_yaw import TurnSpy
+    r._yaw.rate = math.radians(rate_deg_s)
+    r.keys = TurnSpy(SimKeys(world), r._yaw)
+    r.navigator.r.keys = r.keys
+    r.read_position = lambda: world.pos
+    r.target_status = lambda frame: (world.arrow(), 50, None)
+    r.screen = type("S", (), {"grab": staticmethod(lambda: np.full((180, 320, 3), 80, np.uint8))})()
+    r._wp_xz = world.wp
+    r._scans = []
+
+    class Rec:
+        def __init__(self):
+            self.events = []
+
+        def event(self, kind, frame=None, **f):
+            self.events.append((kind, f))
+    r.rec = Rec()
+    return r
+
+
+def test_compass_finds_the_facing_from_the_waypoint_arrow(tmp_path):
+    world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    h, width = r._compass()
+    assert h is not None, width
+    true = (math.sin(world.h), math.cos(world.h))
+    from jedai.perception.visual_yaw import angle_between
+    assert abs(math.degrees(angle_between(h, true))) < 8.0       # timing jitter at 360 deg/s
+    assert 30 < width < 60
+
+
+def test_scan_maps_all_round_before_moving(tmp_path):
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    fake = r.vision.depth
+
+    class Follow:                                   # render the room from the true facing
+        last_ms = 1.0
+
+        def infer(self, frame, camera):
+            h = world.now_h()
+            return render_depth(camera.resized(320, 180), world.pos, (math.sin(h), math.cos(h)), ROOM)
+    r.vision.depth = Follow()
+    assert fake is not None
+    assert r._scan("start") is True
+    kinds = [k for k, _ in r.rec.events]
+    assert "scan" in kinds
+    ev = dict(r.rec.events[kinds.index("scan")][1])
+    assert ev["frames"] == 15                       # 24 deg steps
+    assert ev["cells"] > 20
+    assert abs(ev["loop_error_deg"]) < 2            # 15 x 24 deg = 360: back where it started
+
+
+def test_no_compass_and_no_heading_maps_nothing(tmp_path):
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r.target_status = lambda frame: (None, None, None)         # no waypoint row on screen
+    assert r._scan("start") is False
+    assert r.vision.frames == 0 and r.rec.events[0][0] == "scan_skipped"
+
+
+def test_compass_refuses_an_arrow_for_a_waypoint_elsewhere(tmp_path):
+    world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r.target_status = lambda frame: (world.arrow(), 300, None)  # the row is a waypoint 300 m away
+    h, why = r._compass()
+    assert h is None and "300" in why
+
+
+def test_compass_uses_whichever_known_position_the_waypoint_row_matches(tmp_path):
+    """28 Nov find_entrance: the in-game waypoint sat on a ring point, not on the goal."""
+    world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r._wp_cands = [(300.0, 300.0), (0.0, 50.0)]        # the goal (far), then the leg's target
+    r._wp_xz = r._wp_cands[0]
+    h, width = r._compass()
+    assert h is not None, width
+    assert r._wp_xz == (0.0, 50.0)

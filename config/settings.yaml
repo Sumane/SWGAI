@@ -276,6 +276,13 @@ vision:
   yaw_scale: 0.9186             # measured turn x this = true turn. 28 Nov spin loop closure: 29 x 0.3 s
                                 #   steps summed to 382 deg, really 351 (camera.json FOV was solved for a
                                 #   level camera; with the 22.5 deg pitch, turns read 8.9% large)
+  scan:                         # 28 Nov (Marc): look before moving. Stand still, turn a full circle in
+    at_start: true              #   steps, depth from every step into the map, then let D* plan.
+    on_stuck: true              #   Heading: waypoint-arrow compass (bisect the 'N' sector), then the
+    after_stucks: 1             #   visual turn between still frames. Stuck: scan once per spot, from
+    step_deg: 24                #   the 2nd stuck there (after_stucks), not within min_gap_m of a scan.
+    settle_s: 0.2
+    min_gap_m: 8
   clear_mult: 0.3333            # unexplored (3.0) seen open -> 1.0, like a known-clear cell
   blocked_mult: 20.0            # unexplored seen as wall -> 60: go round, but never a closed door
   fit_m: 1.0                    # a 2 m D* cell stays open if a clear block this size fits (doorways)

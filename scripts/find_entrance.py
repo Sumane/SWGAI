@@ -64,6 +64,8 @@ def main():
     runner = NavigationRunner(settings)
     runner.apply_vehicle(settings.nav.get("foot_vehicle", "running"))
     goal = (a.x, a.z)
+    runner.waypoint_xz = goal          # the compass checks this and each leg's target against the
+                                       # distance the HUD row shows, and uses whichever matches
     t_end = time.time() + 60 * a.max_min
     log = []
     out = settings.path("debug_dir") / f"{time.strftime('%Y-%m-%d_%H%M%S')}_find_entrance.json"
@@ -113,7 +115,9 @@ def main():
             walked = 0.0
             here = None                                             # the ring point we probed from
             while walked < 2 * math.pi - 1e-6 and not stopped(res):
-                if here is not None and pos is not None and math.hypot(here[0] - pos[0], here[1] - pos[1]) > 6.0:
+                back = math.hypot(here[0] - pos[0], here[1] - pos[1]) if (here and pos) else 0.0
+                if 6.0 < back <= 20.0:
+                    # (28 Nov run: backing out 30-40 m to a stale ring point cost 60-140 s a time)
                     # the probe left us against the wall: back out the way we came first (that
                     # line is known open), like a player stepping back to look along the wall
                     res, pos, d = drive(here, 4.0, a.leg_s, "back")
@@ -132,6 +136,16 @@ def main():
                         break
                 if stopped(res):
                     break
+                if d is not None and d < best - 5.0 and pos is not None:
+                    # the leg itself got further in than any probe (28 Nov: a back leg passed
+                    # 5.7 m from the goal): try the goal from right here
+                    best = d
+                    res, pos, d = drive(goal, a.stop, a.probe_s * 2, "probe_on")
+                    if res == "arrived":
+                        result = "arrived"
+                        break
+                    if stopped(res):
+                        break
                 if d is not None and d < best:
                     best = d
                 if not reached:

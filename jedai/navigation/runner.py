@@ -75,6 +75,9 @@ class NavigationRunner:
         self._vision_poses = []
         self._vision_track = deque(maxlen=40)    # (time, pos) while moving, for the heading
         self._yaw = None                         # 28 Nov: visual heading tracker (vision on only)
+        self._wp_xz = None                       # where the HUD waypoint really is (compass)
+        self._wp_cands = []
+        self._scans = []                         # where this run looked round
         if self.vision_cfg.get("enabled"):
             try:
                 from .vision_map import VisionMapper
@@ -884,6 +887,12 @@ class NavigationRunner:
             return "no_waypoint"
 
         self.target_name = target["name"]
+        # 28 Nov: where the HUD waypoint the arrow points at really is (the compass needs it).
+        # A caller whose D* target differs from the in-game waypoint (find_entrance's ring legs)
+        # sets runner.waypoint_xz to the waypoint.
+        self._wp_cands = [p for p in (getattr(self, "waypoint_xz", None), target_xz) if p is not None]
+        self._wp_xz = self._wp_cands[0] if self._wp_cands else None
+        self._scans = []
         print(f"\n🎯  Target: '{self.target_name}' ({target['distance']}m)")
         print(f"   Vehicle: {self.current_vehicle} (max ~{self.max_speed} m/s)")
         print(f"   Corridor: ±{c['corridor_width']}m | Clear mark: {c['clear_hz']}Hz")
@@ -946,6 +955,8 @@ class NavigationRunner:
                 self.planner.hints = None
             else:
                 self._vision_first_person(True)
+                if self._scan_cfg().get("at_start", True):
+                    self._scan("start")
         self.keys.key_down("FORWARD")
 
         try:
@@ -1053,6 +1064,164 @@ class NavigationRunner:
             time.sleep(0.3)
         except Exception as e:  # noqa: BLE001
             print(f"\n[vision] camera zoom failed: {e}")
+
+    # -- look before moving (28 Nov) ---------------------------------------------------------
+    def _scan_cfg(self) -> dict:
+        return dict(self.vision_cfg.get("scan", {}) or {})
+
+    def _compass(self, max_s: float = 14.0):
+        """
+        Absolute heading from the waypoint arrow (Marc, 28 Nov: "we can make one"). The arrow
+        shows the waypoint's bearing relative to the facing in 8 sectors. Turning right at a
+        steady rate, the moment it enters 'N' and the moment it leaves 'N' straddle the exact
+        facing-the-waypoint instant; their midpoint is it (reading delays cancel: both edges
+        are late by the same amount). The time between them should be one 45 deg sector, a
+        check on both the arrow and the turn rate. Returns (heading now, sector width deg) or
+        (None, why).
+        """
+        if self._wp_xz is None or self._yaw is None:
+            return None, "no waypoint position" if self._wp_xz is None else "no tracker"
+        pos = self.read_position()
+        if pos is None:
+            return None, "no position"
+        rate = self._yaw.rate                                   # rad/s, standing turn
+        k = self.keys
+        k.stop_movement()
+        k.key_up("FORWARD")
+        time.sleep(0.15)
+        arrow, wp_dist = self.target_status(self.screen.grab())[:2]
+        if arrow is None:
+            return None, "no arrow (waypoint row not on screen)"
+        # which known position is the waypoint the arrow points at? The one whose distance the
+        # row shows (28 Nov, find_entrance: the in-game waypoint was on a ring point, not the goal)
+        cands = getattr(self, "_wp_cands", None) or [self._wp_xz]
+        if wp_dist is not None:
+            fits = [c for c in cands
+                    if abs(float(wp_dist) - math.hypot(c[0] - pos[0], c[1] - pos[1])) <= 5.0 + 0.1 * float(wp_dist)]
+            if not fits:
+                # the arrow belongs to a waypoint somewhere else: its bearing would be wrong
+                return None, (f"waypoint row says {wp_dist} m; known positions are "
+                              + ", ".join(f"{math.hypot(c[0] - pos[0], c[1] - pos[1]):.0f} m" for c in cands))
+            self._wp_xz = fits[0]
+        if arrow == "N":                                       # already facing it: back out left first
+            k.key_down("LEFT")
+            t0 = time.time()
+            while time.time() - t0 < 4.0 and self.target_status(self.screen.grab())[0] == "N":
+                pass
+            k.key_up("LEFT")
+            time.sleep(0.1)
+        k.key_down("RIGHT")
+        t0, t_in, t_out, prev = time.time(), None, None, None
+        try:
+            while time.time() - t0 < max_s:
+                if self.should_stop():
+                    return None, "stopped"
+                a = self.target_status(self.screen.grab())[0]
+                t = time.time()
+                if a == "N" and prev not in (None, "N") and t_in is None:
+                    t_in = t
+                elif prev == "N" and a != "N" and t_in is not None:
+                    t_out = t
+                    break
+                if a is not None:
+                    prev = a
+        finally:
+            k.key_up("RIGHT")
+            t_end = time.time()
+        if t_in is None or t_out is None:
+            return None, "arrow never crossed N"
+        width = math.degrees(rate * (t_out - t_in))
+        if not 25.0 <= width <= 70.0:
+            return None, f"N sector {width:.0f} deg wide, not ~45"
+        dx, dz = self._wp_xz[0] - pos[0], self._wp_xz[1] - pos[1]
+        n = math.hypot(dx, dz)
+        if n < 3.0:
+            return None, "waypoint too close for a bearing"
+        from ..perception.visual_yaw import rotate_heading
+        h = rotate_heading((dx / n, dz / n), rate * (t_end - (t_in + t_out) / 2))
+        return h, width
+
+    def _scan(self, why: str, pos=None):
+        """
+        Look before moving (Marc, 28 Nov): stand still, turn a full circle in steps, and put a
+        depth frame from every step into the vision map, so D* plans in what's really around
+        the bot instead of discovering walls by walking into them. Still frames (validated:
+        depth within ~1 m to 12 m), the position fixed, the heading absolute from the compass
+        and carried round by the visual turn between steps (28 Nov spin: 351.3 vs 351.0 deg).
+        A scan that can't get an absolute heading maps nothing (walls in the wrong place are
+        worse than none).
+        """
+        vm, ty = self.vision, self._yaw
+        if vm is None or ty is None:
+            return False
+        c = self._scan_cfg()
+        try:
+            pos = self.read_position() or pos
+            if pos is None:
+                return False
+            h, info = self._compass()
+            if h is None:
+                if ty.heading is None or ty.dead_reckoned:
+                    print(f"\n[scan] {why}: no compass ({info}) and no trusted heading: skipped")
+                    self.rec.event("scan_skipped", why=why, compass=info)
+                    return False
+                h, info = ty.heading, f"tracker ({info})"
+            ty.yaw.reset()
+            ty.heading, ty.source, ty.dead_reckoned, ty._pending = h, "compass", False, 0.0
+            step = float(c.get("step_deg", 24.0))
+            n = int(math.ceil(360.0 / step))
+            secs = math.radians(step) / ty.rate
+            settle = float(c.get("settle_s", 0.2))
+            p = (float(pos[0]), float(pos[1]))
+            cells0, frames0 = len(vm.layer), vm.frames
+            start_h = h
+            for i in range(n + 1):
+                if self.should_stop():
+                    break
+                time.sleep(settle)
+                frame = self.screen.grab()
+                h = ty.update(frame, None)
+                if h is None:
+                    break
+                if i < n:                                       # the last frame only closes the loop
+                    vm._t = -1e9                                # never throttled inside a scan
+                    changed = vm.tick(frame, p, h)
+                    if changed:
+                        self.planner.note_hints(changed)
+                    vm.last = {}
+                    self.keys.tap("RIGHT", secs)
+            from ..perception.visual_yaw import angle_between
+            closure = math.degrees(angle_between(start_h, h)) if h is not None else None
+            self._vision_poses.append(p)
+            self._scans.append(p)
+            try:                                               # the navigator's own heading is stale
+                self.navigator._seed_heading(h)
+                self.navigator._prev_pos = None
+            except Exception:  # noqa: BLE001
+                pass
+            cinfo = info if isinstance(info, str) else f"N sector {info:.0f} deg"
+            print(f"\n[scan] {why}: {vm.frames - frames0} frames, {len(vm.layer) - cells0:+d} D* cells, "
+                  f"compass {cinfo}, loop error {closure if closure is None else round(closure, 1)} deg")
+            self.rec.event("scan", self.screen.grab(), why=why, pos=p, frames=vm.frames - frames0,
+                           cells=len(vm.layer) - cells0, compass=info if isinstance(info, str) else round(info, 1),
+                           loop_error_deg=None if closure is None else round(closure, 1))
+            return True
+        except Exception as e:  # noqa: BLE001 - a scan is a bonus; never stop the run for it
+            print(f"\n[scan] {why} failed: {type(e).__name__}: {e}")
+            self.rec.event("scan_failed", why=f"{type(e).__name__}: {e}")
+            return False
+
+    def _maybe_scan_on_stuck(self, pos):
+        """Stuck again in the same place: look round before the unstick, once per spot."""
+        c = self._scan_cfg()
+        if not c.get("on_stuck", True) or self.vision is None or self._yaw is None or pos is None:
+            return
+        if self.navigator._recal_cycles < int(c.get("after_stucks", 1)):
+            return
+        gap = float(c.get("min_gap_m", 8.0))
+        if any(math.hypot(pos[0] - q[0], pos[1] - q[1]) < gap for q in self._scans):
+            return
+        self._scan("stuck", pos)
 
     def _start_heading_tracker(self, settings):
         """28 Nov: carry the camera heading through turns from the pictures (VisualYaw) and the
@@ -1439,6 +1608,7 @@ class NavigationRunner:
                 self._dismount_dist = dist
                 k.key_down("FORWARD")
             elif steer == "RECAL":
+                self._maybe_scan_on_stuck(pos)
                 result = nav.do_recal(pos)
                 if result is True:
                     k.key_down("FORWARD")
