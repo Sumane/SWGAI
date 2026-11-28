@@ -155,6 +155,9 @@ def do_walk(folder: Path, save: bool = True) -> dict:
     if "hfov_deg" not in cam_d:
         raise CalibError("no FOV yet: run the spin calibration first")
     recs, imgs = load_frames(folder)
+    # 28 Nov: at night the floor is near-black and ORB found nothing; local contrast fixes it
+    clahe = cv2.createCLAHE(3.0, (8, 8))
+    imgs = [clahe.apply(im) for im in imgs]
     h, w = imgs[0].shape
     cam = Camera(w, h, float(cam_d["hfov_deg"]))
     mask = np.zeros((h, w), np.uint8)
