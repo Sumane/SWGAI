@@ -37,7 +37,9 @@ class VisualYaw:
         self.width = int(width)
         self.boxes = mask_boxes or []
         self.orb = cv2.ORB_create(n_features, fastThreshold=10)
-        self.bf = cv2.BFMatcher(cv2.NORM_HAMMING, crossCheck=True)
+        self.bf = cv2.BFMatcher(cv2.NORM_HAMMING)
+        self.ratio = 0.8              # Lowe's ratio test: dark tiled floors gave crossCheck pairs
+                                      # that were mostly wrong (live run 120409)
         self.min_matches = int(min_matches)
         self.near_rows_frac = float(near_rows_frac)   # rows below this fraction: near floor, skipped
         self.max_spread = math.radians(max_spread_deg)
@@ -78,7 +80,8 @@ class VisualYaw:
         if d1 is None or d2 is None or len(kp1) < self.min_matches or len(kp2) < self.min_matches:
             self.last = {"ok": False, "why": "few features"}
             return None
-        m = self.bf.match(d1, d2)
+        m = [p[0] for p in self.bf.knnMatch(d1, d2, k=2)
+             if len(p) == 2 and p[0].distance < self.ratio * p[1].distance]
         if len(m) < self.min_matches:
             self.last = {"ok": False, "why": "few matches", "matches": len(m)}
             return None

@@ -1,0 +1,95 @@
+"""
+scripts/find_entrance.py (28 Nov): walk round a building to find its way in. Simulated building:
+a 30 m square round the goal with one 4 m door; the fake navigation goes straight and, like D*
+with contact marks, tries a couple of metres either side when it bumps a wall.
+"""
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+W = 15.0
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _door_ok(side, x, z):
+    on = {"E": abs(x - W) < 0.3, "W": abs(x + W) < 0.3, "N": abs(z - W) < 0.3, "S": abs(z + W) < 0.3}[side]
+    along = abs(z) if side in "EW" else abs(x)
+    return on and along < 2.0
+
+
+def _blocked(door, x0, z0, x1, z1):
+    n = 400
+    prev_in = abs(x0) < W and abs(z0) < W
+    for i in range(1, n + 1):
+        t = i / n
+        x, z = x0 + (x1 - x0) * t, z0 + (z1 - z0) * t
+        inside = abs(x) < W and abs(z) < W
+        if inside != prev_in:
+            if _door_ok(door, x, z):
+                prev_in = inside
+                continue
+            t2 = (i - 1) / n
+            return (x0 + (x1 - x0) * t2, z0 + (z1 - z0) * t2)
+    return None
+
+
+def _fake_runner(start, door):
+    class FakeRunner:
+        def __init__(self, settings):
+            self.cfg = {"no_progress_s": 900, "no_progress_m": 5}
+            self.pos = start
+            self.rec = types.SimpleNamespace(dir="sim")
+            self.calls = 0
+
+        def apply_vehicle(self, k):
+            pass
+
+        def read_position(self):
+            return self.pos
+
+        def should_stop(self):
+            return False
+
+        def shutdown(self):
+            pass
+
+        def navigate(self, name, target_xz=None, stop_dist=4):
+            self.calls += 1
+            (x0, z0), (x1, z1) = self.pos, target_xz
+            hit = _blocked(door, x0, z0, x1, z1)
+            if hit is None:
+                self.pos = (x1, z1)
+                return "arrived"
+            hx, hz = hit
+            for off in (2, -2, 4, -4):
+                for s in ((hx, hz + off), (hx + off, hz)):
+                    if _blocked(door, x0, z0, *s) is None and _blocked(door, *s, x1, z1) is None:
+                        self.pos = (x1, z1)
+                        return "arrived"
+            self.pos = hit
+            return "no_progress"
+    return FakeRunner
+
+
+@pytest.mark.parametrize("start,door", [((-40.0, 3.0), "E"), ((-40.0, 3.0), "N"),
+                                        ((0.0, -40.0), "N"), ((30.0, 30.0), "W")])
+def test_walks_round_the_building_and_finds_the_door(tmp_path, monkeypatch, start, door):
+    spec = importlib.util.spec_from_file_location("find_entrance", ROOT / "scripts" / "find_entrance.py")
+    fe = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    spec.loader.exec_module(fe)
+    import jedai.config as C
+    import jedai.navigation.runner as R
+    monkeypatch.setattr(R, "NavigationRunner", _fake_runner(start, door))
+    monkeypatch.setitem(C.settings.raw.setdefault("paths", {}), "debug_dir", str(tmp_path))
+    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr(fe.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sys, "argv", ["find_entrance.py", "0", "0", "--stop", "3"])
+    fe.main()
+    import json
+    out = json.loads(next(tmp_path.glob("*_find_entrance.json")).read_text())
+    assert out["result"] == "arrived"
+    assert out["legs"][-1]["kind"].startswith("probe") and len(out["legs"]) < 40
