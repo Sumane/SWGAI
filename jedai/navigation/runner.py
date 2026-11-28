@@ -1078,42 +1078,66 @@ class NavigationRunner:
 
     def _compass(self, max_s: float = 14.0):
         """
-        Absolute heading from the waypoint arrow (Marc, 28 Nov: "we can make one"). The arrow
+        Absolute heading from a waypoint arrow (Marc, 28 Nov: "we can make one"). The arrow
         shows the waypoint's bearing relative to the facing in 8 sectors. Turning right at a
         steady rate, the moment it enters 'N' and the moment it leaves 'N' straddle the exact
         facing-the-waypoint instant; their midpoint is it (reading delays cancel: both edges
         are late by the same amount). The time between them should be one 45 deg sector, a
-        check on both the arrow and the turn rate. Returns (heading now, sector width deg) or
-        (None, why).
+        check on both the arrow and the turn rate. Any row of the waypoint panel will do, as
+        long as its distance says which known position it is (17:31 run: 24 of 31 scans had
+        no compass because the row named like the target was some other, stale waypoint).
+        Returns (heading now, sector width deg) or (None, why).
         """
-        if self._wp_xz is None or self._yaw is None:
-            return None, "no waypoint position" if self._wp_xz is None else "no tracker"
+        cands = [c for c in (getattr(self, "_wp_cands", None) or [self._wp_xz]) if c is not None]
+        if not cands or self._yaw is None:
+            return None, "no waypoint position" if not cands else "no tracker"
         pos = self.read_position()
         if pos is None:
             return None, "no position"
         rate = self._yaw.rate                                   # rad/s, standing turn
+
+        def rows():
+            try:
+                return list(self.hud.waypoints(self.screen.grab(), self.should_stop))
+            except Exception:  # noqa: BLE001
+                return []
+
+        # pick the panel row whose distance matches one of the known positions
+        pick = None
+        for w in rows():
+            d = getattr(w, "distance", None)
+            if d is None or not getattr(w, "arrow", None):
+                continue
+            for c in cands:
+                want = math.hypot(c[0] - pos[0], c[1] - pos[1])
+                if want >= 3.0 and abs(float(d) - want) <= 5.0 + 0.1 * want:
+                    if pick is None or abs(float(d) - want) < pick[2]:
+                        pick = (c, float(d), abs(float(d) - want))
+        if pick is None:
+            return None, "no waypoint row matches a known position"
+        wp, wp_d, _ = pick
+        self._wp_xz = wp
+
+        def arrow():
+            best = None
+            for w in rows():
+                d = getattr(w, "distance", None)
+                if d is not None and abs(float(d) - wp_d) <= 4.0 + 0.05 * wp_d and getattr(w, "arrow", None):
+                    if best is None or abs(float(d) - wp_d) < best[1]:
+                        best = (w.arrow, abs(float(d) - wp_d))
+            return best[0] if best else None
+
         k = self.keys
         k.stop_movement()
         k.key_up("FORWARD")
         time.sleep(0.15)
-        arrow, wp_dist = self.target_status(self.screen.grab())[:2]
-        if arrow is None:
-            return None, "no arrow (waypoint row not on screen)"
-        # which known position is the waypoint the arrow points at? The one whose distance the
-        # row shows (28 Nov, find_entrance: the in-game waypoint was on a ring point, not the goal)
-        cands = getattr(self, "_wp_cands", None) or [self._wp_xz]
-        if wp_dist is not None:
-            fits = [c for c in cands
-                    if abs(float(wp_dist) - math.hypot(c[0] - pos[0], c[1] - pos[1])) <= 5.0 + 0.1 * float(wp_dist)]
-            if not fits:
-                # the arrow belongs to a waypoint somewhere else: its bearing would be wrong
-                return None, (f"waypoint row says {wp_dist} m; known positions are "
-                              + ", ".join(f"{math.hypot(c[0] - pos[0], c[1] - pos[1]):.0f} m" for c in cands))
-            self._wp_xz = fits[0]
-        if arrow == "N":                                       # already facing it: back out left first
+        a0 = arrow()
+        if a0 is None:
+            return None, "the matching row has no arrow"
+        if a0 == "N":                                          # already facing it: back out left first
             k.key_down("LEFT")
             t0 = time.time()
-            while time.time() - t0 < 4.0 and self.target_status(self.screen.grab())[0] == "N":
+            while time.time() - t0 < 4.0 and arrow() == "N":
                 pass
             k.key_up("LEFT")
             time.sleep(0.1)
@@ -1123,7 +1147,7 @@ class NavigationRunner:
             while time.time() - t0 < max_s:
                 if self.should_stop():
                     return None, "stopped"
-                a = self.target_status(self.screen.grab())[0]
+                a = arrow()
                 t = time.time()
                 if a == "N" and prev not in (None, "N") and t_in is None:
                     t_in = t
@@ -1140,10 +1164,8 @@ class NavigationRunner:
         width = math.degrees(rate * (t_out - t_in))
         if not 25.0 <= width <= 70.0:
             return None, f"N sector {width:.0f} deg wide, not ~45"
-        dx, dz = self._wp_xz[0] - pos[0], self._wp_xz[1] - pos[1]
+        dx, dz = wp[0] - pos[0], wp[1] - pos[1]
         n = math.hypot(dx, dz)
-        if n < 3.0:
-            return None, "waypoint too close for a bearing"
         from ..perception.visual_yaw import rotate_heading
         h = rotate_heading((dx / n, dz / n), rate * (t_end - (t_in + t_out) / 2))
         return h, width
@@ -1451,6 +1473,18 @@ class NavigationRunner:
                     return False
             else:
                 worse_ticks = 0
+            # 28 Nov: a caller can name a second point that also counts as "there" (find_entrance:
+            # the real goal, while D* drives to a ring point). 17:31 run: a ring leg passed 5.0 m
+            # from the terminal, inside the 6 m stop, and walked on.
+            also = getattr(self, "also_arrive", None)
+            if also is not None and pos is not None:
+                (gx, gz), gr = also
+                if math.hypot(pos[0] - gx, pos[1] - gz) <= gr:
+                    print(f"\n🏁 Within {gr:g} m of the real goal ({gx:.0f},{gz:.0f}): stopping here")
+                    self.rec.event("arrived_goal", frame=frame, pos=pos, goal=(gx, gz))
+                    self._end_reason = "arrived_goal"
+                    k.key_up("FORWARD")
+                    return False
             # 20 Nov (Keren): 34 minutes and 143 stucks within ~40 m of a terminal that sat in a
             # hole in the navmesh, and nothing stopped it. No real progress for no_progress_s
             # (much less if the goal is inside a building on the navmesh): stop, say why, and

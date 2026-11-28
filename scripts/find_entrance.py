@@ -34,6 +34,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _bootstrap  # noqa: E402,F401
 
 
+class GoalReached(Exception):
+    pass
+
+
 def ring_point(goal, r, ang):
     return (goal[0] + r * math.cos(ang), goal[1] + r * math.sin(ang))
 
@@ -64,6 +68,7 @@ def main():
     runner = NavigationRunner(settings)
     runner.apply_vehicle(settings.nav.get("foot_vehicle", "running"))
     goal = (a.x, a.z)
+    runner.also_arrive = (goal, a.stop)  # any leg that passes within --stop of the goal ends there
     runner.waypoint_xz = goal          # the compass checks this and each leg's target against the
                                        # distance the HUD row shows, and uses whichever matches
     t_end = time.time() + 60 * a.max_min
@@ -84,8 +89,13 @@ def main():
                    secs=round(time.time() - t0), pos=list(pos) if pos else None,
                    goal_dist=round(d, 1) if d is not None else None,
                    run=str(getattr(runner.rec, "dir", "")), **info)
+        reached = res == "arrived_goal" or (d is not None and d <= a.stop + 0.5)
+        if reached and kind != "probe":
+            rec["note"] = "reached the goal during this leg"
         log.append(rec)
         save("running")
+        if reached:
+            raise GoalReached()                             # ends the search wherever it is
         print(f"\n[entrance] {kind} -> {rec['target']}: {res} in {rec['secs']} s, "
               f"{rec['goal_dist']} m from the goal")
         return res, pos, d
@@ -96,6 +106,15 @@ def main():
     print("Switch to the game: starting in 5 s")
     time.sleep(5)
     result = "gave up"
+    cmd = (settings.raw.get("harness", {}) or {}).get("waypoint_command")
+    if cmd:
+        # a waypoint on the goal, so the scans' arrow compass has a row it can trust (17:31 run:
+        # 24 of 31 scans had no compass: the only route_goto row was a stale one elsewhere)
+        try:
+            runner.keys.chat(cmd.format(x=int(round(goal[0])), z=int(round(goal[1])), label="route_goto"))
+            time.sleep(1.5)
+        except Exception as e:  # noqa: BLE001
+            print(f"[entrance] couldn't set the goal waypoint: {e}")
     try:
         res, pos, d = drive(goal, a.stop, a.probe_s, "probe")
         best = d if d is not None else 1e9
@@ -171,6 +190,8 @@ def main():
                 break
         if stopped(res) and result != "arrived":
             result = "stopped (F8 or time limit)"
+    except GoalReached:
+        result = "arrived"
     finally:
         runner.cfg["no_progress_s"], runner.cfg["no_progress_m"] = base_np
         save(result)

@@ -93,3 +93,33 @@ def test_walks_round_the_building_and_finds_the_door(tmp_path, monkeypatch, star
     out = json.loads(next(tmp_path.glob("*_find_entrance.json")).read_text())
     assert out["result"] == "arrived"
     assert out["legs"][-1]["kind"].startswith("probe") and len(out["legs"]) < 40
+
+
+def test_a_leg_that_passes_the_goal_ends_the_search(tmp_path, monkeypatch):
+    """28 Nov 17:31: a ring leg went 5.0 m from the terminal, inside the 6 m stop, and walked on."""
+    spec = importlib.util.spec_from_file_location("find_entrance", ROOT / "scripts" / "find_entrance.py")
+    fe = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    spec.loader.exec_module(fe)
+    import json
+
+    import jedai.config as C
+    import jedai.navigation.runner as R
+    Base = _fake_runner((-40.0, 3.0), "E")
+
+    class PassesBy(Base):
+        def navigate(self, name, target_xz=None, stop_dist=4):
+            if self.calls == 1:                       # the first ring leg: passes the goal
+                self.calls += 1
+                self.pos = (0.5, 4.0)
+                return "arrived_goal"
+            return super().navigate(name, target_xz, stop_dist)
+    monkeypatch.setattr(R, "NavigationRunner", PassesBy)
+    monkeypatch.setitem(C.settings.raw.setdefault("paths", {}), "debug_dir", str(tmp_path))
+    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr(fe.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sys, "argv", ["find_entrance.py", "0", "0", "--stop", "6"])
+    fe.main()
+    out = json.loads(next(tmp_path.glob("*_find_entrance.json")).read_text())
+    assert out["result"] == "arrived" and len(out["legs"]) == 2
+    assert out["legs"][-1]["kind"] == "ring" and "reached the goal" in out["legs"][-1]["note"]

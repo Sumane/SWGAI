@@ -294,7 +294,8 @@ vision:
     at_start: true              #   steps, depth from every step into the map, then let D* plan.
     on_stuck: true              #   Heading: waypoint-arrow compass (bisect the 'N' sector), then the
     after_stucks: 1             #   visual turn between still frames. Stuck: scan once per spot, from
-    step_deg: 24                #   the 2nd stuck there (after_stucks), not within min_gap_m of a scan.
+    step_deg: 18                #   the 2nd stuck there (after_stucks), not within min_gap_m of a scan.
+                                #   (24 -> 18 deg, 17:31 run: loop errors up to 23 deg; more overlap)
     settle_s: 0.2
     min_gap_m: 8
   clear_mult: 0.3333            # unexplored (3.0) seen open -> 1.0, like a known-clear cell

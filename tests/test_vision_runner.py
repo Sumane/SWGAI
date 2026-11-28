@@ -201,7 +201,10 @@ def _scan_runner(tmp_path, world, rate_deg_s):
     r.keys = TurnSpy(SimKeys(world), r._yaw)
     r.navigator.r.keys = r.keys
     r.read_position = lambda: world.pos
-    r.target_status = lambda frame: (world.arrow(), 50, None)
+    from jedai.perception.hud import Waypoint
+    world.rows = lambda: [Waypoint("tav", 300, (0, 0), "SE"),                 # someone else's row
+                          Waypoint("route_goto", 50, (0, 0), world.arrow())]  # 50 m: the waypoint
+    r.hud = type("H", (), {"waypoints": lambda self, frame, stop=None: world.rows()})()
     r.screen = type("S", (), {"grab": staticmethod(lambda: np.full((180, 320, 3), 80, np.uint8))})()
     r._wp_xz = world.wp
     r._scans = []
@@ -252,17 +255,18 @@ def test_scan_maps_all_round_before_moving(tmp_path):
 def test_no_compass_and_no_heading_maps_nothing(tmp_path):
     world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
     r = _scan_runner(tmp_path, world, 360.0)
-    r.target_status = lambda frame: (None, None, None)         # no waypoint row on screen
+    world.rows = lambda: []                                    # no waypoint row on screen
     assert r._scan("start") is False
     assert r.vision.frames == 0 and r.rec.events[0][0] == "scan_skipped"
 
 
 def test_compass_refuses_an_arrow_for_a_waypoint_elsewhere(tmp_path):
+    from jedai.perception.hud import Waypoint
     world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
     r = _scan_runner(tmp_path, world, 360.0)
-    r.target_status = lambda frame: (world.arrow(), 300, None)  # the row is a waypoint 300 m away
+    world.rows = lambda: [Waypoint("route_goto", 300, (0, 0), world.arrow())]   # a waypoint 300 m away
     h, why = r._compass()
-    assert h is None and "300" in why
+    assert h is None and "matches" in why
 
 
 def test_compass_uses_whichever_known_position_the_waypoint_row_matches(tmp_path):
