@@ -280,11 +280,13 @@ vision:
                                 #   steps summed to 382 deg, really 351 (camera.json FOV was solved for a
                                 #   level camera; with the 22.5 deg pitch, turns read 8.9% large)
   pitch:                        # 28 Nov (Marc): get the camera off the floor. Applied after every zoom
-    reset: true                 #   into first person (runner + vision_capture): CAM_RESET first if
-    up_s: 0.45                  #   true, then CAM_UP held up_s (or CAM_DOWN held down_s). Set from
-                                #   pitch_probe 131639: numpad 8 = 31 deg/s, so 0.45 s = ~14 deg up,
-                                #   from 22.5 down to ~8.5 down (numpad 5 reset: no change, i.e. the
-                                #   default first-person angle IS the 22.5 down; harmless, kept).
+    reset: false                #   into first person (runner + vision_capture): CAM_RESET if true,
+    floor_s: 4.0                #   then CAM_DOWN held floor_s (to the camera's lower limit: a fixed
+    up_s: 2.6                   #   start - the pitch persists between zooms and numpad 5 doesn't reset
+                                #   it, so a bare "up 0.45 s" stacked up to looking at the ceiling),
+                                #   then CAM_UP held up_s. numpad 8 = ~31 deg/s (pitch_probe 131639);
+                                #   2.6 s is a GUESS (limit = straight down -> ~8 deg down): check
+                                #   with stills, then recalibrate.
     down_s: 0.0                 #   scripts/pitch_probe.py, then REDO the camera calibration (spin +
                                 #   walk): camera.json's pitch must match the camera the bot drives with.
   scan:                         # 28 Nov (Marc): look before moving. Stand still, turn a full circle in

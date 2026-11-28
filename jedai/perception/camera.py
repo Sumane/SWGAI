@@ -307,6 +307,14 @@ def apply_first_person_pitch(keys, vision_cfg, sleep=None):
         keys.tap("CAM_RESET", 0.1)
         sleep(0.4)
         done.append("reset")
+    floor = float(p.get("floor_s", 0) or 0)
+    if floor > 0:
+        # 28 Nov: Numpad 5 doesn't reset the first-person pitch and the pitch persists between
+        # zooms, so "up 0.45 s" after every zoom stacked up until the camera looked at the
+        # ceiling. Hold DOWN long enough to hit the camera's lower limit: a fixed start, every time.
+        keys.tap("CAM_DOWN", floor)
+        sleep(0.3)
+        done.append(f"CAM_DOWN {floor:g}s (to the limit)")
     for key, secs in (("CAM_UP", float(p.get("up_s", 0) or 0)), ("CAM_DOWN", float(p.get("down_s", 0) or 0))):
         if secs > 0:
             keys.tap(key, secs)
