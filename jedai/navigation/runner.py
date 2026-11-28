@@ -1215,6 +1215,7 @@ class NavigationRunner:
             cells0, frames0 = len(vm.layer), vm.frames
             start_h = h
             from ..perception.visual_yaw import angle_between, rotate_heading
+            self._spin_turned = None
             if c.get("mode", "spin") == "spin":
                 shots, turned, h, frame, completed = self._scan_spin(ty, h, step)
             else:
@@ -1236,6 +1237,11 @@ class NavigationRunner:
                 fix, how = angle_between(h, rotate_heading(start_h, y_close)), "loop closure"
                 h = rotate_heading(h, fix)
                 ty.heading = h
+            elif completed and getattr(self, "_spin_turned", None):
+                # can't match the views: trust the key time for the total turn instead
+                fix, how = angle_between(h, rotate_heading(start_h, self._spin_turned)), "key time"
+                h = rotate_heading(h, fix)
+                ty.heading = h
             elif closure is None or abs(closure) > float(c.get("max_loop_err_deg", 12.0)):
                 print(f"\n[scan] {why}: loop error {closure} deg, first/last frames don't match: nothing mapped")
                 self.rec.event("scan_rejected", why=why, loop_error_deg=closure)
@@ -1244,11 +1250,15 @@ class NavigationRunner:
                 print(f"\n[scan] {why}: loop closure moves it {math.degrees(fix):.0f} deg: nothing mapped")
                 self.rec.event("scan_rejected", why=why, fix_deg=round(math.degrees(fix), 1))
                 shots = []
-            if shots and c.get("fresh_map", True):              # Marc, 28 Nov: each good scan replaces
-                gone = vm.clear()                                 # the map, so errors can't pile up
+            fresh = c.get("fresh_map", "local")
+            if shots and fresh:                                 # Marc, 28 Nov: each good scan replaces
+                if fresh == "all":                              # the map, so errors can't pile up;
+                    gone = vm.clear()                           # "local": only within its view
+                    cells0 = 0
+                else:
+                    gone = vm.clear_around(p)
                 if gone:
                     self.planner.note_hints(gone)
-                cells0 = 0
             for frame, hs, t in shots:
                 hc = rotate_heading(hs, fix * (t / turned)) if turned > 0 else hs
                 vm._t = -1e9                                    # never throttled inside a scan
@@ -1322,34 +1332,34 @@ class NavigationRunner:
         """
         One smooth full circle (Marc, 28 Nov: "is it possible to speed up the scan?"): hold RIGHT
         and look all the way round, ~9 s at 42 deg/s, instead of 20 tap-stop-settle steps
-        (~20 s). Every frame feeds the visual turn (small turns between frames match far better
-        than 18 deg jumps), the key time held is the fallback, and a depth frame is kept every
-        step_deg. Ends a few degrees past the start so the last frame closes the loop.
+        (~20 s). How far it has turned comes from the key time (the calibrated standing turn
+        rate): the 19:56 run stopped on the visual turn, which reads ~7% long, so spins came up
+        ~25 deg short and half the loop closures couldn't match. Every frame still feeds the
+        visual turn (the per-frame heading), a depth frame is kept every step_deg of key turn,
+        and it ends a few degrees past the start so the last frame closes the loop.
+        Sets self._spin_turned: the key-time turn (radians), for the fallback correction.
         """
-        from ..perception.visual_yaw import angle_between
         c = self._scan_cfg()
         raw = getattr(self.keys, "_keys", self.keys)            # TurnSpy would count the hold twice
         limit = 2 * math.pi + math.radians(float(c.get("overshoot_deg", 4.0)))
-        t_max = time.time() + 1.6 * limit / ty.rate + 2.0
-        shots, turned, nxt, frame, completed = [], 0.0, 0.0, None, False
+        hold = limit / ty.rate
         frame = self.screen.grab()
         h = ty.update(frame, None) or h
-        shots.append((frame, h, 0.0))
-        nxt = math.radians(step)
+        shots, nxt, completed = [(frame, h, 0.0)], math.radians(step), False
+        self._spin_turned = None
         raw.key_down("RIGHT")
-        t = time.time()
+        t0 = t = time.time()
         try:
-            while not self.should_stop() and time.time() < t_max:
+            while not self.should_stop():
                 frame = self.screen.grab()
                 now = time.time()
                 ty.note_turn(1, now - t)
                 t = now
-                prev = h
                 h = ty.update(frame, None)
                 if h is None:
                     break
-                turned += angle_between(prev, h)
-                if turned >= limit:
+                turned = (now - t0) * ty.rate
+                if now - t0 >= hold:
                     completed = True
                     break
                 if turned >= nxt and turned < 2 * math.pi:
@@ -1357,16 +1367,17 @@ class NavigationRunner:
                     nxt += math.radians(step)
         finally:
             raw.key_up("RIGHT")
-        ty.note_turn(1, time.time() - t)
+        t_end = time.time()
+        ty.note_turn(1, t_end - t)
+        turned = (t_end - t0) * ty.rate
         time.sleep(float(c.get("settle_s", 0.2)))
         if completed:                                           # the still frame closes the loop
             frame = self.screen.grab()
-            prev = h
             h = ty.update(frame, None)
             if h is None:
                 completed = False
             else:
-                turned += angle_between(prev, h)
+                self._spin_turned = turned
         return shots, turned, h, frame, completed
 
     def _maybe_scan_on_stuck(self, pos):

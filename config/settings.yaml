@@ -299,14 +299,20 @@ vision:
                                 #   (24 -> 18 deg, 17:31 run: loop errors up to 23 deg; more overlap)
     settle_s: 0.2
     min_gap_m: 8
-    mode: spin                  # 28 Nov (Marc: faster scan): one smooth full turn (~9 s), not 20 tap-stops
+    mode: spin                  # 28 Nov (Marc: faster scan): one smooth full turn (~9 s), not 20 tap-stops;
+                                #   timed by the key clock (19:56 run: the visual turn reads ~7% long)
     overshoot_deg: 4            #   (steps: the old way); stop this far past the start to close the loop
-    fresh_map: true             # Marc 28 Nov: each scan replaces the vision map, errors can't pile up
+    fresh_map: local            # Marc 28 Nov: a scan replaces what was seen within its view (refresh_radius_m),
+                                #   errors can't pile up; walls further back are kept (all: wipe everything)
     loop_closure: true          # 28 Nov 18:37: loops 10-28 deg out smeared walls into spokes. Match the
     max_loop_err_deg: 12        #   last frame to the first, spread the error over the turn. Can't match:
     max_fix_deg: 45             #   map only if the loop closed within max_loop_err_deg.
   clear_mult: 0.3333            # unexplored (3.0) seen open -> 1.0, like a known-clear cell
-  blocked_mult: 20.0            # unexplored seen as wall -> 60: go round, but never a closed door
+  blocked_mult: 150.0           # unexplored seen as wall -> 450 = 300 m of unexplored detour (Marc 28 Nov:
+                                #   a clean read of a wall should beat any route up to ~300 m round it).
+                                #   Was 20 (60 a cell, ~30 m): D* went through the starport ring, not round.
+                                #   Still finite: a wrong wall can't shut the only way. Walked/bumped cells
+                                #   ignore vision, so a real gap it has been through stays open.
   fit_m: 1.0                    # a 2 m D* cell stays open if a clear block this size fits (doorways)
 
 tools:

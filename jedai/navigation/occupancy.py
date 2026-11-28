@@ -80,6 +80,19 @@ class OccupancyGrid:
             li, lj = ci[s:e] - k[0] * TILE, cj[s:e] - k[1] * TILE
             t[li, lj] = np.clip(t[li, lj] + value, lo, hi)
 
+    def forget_disc(self, x: float, z: float, r: float):
+        """Back to unknown within r of (x, z): a new look there replaces the old one."""
+        i0, j0 = int(math.floor((x - r) / self.res)), int(math.floor((z - r) / self.res))
+        i1, j1 = int(math.floor((x + r) / self.res)), int(math.floor((z + r) / self.res))
+        for ti in range(i0 // TILE, i1 // TILE + 1):
+            for tj in range(j0 // TILE, j1 // TILE + 1):
+                t = self.tiles.get((ti, tj))
+                if t is None:
+                    continue
+                ci = (np.arange(TILE) + ti * TILE + 0.5) * self.res - x
+                cj = (np.arange(TILE) + tj * TILE + 0.5) * self.res - z
+                t[(ci[:, None] ** 2 + cj[None, :] ** 2) <= r * r] = 0.0
+
     def logodds(self, ci, cj) -> np.ndarray:
         ci, cj = np.atleast_1d(np.asarray(ci, np.int64)), np.atleast_1d(np.asarray(cj, np.int64))
         out = np.zeros(ci.shape, np.float32)

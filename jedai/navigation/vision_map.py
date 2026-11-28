@@ -78,6 +78,16 @@ class VisionMapper:
         self.layer._mult.clear()
         return gone
 
+    def clear_around(self, pos, r=None) -> set:
+        """Forget what was seen within r (default: how far it sees) of pos, keep the rest
+        (Marc, 28 Nov: a new scan replaces the old view where it looks; the starport is a ring
+        far bigger than one view, so walls seen further back still steer D* round it).
+        Returns the D* cells whose multiplier changed."""
+        r = self.radius if r is None else float(r)
+        x, z = pos
+        self.grid.forget_disc(x, z, r)
+        return self.layer.refresh(x - r, z - r, x + r, z + r)
+
     def tick(self, frame, pos, heading, now=None) -> set:
         """One depth frame into the map if it's time. Returns D* cells whose multiplier changed."""
         now = self.clock() if now is None else now

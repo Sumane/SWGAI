@@ -236,12 +236,19 @@ def test_scan_maps_all_round_before_moving(tmp_path):
     world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
     r = _scan_runner(tmp_path, world, 360.0)
     fake = r.vision.depth
+    seen_h = {}                                     # depth runs after the spin: keep each facing
+
+    def grab():
+        f = np.full((180, 320, 3), 80, np.uint8)
+        seen_h[id(f)] = world.now_h()
+        return f
+    r.screen = type("S", (), {"grab": staticmethod(grab)})()
 
     class Follow:                                   # render the room from the true facing
         last_ms = 1.0
 
         def infer(self, frame, camera):
-            h = world.now_h()
+            h = seen_h[id(frame)]
             return render_depth(camera.resized(320, 180), world.pos, (math.sin(h), math.cos(h)), ROOM)
     r.vision.depth = Follow()
     assert fake is not None
@@ -307,8 +314,8 @@ def test_first_bump_scans_once_per_spot(tmp_path):
     assert [c[1] for c in calls] == [(0.0, 0.0), (5.0, 0.0)]
 
 
-@pytest.mark.parametrize("mode", ["spin", "steps"])
-def test_scan_loop_closure_takes_out_the_drift(tmp_path, mode):
+@pytest.mark.parametrize("mode,match", [("spin", True), ("steps", True), ("spin", False)])
+def test_scan_loop_closure_takes_out_the_drift(tmp_path, mode, match):
     """28 Nov 18:37: the visual turn read ~6% long, 20 deg over a circle, and every wall smeared.
     Matching the last frame to the first gives the true end heading; the drift is spread back."""
     from jedai.perception.visual_yaw import angle_between
@@ -332,30 +339,40 @@ def test_scan_loop_closure_takes_out_the_drift(tmp_path, mode):
     vy.step = step
     vy.reset = lambda: state.update(prev=None)
     vy._prep = lambda f: f
-    vy.yaw_between = lambda a, b: ((true_h[id(b)] - true_h[id(a)]) + math.pi) % (2 * math.pi) - math.pi
+    vy.yaw_between = ((lambda a, b: ((true_h[id(b)] - true_h[id(a)]) + math.pi) % (2 * math.pi) - math.pi)
+                      if match else (lambda a, b: None))     # no match: the spin's key time decides
     seen = []
     r.vision.tick = lambda frame, p, h, now=None: (seen.append((true_h[id(frame)], h)), set())[1]
     assert r._scan("start") is True
     ev = dict(r.rec.events[[k for k, _ in r.rec.events].index("scan")][1])
     assert abs(ev["fix_deg"]) > 10                                # the drift was there ...
-    assert ev["fixed_by"] == "loop closure"
+    assert ev["fixed_by"] == ("loop closure" if match else "key time")
     errs = [math.degrees(angle_between(h, (math.sin(th), math.cos(th)))) for th, h in seen]
     assert len(errs) == 15                                        # 24 deg steps
     assert max(errs) - min(errs) < 3.0                            # ... and gone (compass offset aside)
 
 
-def test_each_scan_starts_a_fresh_map(tmp_path):
+@pytest.mark.parametrize("fresh", ["all", "local"])
+def test_each_scan_starts_a_fresh_map(tmp_path, fresh):
     """Marc, 28 Nov: a new scan replaces the old map, so small errors can't pile up."""
     world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
     r = _scan_runner(tmp_path, world, 360.0)
+    seen_h = {}                                    # the facing when each frame was grabbed
+
+    def grab():
+        f = np.full((180, 320, 3), 80, np.uint8)
+        seen_h[id(f)] = (world.now_h(), world.pos)
+        return f
+    r.screen = type("S", (), {"grab": staticmethod(grab)})()
 
     class Follow:
         last_ms = 1.0
 
         def infer(self, frame, camera):
-            h = world.now_h()
-            return render_depth(camera.resized(320, 180), world.pos, (math.sin(h), math.cos(h)), ROOM)
+            h, pos = seen_h[id(frame)]
+            return render_depth(camera.resized(320, 180), pos, (math.sin(h), math.cos(h)), ROOM)
     r.vision.depth = Follow()
+    r.vision_cfg = dict(r.vision_cfg, scan={"fresh_map": fresh})
     assert r._scan("start") is True
     first = set(r.vision.layer._mult)
     world.pos = (30.0, 10.0)                       # elsewhere, still 50 m from the waypoint
@@ -364,5 +381,25 @@ def test_each_scan_starts_a_fresh_map(tmp_path):
     assert r._scan("stuck") is True
     second = set(r.vision.layer._mult)
     assert first and second and first != second
-    assert all(math.hypot(ci * r.db.res - 30.0, cj * r.db.res - 10.0) < 25 for ci, cj in second)
-    assert first - second <= set().union(*noted)   # D* was told the old cells are gone
+    reach = r.vision.radius + 3.0                  # what the second scan can see, plus a cell
+    def d2(c):
+        return math.hypot(c[0] * r.db.res - 30.0, c[1] * r.db.res - 10.0)
+    old_only = {c for c in first if d2(c) >= reach}
+    assert old_only
+    if fresh == "all":
+        assert all(d2(c) < reach for c in second)
+        assert not (old_only & second)             # the first scan's far side is gone
+    else:
+        assert old_only <= second                  # out of the new view: kept
+    assert first - second <= set().union(*noted, set())   # D* was told what's gone
+
+
+def test_forget_disc_only_clears_inside():
+    from jedai.navigation.occupancy import OccupancyGrid
+    g = OccupancyGrid()
+    xs = np.array([0.0, 4.0, 9.0, -30.0])
+    zs = np.zeros(4)
+    g._add(*g.cell(xs, zs), 2.0)
+    g.forget_disc(0.0, 0.0, 5.0)
+    l = g.logodds(*g.cell(xs, zs))
+    assert list(l) == [0.0, 0.0, 2.0, 2.0]
