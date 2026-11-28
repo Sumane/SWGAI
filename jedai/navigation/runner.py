@@ -74,6 +74,7 @@ class NavigationRunner:
         self._vision_t_log = 0.0
         self._vision_poses = []
         self._vision_track = deque(maxlen=40)    # (time, pos) while moving, for the heading
+        self._yaw = None                         # 28 Nov: visual heading tracker (vision on only)
         if self.vision_cfg.get("enabled"):
             try:
                 from .vision_map import VisionMapper
@@ -81,6 +82,7 @@ class NavigationRunner:
                 self.depth_hints = None
                 print(f"[runner] vision map ON: {self.vision_cfg.get('backend')} "
                       f"(scale {self.vision_cfg.get('scale', 1.0)})")
+                self._start_heading_tracker(settings)
             except Exception as e:  # noqa: BLE001 - e.g. no data/vision/camera.json yet
                 print(f"[runner] vision map OFF, can't start: {type(e).__name__}: {e}")
                 self.vision = None
@@ -1052,20 +1054,49 @@ class NavigationRunner:
         except Exception as e:  # noqa: BLE001
             print(f"\n[vision] camera zoom failed: {e}")
 
+    def _start_heading_tracker(self, settings):
+        """28 Nov: carry the camera heading through turns from the pictures (VisualYaw) and the
+        turn keys (TurnSpy), anchored on the straight walked track. Before this, vision only ran
+        after 5 m of straight walking: 14-23% of the moving time in the 28 Nov runs, blind on
+        every approach after a turn. vision.visual_heading: false = the old track-only heading."""
+        if not self.vision_cfg.get("visual_heading", True) or self.vision is None:
+            return
+        try:
+            from ..perception.visual_yaw import HeadingTracker, TurnSpy, VisualYaw
+            vy = VisualYaw(self.vision.camera, mask_boxes=self.vision.boxes,
+                           yaw_scale=float(self.vision_cfg.get("yaw_scale", 1.0)))
+            rate = float(self.vision_cfg.get("standing_turn_deg_s")
+                         or settings.raw.get("navigation", {}).get("standing_turn_deg_s", 42.0))
+            self._yaw = HeadingTracker(vy, standing_turn_deg_s=rate)
+            self.keys = TurnSpy(self.keys, self._yaw)
+            print(f"[runner] visual heading ON (yaw scale {vy.yaw_scale}, turn rate {rate} deg/s)")
+        except Exception as e:  # noqa: BLE001 - fall back to the track heading
+            print(f"[runner] visual heading OFF, can't start: {type(e).__name__}: {e}")
+            self._yaw = None
+
     def _vision_tick(self, frame, pos):
-        """One depth frame into the vision map while walking straight (the heading comes from
-        movement, so turning on the spot is blind for now). Never raises; an error turns the
-        vision map off for the rest of the run and is logged."""
+        """One depth frame into the vision map while moving. The heading comes from the visual
+        heading tracker (fed every tick, through pivots), anchored on the straight walked track;
+        without the tracker, from the track alone. Never raises; an error turns the vision map
+        off for the rest of the run and is logged."""
         vm = self.vision
         if vm is None or pos is None or frame is None:
             return
         nav = self.navigator
         try:
-            if nav.state != nav.MOVING:
+            moving = nav.state == nav.MOVING
+            if not moving:
                 self._vision_track.clear()              # a stop or pivot breaks the line
-                return
-            heading = self._vision_heading((float(pos[0]), float(pos[1])))
-            if heading is None:
+            track = self._vision_heading((float(pos[0]), float(pos[1]))) if moving else None
+            heading = track
+            if self._yaw is not None:
+                try:
+                    heading = self._yaw.update(frame, track)
+                except Exception as e:  # noqa: BLE001 - the tracker is an extra; keep vision going
+                    print(f"\n[vision] heading tracker error, back to the track heading: {type(e).__name__}: {e}")
+                    self.rec.event("vision_heading_off", why=f"{type(e).__name__}: {e}")
+                    self._yaw, heading = None, track
+            if not moving or heading is None:
                 return
             if float(frame.mean()) < 3.0:
                 return                                  # black frame: nothing to see
@@ -1084,6 +1115,8 @@ class NavigationRunner:
                 self._vision_t_log = now
                 self.rec.event("vision_map", frames=vm.frames, dropped=vm.dropped, last=vm.last,
                                cells=len(vm.layer),
+                               heading=(dict(self._yaw.stats, source=self._yaw.source)
+                                        if self._yaw is not None else "track"),
                                changed=len(changed), ms=round((now - t0) * 1000, 1),
                                depth_ms=getattr(vm.depth, "last_ms", None))
             vm.last = {}
@@ -1150,7 +1183,8 @@ class NavigationRunner:
                 marks.append(((c["cx"] + 0.5) * res, (c["cz"] + 0.5) * res, c["state"]))
             img = render_topdown(vm.grid, x0, z0, x1, z1, marks=marks, path=self._vision_poses)
             cv2.imwrite(str(d / "vision_map.png"), img)
-            self.rec.event("vision_map_saved", frames=vm.frames, dropped=vm.dropped, cells=len(vm.layer))
+            self.rec.event("vision_map_saved", frames=vm.frames, dropped=vm.dropped, cells=len(vm.layer),
+                           heading=(dict(self._yaw.stats) if self._yaw is not None else "track"))
         except Exception as e:  # noqa: BLE001
             print(f"\n[vision] map picture failed: {e}")
         finally:

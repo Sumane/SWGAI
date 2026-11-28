@@ -258,15 +258,24 @@ vision:
   refresh_radius_m: 15          # depth trusted out to here (far floor goes wrong beyond ~15 m)
   # HUD parts the depth must ignore, first person at 2560x1440, measured by vision_selftest 27 Nov
   # (top-left status, toolbars, waypoint panel (padded for more rows), chat, minimap, bottom-right bar)
+  # 28 Nov: the top two boxes were 5x too tall (a system-message line under the toolbar was
+  # measured as HUD). Walls 8-15 m ahead sit in that top strip at our 22.5 deg pitch: replaying
+  # the brown-wall capture mapped 61 wall cells with the old boxes, 75 with these, 84 unmasked.
   hud_mask_boxes:
-    - [0.0, 0.0, 0.21, 0.20]
-    - [0.40, 0.0, 0.60, 0.23]
+    - [0.0, 0.0, 0.25, 0.04]      # status bars
+    - [0.40, 0.0, 0.60, 0.065]    # toolbar F1-F12
+    - [0.0, 0.69, 0.10, 0.88]     # empty target frame (left)
     - [0.0, 0.04, 0.03, 0.18]
     - [0.89, 0.15, 1.0, 0.42]
     - [0.0, 0.36, 0.11, 0.41]
     - [0.21, 0.80, 0.74, 1.0]
     - [0.0, 0.88, 0.08, 1.0]
     - [0.88, 0.96, 1.0, 1.0]
+  visual_heading: true          # 28 Nov: heading carried through turns from the pictures + turn keys
+                                #   (jedai/perception/visual_yaw.py); false = straight-track heading only
+  yaw_scale: 0.9186             # measured turn x this = true turn. 28 Nov spin loop closure: 29 x 0.3 s
+                                #   steps summed to 382 deg, really 351 (camera.json FOV was solved for a
+                                #   level camera; with the 22.5 deg pitch, turns read 8.9% large)
   clear_mult: 0.3333            # unexplored (3.0) seen open -> 1.0, like a known-clear cell
   blocked_mult: 20.0            # unexplored seen as wall -> 60: go round, but never a closed door
   fit_m: 1.0                    # a 2 m D* cell stays open if a clear block this size fits (doorways)
