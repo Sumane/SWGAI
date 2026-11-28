@@ -276,9 +276,10 @@ vision:
     - [0.88, 0.96, 1.0, 1.0]
   visual_heading: true          # 28 Nov: heading carried through turns from the pictures + turn keys
                                 #   (jedai/perception/visual_yaw.py); false = straight-track heading only
-  yaw_scale: 0.9186             # measured turn x this = true turn. 28 Nov spin loop closure: 29 x 0.3 s
-                                #   steps summed to 382 deg, really 351 (camera.json FOV was solved for a
-                                #   level camera; with the 22.5 deg pitch, turns read 8.9% large)
+  yaw_scale: 1.0                # measured turn x this = true turn. 1.0 since the 28 Nov 17:30 joint
+                                #   solve (camera.json: FOV, tilt and eye height fitted together so the
+                                #   spin closes exactly: ratio 0.9999). Earlier 0.9186 / 1.0615 / 1.084
+                                #   were patches for an FOV solved as if the camera were level.
   pitch:                        # 28 Nov (Marc): get the camera off the floor. Applied after every zoom
     reset: false                #   into first person (runner + vision_capture): CAM_RESET if true,
     floor_s: 4.0                #   then CAM_DOWN held floor_s (to the camera's lower limit: a fixed
@@ -326,7 +327,8 @@ harness:
   # The client's chat log (/logChat, switched on at the start of each session).
   # Read directly instead of OCR'ing the chat window. Newest match = current character.
   chatlog_glob: "/mnt/storage/Swgemu/profiles/*/Core3/*_chatlog.txt"
-  first_person_zoom_in_s: 3.0                    # close_in: hold ZOOM_IN this long = 1st person (17 Nov)
+  first_person_zoom_in_s: 5.0                    # close_in: hold ZOOM_IN this long = 1st person (17 Nov;
+                                                 #   28 Nov: 3 s wasn't always enough from a zoomed-out view)
   third_person_zoom_out_s: 1.5                   #   and ZOOM_OUT this long after, back to the usual view (tune to taste)
   datapad_keys: [CTRL, d]                        # opens/closes the datapad (Marc's binding)
   bot_waypoint_prefixes: [badge_, route_, bot_]  # clean_waypoints only deletes these
