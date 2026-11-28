@@ -413,3 +413,32 @@ def test_slide_marks_suspect_and_never_a_walked_cell(tmp_path):
             assert s != SUSPECT and s != BLOCKED                    # never a cell it stood in
     assert SUSPECT in states.values()                               # a guess, not a wall
     assert BLOCKED not in states.values()
+
+
+def test_recently_walked_cell_takes_two_bumps_to_block(tmp_path):
+    """28 Nov (Marc): a cell the bot passed recently shouldn't become a wall on one bump
+    (it kept overwriting its own walked path); a second bump still blocks it (a player's house)."""
+    from jedai.navigation.grid_db import SUSPECT
+    n = Navigator(FakeRunner2(tmp_path), NEW_CFG)
+    _route_east(n)
+    n.heading = (1.0, 0.0)
+    nxt = n.r.planner.get_planned_path(max_steps=2)[1]
+    n.mark(nxt[0], nxt[1], CLEAR)                               # walked through it just now
+    n._mark_in_front((1.0, 1.0))
+    assert n.r.db.get_state("naboo", nxt[0], nxt[1]) == SUSPECT
+    n.r.planner.update_start(1.0, 1.0)
+    n.r.planner.get_planned_path = lambda max_steps=2: [(1.0, 1.0), nxt]
+    n._mark_in_front((1.0, 1.0))
+    assert n.r.db.get_state("naboo", nxt[0], nxt[1]) == BLOCKED
+
+
+def test_cell_walked_long_ago_blocks_on_first_bump(tmp_path):
+    n = Navigator(FakeRunner2(tmp_path), dict(NEW_CFG, walked_trust_hours=48))
+    _route_east(n)
+    n.heading = (1.0, 0.0)
+    nxt = n.r.planner.get_planned_path(max_steps=2)[1]
+    n.mark(nxt[0], nxt[1], CLEAR)
+    with n.r.db._tx() as conn:                                  # walked 3 days ago
+        conn.execute("UPDATE nav_cells SET updated_at = updated_at - 3*86400")
+    n._mark_in_front((1.0, 1.0))
+    assert n.r.db.get_state("naboo", nxt[0], nxt[1]) == BLOCKED

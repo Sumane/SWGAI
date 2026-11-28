@@ -1458,6 +1458,21 @@ class Navigator:
         # second (a later attempt, after the unstick) makes it a wall
         prev = self.r.db.get_state(self.r.planet, target[0], target[1])
         state = BLOCKED if (prev == SUSPECT or not self.cfg.get("two_strikes", True)) else SUSPECT
+        # 28 Nov (Marc): a cell the bot walked through recently is not a wall on one bump.
+        # Whole-metre positions and 2 m cells mean the "next cell" blamed for a bump is often
+        # one it has just crossed (Coronet: the door it came in by and the gap past the wall
+        # were blocked this way, until D* had no route). So the first bump makes it SUSPECT
+        # (dear, still passable); a second bump blocks it, which still catches real changes
+        # (a player's house dropped on the path).
+        if state == BLOCKED and prev == CLEAR:
+            _, walked_at = self.r.db.get_cell(self.r.planet, target[0], target[1])
+            trust_s = float(self.cfg.get("walked_trust_hours", 48.0)) * 3600.0
+            if walked_at is not None and time.time() - walked_at < trust_s:
+                state = SUSPECT
+                ago = (time.time() - walked_at) / 60.0
+                print(f"[MAP] ({target[0]:.0f},{target[1]:.0f}) was walked {ago:.0f} min ago: "
+                      f"suspect, not blocked (a 2nd bump blocks it)")
+                self._ev("walked_suspect", cell=(target[0], target[1]), walked_min_ago=round(ago, 1))
         self._penalise(pos, target)
         if self.mark(target[0], target[1], state, replan_now=True):
             word = "blocked" if state == BLOCKED else "suspect (1st bump)"

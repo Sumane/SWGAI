@@ -221,6 +221,20 @@ class NavDatabase:
             """, (planet, cx, cz, resolution)).fetchone()
             return row["state"] if row else UNEXPLORED
 
+    def get_cell(self, planet: str, wx: float, wz: float,
+                 resolution: int | None = None) -> tuple[int, float | None]:
+        """(state, updated_at) of the cell at (wx, wz) at this resolution; (UNEXPLORED, None) if
+        no row. updated_at of a CLEAR cell = when the bot last walked through it (28 Nov)."""
+        resolution = resolution or self.res
+        cx = world_to_cell(wx, resolution)
+        cz = world_to_cell(wz, resolution)
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT state, updated_at FROM nav_cells
+                WHERE planet=? AND cx=? AND cz=? AND resolution=?
+            """, (planet, cx, cz, resolution)).fetchone()
+            return (row["state"], row["updated_at"]) if row else (UNEXPLORED, None)
+
     def _get_fine_state(self, planet: str, wx: float, wz: float) -> int | None:
         """Return fine-resolution state if a 1m cell exists at this position."""
         cx = world_to_cell(wx, RES_FINE)

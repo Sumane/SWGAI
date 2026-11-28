@@ -111,6 +111,7 @@ navigation:
                                 # every cell it walks through is recorded CLEAR (and slides mark the wall beside them).
                                 # A walked cell beats vision; vision only prices cells never walked or bumped.
   two_strikes: false            # 16 Nov (Marc): can't get into a cell = that cell is blocked, first time (was: 1st bump suspect, 2nd blocked)
+  walked_trust_hours: 48        # 28 Nov (Marc): a cell walked within this long takes 2 bumps to block (1st = suspect)
   blame_max_angle_deg: 180      # only blame a cell faced within this angle. 180 = off: the heading comes
                                 # from movement, so it's stale after an unstick turn (sim got worse with 30)
   stop_speed_ratio: 0.10        # below this fraction of max speed = stopped
