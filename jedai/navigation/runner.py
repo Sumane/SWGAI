@@ -1214,23 +1214,48 @@ class NavigationRunner:
             p = (float(pos[0]), float(pos[1]))
             cells0, frames0 = len(vm.layer), vm.frames
             start_h = h
-            for i in range(n + 1):
-                if self.should_stop():
-                    break
-                time.sleep(settle)
-                frame = self.screen.grab()
-                h = ty.update(frame, None)
-                if h is None:
-                    break
-                if i < n:                                       # the last frame only closes the loop
-                    vm._t = -1e9                                # never throttled inside a scan
-                    changed = vm.tick(frame, p, h)
-                    if changed:
-                        self.planner.note_hints(changed)
-                    vm.last = {}
-                    self.keys.tap("RIGHT", secs)
-            from ..perception.visual_yaw import angle_between
+            from ..perception.visual_yaw import angle_between, rotate_heading
+            if c.get("mode", "spin") == "spin":
+                shots, turned, h, frame, completed = self._scan_spin(ty, h, step)
+            else:
+                shots, turned, h, frame, completed = self._scan_steps(ty, h, step, n, secs, settle)
             closure = math.degrees(angle_between(start_h, h)) if h is not None else None
+            # 28 Nov 18:37 run: loop errors 10-28 deg (one 44) smeared every wall round the scan
+            # spot, and 41 scans stacked into a map of black spokes. Close the loop before mapping:
+            # the last frame looks the same way as the first, so matching those two (a tiny turn,
+            # many matches) gives the true end heading. Spread the difference over the turn (the
+            # drift grows with each step). Can't match them: keep the scan only if it closed.
+            fix, how = 0.0, "none"
+            y_close = None
+            if h is not None and completed and shots and c.get("loop_closure", True):
+                try:
+                    y_close = ty.yaw.yaw_between(ty.yaw._prep(shots[0][0]), ty.yaw._prep(frame))
+                except Exception:  # noqa: BLE001
+                    y_close = None
+            if y_close is not None:
+                fix, how = angle_between(h, rotate_heading(start_h, y_close)), "loop closure"
+                h = rotate_heading(h, fix)
+                ty.heading = h
+            elif closure is None or abs(closure) > float(c.get("max_loop_err_deg", 12.0)):
+                print(f"\n[scan] {why}: loop error {closure} deg, first/last frames don't match: nothing mapped")
+                self.rec.event("scan_rejected", why=why, loop_error_deg=closure)
+                shots = []
+            if abs(math.degrees(fix)) > float(c.get("max_fix_deg", 45.0)):
+                print(f"\n[scan] {why}: loop closure moves it {math.degrees(fix):.0f} deg: nothing mapped")
+                self.rec.event("scan_rejected", why=why, fix_deg=round(math.degrees(fix), 1))
+                shots = []
+            if shots and c.get("fresh_map", True):              # Marc, 28 Nov: each good scan replaces
+                gone = vm.clear()                                 # the map, so errors can't pile up
+                if gone:
+                    self.planner.note_hints(gone)
+                cells0 = 0
+            for frame, hs, t in shots:
+                hc = rotate_heading(hs, fix * (t / turned)) if turned > 0 else hs
+                vm._t = -1e9                                    # never throttled inside a scan
+                changed = vm.tick(frame, p, hc)
+                if changed:
+                    self.planner.note_hints(changed)
+                vm.last = {}
             self._vision_poses.append(p)
             self._scans.append(p)
             try:                                               # the navigator's own heading is stale
@@ -1238,17 +1263,111 @@ class NavigationRunner:
                 self.navigator._prev_pos = None
             except Exception:  # noqa: BLE001
                 pass
+            self._save_scan_picture(p)
             cinfo = info if isinstance(info, str) else f"N sector {info:.0f} deg"
             print(f"\n[scan] {why}: {vm.frames - frames0} frames, {len(vm.layer) - cells0:+d} D* cells, "
-                  f"compass {cinfo}, loop error {closure if closure is None else round(closure, 1)} deg")
+                  f"compass {cinfo}, loop error {closure if closure is None else round(closure, 1)} deg, "
+                  f"fixed {math.degrees(fix):+.1f} deg by {how}")
             self.rec.event("scan", self.screen.grab(), why=why, pos=p, frames=vm.frames - frames0,
                            cells=len(vm.layer) - cells0, compass=info if isinstance(info, str) else round(info, 1),
-                           loop_error_deg=None if closure is None else round(closure, 1))
+                           loop_error_deg=None if closure is None else round(closure, 1),
+                           fix_deg=round(math.degrees(fix), 1), fixed_by=how)
             return True
         except Exception as e:  # noqa: BLE001 - a scan is a bonus; never stop the run for it
             print(f"\n[scan] {why} failed: {type(e).__name__}: {e}")
             self.rec.event("scan_failed", why=f"{type(e).__name__}: {e}")
             return False
+
+    def _save_scan_picture(self, p):
+        """scan_NN.png in the run folder: what this one scan saw (with fresh_map, the end-of-run
+        picture only shows the last scan)."""
+        d = getattr(self.rec, "dir", None)
+        if d is None or self.vision is None:
+            return
+        try:
+            import cv2
+
+            from .occupancy import render_topdown
+            m = float(self.vision_cfg.get("refresh_radius_m", 15)) + 5
+            x0, x1, z0, z1 = p[0] - m, p[0] + m, p[1] - m, p[1] + m
+            res = self.db.res
+            marks = [((c["cx"] + 0.5) * res, (c["cz"] + 0.5) * res, c["state"])
+                     for c in self.db.get_cells_in_region(self.planet, x0, x1, z0, z1)]
+            img = render_topdown(self.vision.grid, x0, z0, x1, z1, marks=marks, points=[(p[0], p[1], "")])
+            cv2.imwrite(str(d / f"scan_{len(self._scans):02d}.png"), img)
+        except Exception as e:  # noqa: BLE001
+            print(f"\n[scan] picture failed: {e}")
+
+    def _scan_steps(self, ty, h, step, n, secs, settle):
+        """The 28 Nov first version: tap, stop, settle, look; n times round."""
+        from ..perception.visual_yaw import angle_between
+        shots, turned, frame = [], 0.0, None
+        for i in range(n + 1):
+            if self.should_stop():
+                return shots, turned, h, frame, False
+            time.sleep(settle)
+            frame = self.screen.grab()
+            prev = h
+            h = ty.update(frame, None)
+            if h is None:
+                return shots, turned, h, frame, False
+            if i:
+                turned += angle_between(prev, h) % (2 * math.pi)
+            if i < n:                                           # the last frame only closes the loop
+                shots.append((frame, h, turned))
+                self.keys.tap("RIGHT", secs)
+        return shots, turned, h, frame, True
+
+    def _scan_spin(self, ty, h, step):
+        """
+        One smooth full circle (Marc, 28 Nov: "is it possible to speed up the scan?"): hold RIGHT
+        and look all the way round, ~9 s at 42 deg/s, instead of 20 tap-stop-settle steps
+        (~20 s). Every frame feeds the visual turn (small turns between frames match far better
+        than 18 deg jumps), the key time held is the fallback, and a depth frame is kept every
+        step_deg. Ends a few degrees past the start so the last frame closes the loop.
+        """
+        from ..perception.visual_yaw import angle_between
+        c = self._scan_cfg()
+        raw = getattr(self.keys, "_keys", self.keys)            # TurnSpy would count the hold twice
+        limit = 2 * math.pi + math.radians(float(c.get("overshoot_deg", 4.0)))
+        t_max = time.time() + 1.6 * limit / ty.rate + 2.0
+        shots, turned, nxt, frame, completed = [], 0.0, 0.0, None, False
+        frame = self.screen.grab()
+        h = ty.update(frame, None) or h
+        shots.append((frame, h, 0.0))
+        nxt = math.radians(step)
+        raw.key_down("RIGHT")
+        t = time.time()
+        try:
+            while not self.should_stop() and time.time() < t_max:
+                frame = self.screen.grab()
+                now = time.time()
+                ty.note_turn(1, now - t)
+                t = now
+                prev = h
+                h = ty.update(frame, None)
+                if h is None:
+                    break
+                turned += angle_between(prev, h)
+                if turned >= limit:
+                    completed = True
+                    break
+                if turned >= nxt and turned < 2 * math.pi:
+                    shots.append((frame, h, turned))
+                    nxt += math.radians(step)
+        finally:
+            raw.key_up("RIGHT")
+        ty.note_turn(1, time.time() - t)
+        time.sleep(float(c.get("settle_s", 0.2)))
+        if completed:                                           # the still frame closes the loop
+            frame = self.screen.grab()
+            prev = h
+            h = ty.update(frame, None)
+            if h is None:
+                completed = False
+            else:
+                turned += angle_between(prev, h)
+        return shots, turned, h, frame, completed
 
     def _maybe_scan_on_stuck(self, pos):
         """Hit something: look round before the unstick (Marc, 28 Nov: from the first bump, so

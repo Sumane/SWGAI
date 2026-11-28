@@ -5,6 +5,8 @@ maps only while moving straight, and turns itself off instead of stopping a run.
 
 import json
 import math
+
+import pytest
 import time
 
 import numpy as np
@@ -249,7 +251,7 @@ def test_scan_maps_all_round_before_moving(tmp_path):
     ev = dict(r.rec.events[kinds.index("scan")][1])
     assert ev["frames"] == 15                       # 24 deg steps
     assert ev["cells"] > 20
-    assert abs(ev["loop_error_deg"]) < 2            # 15 x 24 deg = 360: back where it started
+    assert abs(ev["loop_error_deg"] - 4.0) < 2      # one spin, stopped 4 deg past the start
 
 
 def test_no_compass_and_no_heading_maps_nothing(tmp_path):
@@ -303,3 +305,64 @@ def test_first_bump_scans_once_per_spot(tmp_path):
     r._maybe_scan_on_stuck((2.0, 0.0))             # 2 m on: already seen from here
     r._maybe_scan_on_stuck((5.0, 0.0))             # 5 m on (inside min_gap 8, past stuck_gap 4): look again
     assert [c[1] for c in calls] == [(0.0, 0.0), (5.0, 0.0)]
+
+
+@pytest.mark.parametrize("mode", ["spin", "steps"])
+def test_scan_loop_closure_takes_out_the_drift(tmp_path, mode):
+    """28 Nov 18:37: the visual turn read ~6% long, 20 deg over a circle, and every wall smeared.
+    Matching the last frame to the first gives the true end heading; the drift is spread back."""
+    from jedai.perception.visual_yaw import angle_between
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r.vision_cfg = dict(r.vision_cfg, scan={"mode": mode})
+    true_h = {}
+
+    def grab():
+        f = np.full((180, 320, 3), 80, np.uint8)
+        true_h[id(f)] = world.now_h()
+        return f
+    r.screen = type("S", (), {"grab": staticmethod(grab)})()
+    vy = r._yaw.yaw
+    state = {"prev": None}
+
+    def step(frame):                                  # reads every turn 6 % long
+        h, p = true_h[id(frame)], state["prev"]
+        state["prev"] = h
+        return None if p is None else 1.06 * (((h - p) + math.pi) % (2 * math.pi) - math.pi)
+    vy.step = step
+    vy.reset = lambda: state.update(prev=None)
+    vy._prep = lambda f: f
+    vy.yaw_between = lambda a, b: ((true_h[id(b)] - true_h[id(a)]) + math.pi) % (2 * math.pi) - math.pi
+    seen = []
+    r.vision.tick = lambda frame, p, h, now=None: (seen.append((true_h[id(frame)], h)), set())[1]
+    assert r._scan("start") is True
+    ev = dict(r.rec.events[[k for k, _ in r.rec.events].index("scan")][1])
+    assert abs(ev["fix_deg"]) > 10                                # the drift was there ...
+    assert ev["fixed_by"] == "loop closure"
+    errs = [math.degrees(angle_between(h, (math.sin(th), math.cos(th)))) for th, h in seen]
+    assert len(errs) == 15                                        # 24 deg steps
+    assert max(errs) - min(errs) < 3.0                            # ... and gone (compass offset aside)
+
+
+def test_each_scan_starts_a_fresh_map(tmp_path):
+    """Marc, 28 Nov: a new scan replaces the old map, so small errors can't pile up."""
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+
+    class Follow:
+        last_ms = 1.0
+
+        def infer(self, frame, camera):
+            h = world.now_h()
+            return render_depth(camera.resized(320, 180), world.pos, (math.sin(h), math.cos(h)), ROOM)
+    r.vision.depth = Follow()
+    assert r._scan("start") is True
+    first = set(r.vision.layer._mult)
+    world.pos = (30.0, 10.0)                       # elsewhere, still 50 m from the waypoint
+    noted = []
+    r.planner.note_hints = lambda cells: noted.append(set(cells))
+    assert r._scan("stuck") is True
+    second = set(r.vision.layer._mult)
+    assert first and second and first != second
+    assert all(math.hypot(ci * r.db.res - 30.0, cj * r.db.res - 10.0) < 25 for ci, cj in second)
+    assert first - second <= set().union(*noted)   # D* was told the old cells are gone

@@ -70,6 +70,14 @@ class VisionMapper:
         load = getattr(self.depth, "load", None)
         return bool(load()) if load else True
 
+    def clear(self) -> set:
+        """Forget everything seen (Marc, 28 Nov: each scan starts a fresh map). Returns the D*
+        cells that had a multiplier, for planner.note_hints."""
+        gone = set(self.layer._mult)
+        self.grid.tiles.clear()
+        self.layer._mult.clear()
+        return gone
+
     def tick(self, frame, pos, heading, now=None) -> set:
         """One depth frame into the map if it's time. Returns D* cells whose multiplier changed."""
         now = self.clock() if now is None else now
