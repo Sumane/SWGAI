@@ -135,6 +135,9 @@ navigation:
   heading_min_move_m: 3.0       # heading from moves at least this long (coords are whole metres)
   grind_window_s: 6.0           # moving but covered less than grind_min_m in this long = stuck
   grind_min_m: 8.0              #   (the game slides you along walls, so speed alone misses it)
+  grind_slide_s: 2.0            # 28 Nov: a grind only marks cells if it moved >= grind_slide_min_m in its
+  grind_slide_min_m: 1.5        #   last grind_slide_s (else it was a head-on stop: the stuck mark handles it)
+  grind_marks: suspect          # 28 Nov: slide marks are guesses -> SUSPECT (never a walked/known cell). "blocked" = old
   # 20 Nov (Marc): walking up a hill is slow, and slow was read as stuck (hillside marked
   # blocked, D* routed away). Slow but steady progress the way it's going, or uphill, is
   # slow ground: priced by D* (planner.cost_slow_max), never a wall.

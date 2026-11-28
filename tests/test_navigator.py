@@ -372,3 +372,44 @@ def test_one_bump_blocks_and_repeated_failures_make_the_place_dearer(tmp_path):
         n._penalise((1.0, 1.0), (nxt[0], nxt[1]))
     assert max(pen.values()) > 5 * first and len(pen) > 40                  # heavier and wider each time
     assert n.r.planner.has_path()                                           # dearer, never shut
+
+
+def _grind_nav(tmp_path):
+    from jedai.navigation.grid_db import UNEXPLORED  # noqa: F401
+    n = Navigator(FakeRunner2(tmp_path), NEW_CFG)
+    n.r.planner_active = True
+    n.lookahead_waypoint = lambda: (20.0, -10.0)        # it wanted to go south-east
+    return n
+
+
+def test_head_on_stop_is_not_a_slide(tmp_path):
+    """28 Nov, Coronet run 085313: ran 9 m east then stopped dead on a wall. The grind check
+    marked a 10 m strip beside the track (cells it had walked) and sealed the door it came in by."""
+    from jedai.navigation.grid_db import UNEXPLORED
+    n = _grind_nav(tmp_path)
+    track = [(-9.0, 0.0), (-7.0, 0.0), (-5.0, -1.0), (-3.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+    times = [0.0, 0.5, 1.0, 1.5, 2.5, 4.0, 6.0]
+    n._mark_grind_wall(track, times)
+    for x in range(-12, 4, 2):
+        for z in (-3.0, -1.0, 1.0):
+            assert n.r.db.get_state("naboo", float(x), z) == UNEXPLORED
+
+
+def test_slide_marks_suspect_and_never_a_walked_cell(tmp_path):
+    from jedai.navigation.grid_db import SUSPECT, UNEXPLORED
+    n = _grind_nav(tmp_path)
+    n.mark(-1.0, -1.5, CLEAR)                           # walked here on an earlier run
+    track = [(-8.0, 0.0), (-6.0, 0.0), (-4.0, -1.0), (-2.0, 0.0), (0.0, 0.0), (2.0, 0.0)]
+    times = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
+    n._mark_grind_wall(track, times)
+    stood = {n._cell_of(x, z) for x, z in track}
+    states = {}
+    for x, z in track:
+        c = n._cell_of(x, z - 1.0)
+        states[c] = n.r.db.get_state("naboo", x, z - 1.0)
+    assert n.r.db.get_state("naboo", -1.0, -1.5) == CLEAR           # walked memory beats a guess
+    for c, s in states.items():
+        if c in stood:
+            assert s != SUSPECT and s != BLOCKED                    # never a cell it stood in
+    assert SUSPECT in states.values()                               # a guess, not a wall
+    assert BLOCKED not in states.values()

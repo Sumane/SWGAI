@@ -43,7 +43,7 @@ import math
 import time
 from collections import deque
 
-from .grid_db import BLOCKED, CLEAR, SUSPECT
+from .grid_db import BLOCKED, CLEAR, SUSPECT, UNEXPLORED
 from .target_estimator import ARROW_DEG, TargetEstimator
 
 
@@ -879,7 +879,7 @@ class Navigator:
                 self._stop_ticks = 0
             if held and slow is None and self._grinding(pos):
                 print("\n[NAV] Moving but getting nowhere (grinding along a wall?)")
-                self._mark_grind_wall(self._grind_track)
+                self._mark_grind_wall(self._grind_track, getattr(self, "_grind_track_t", None))
                 return self._enter_recal(pos)
 
             # After an unstick, keep going the new way for a while before D*
@@ -1130,37 +1130,67 @@ class Navigator:
         span = max(math.hypot(p[0] - hist[0][1][0], p[1] - hist[0][1][1]) for _, p in hist)
         if span < float(self.cfg.get("grind_min_m", 8.0)):
             self._grind_track = [p for _, p in hist]
+            self._grind_track_t = [t for t, _ in hist]
             hist.clear()
             return True
         return False
 
-    def _mark_grind_wall(self, track):
+    def _mark_grind_wall(self, track, times=None):
         """
         While grinding the bot slid along the obstacle, so the cells just beside
-        that track, on the side it was trying to go, are the obstacle. Marks
-        them all at once (on foot) instead of learning one cell per contact.
+        that track, on the side it was trying to go, are probably the obstacle.
+
+        28 Nov (Coronet starport, run 085313): this sealed the bot in. It ran
+        head-on into a wall; the speed reading lags, so the grind check fired
+        before the stop check, and the cells beside 10 m of ordinary running
+        were marked as wall: 29 of the run's 114 blocked marks were cells the
+        bot had stood in, including the door it came in by and the gap past the
+        wall, until D* had no route left (path_cost=inf) and sent it 120 m away.
+        Now:
+          - a head-on stop (hardly moved in the last grind_slide_s) is not a
+            slide: nothing is marked here, the stuck mark blames the one cell;
+          - cells the bot stood in on this track, and cells already known
+            (walked CLEAR, BLOCKED, SUSPECT), are never touched;
+          - a slide is a guess, not a contact: cells become SUSPECT (dear for
+            D*, BLOCKED on a real bump), so guesses alone can't close a route.
         """
         if self.mounted or not track or not self.r.planner_active:
             return
+        if self.cfg.get("map_only_when_stuck", False):
+            return                                  # only stuck marks (8 Nov)
         (x0, z0), (x1, z1) = track[0], track[-1]
         lx, lz = x1 - x0, z1 - z0
         ln = math.hypot(lx, lz)
         wp = self.lookahead_waypoint()
         if ln < 1.0 or wp is None:
             return
+        if times and len(times) == len(track):
+            slide_s = float(self.cfg.get("grind_slide_s", 2.0))
+            recent = [p for t, p in zip(times, track) if times[-1] - t <= slide_s]
+            moved = max(math.hypot(p[0] - recent[-1][0], p[1] - recent[-1][1]) for p in recent)
+            if moved < float(self.cfg.get("grind_slide_min_m", 1.5)):
+                print("[NAV] Stopped head-on, not sliding: no slide marks")
+                self._ev("grind_skipped", why="head_on", moved=round(moved, 1))
+                return
         nx, nz = -lz / ln, lx / ln                      # perpendicular to the slide
         if nx * (wp[0] - x1) + nz * (wp[1] - z1) < 0:   # towards where it wanted to go
             nx, nz = -nx, -nz
-        if self.cfg.get("map_only_when_stuck", False):
-            return                                  # only stuck marks (8 Nov)
-        seen = set()
+        stood = {self._cell_of(x, z) for x, z in track}
+        state = SUSPECT if self.cfg.get("grind_marks", "suspect") == "suspect" else BLOCKED
+        seen, kept = set(), 0
         for x, z in track:
-            c = self._cell_of(x + nx * 1.0, z + nz * 1.0)
-            if c not in seen and c != self._cell_of(x, z):
-                seen.add(c)
-                self.mark(x + nx * 1.0, z + nz * 1.0, BLOCKED)
-        if seen:
-            print(f"[NAV] Slid along an obstacle: {len(seen)} cells marked blocked")
+            bx, bz = x + nx * 1.0, z + nz * 1.0
+            c = self._cell_of(bx, bz)
+            if c in seen or c in stood:
+                continue
+            seen.add(c)
+            if self.r.db.get_state(self.r.planet, bx, bz) != UNEXPLORED:
+                continue                            # walked CLEAR or already marked
+            if self.mark(bx, bz, state):
+                kept += 1
+        if kept:
+            print(f"[NAV] Slid along an obstacle: {kept} cells marked "
+                  f"{'suspect' if state == SUSPECT else 'blocked'}")
 
     def _enter_recal(self, pos):
         print("\n[NAV] Stopped — entering RECALIBRATING")
