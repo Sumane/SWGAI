@@ -293,8 +293,9 @@ vision:
   scan:                         # 28 Nov (Marc): look before moving. Stand still, turn a full circle in
     at_start: true              #   steps, depth from every step into the map, then let D* plan.
     on_stuck: true              #   Heading: waypoint-arrow compass (bisect the 'N' sector), then the
-    after_stucks: 1             #   visual turn between still frames. Stuck: scan once per spot, from
-    step_deg: 18                #   the 2nd stuck there (after_stucks), not within min_gap_m of a scan.
+    after_stucks: 0             #   visual turn between still frames. Stuck: scan once per spot, from
+    step_deg: 18                #   the 1st stuck there (after_stucks 0, Marc 28 Nov: look round at every
+    stuck_gap_m: 4              #   obstacle), not within stuck_gap_m of a scan (start: min_gap_m).
                                 #   (24 -> 18 deg, 17:31 run: loop errors up to 23 deg; more overlap)
     settle_s: 0.2
     min_gap_m: 8

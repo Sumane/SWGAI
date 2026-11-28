@@ -1171,6 +1171,16 @@ class NavigationRunner:
         return h, width
 
     def _scan(self, why: str, pos=None):
+        """A scan stands still for ~30 s: don't let that count against the no-progress limit
+        (28 Nov 18:14: the start scan ate 35 s of leg 1's 45 s and it gave up having barely moved)."""
+        t0 = time.time()
+        try:
+            return self._scan_once(why, pos)
+        finally:
+            if getattr(self, "_np_t", None) is not None:
+                self._np_t += time.time() - t0
+
+    def _scan_once(self, why: str, pos=None):
         """
         Look before moving (Marc, 28 Nov): stand still, turn a full circle in steps, and put a
         depth frame from every step into the vision map, so D* plans in what's really around
@@ -1241,13 +1251,15 @@ class NavigationRunner:
             return False
 
     def _maybe_scan_on_stuck(self, pos):
-        """Stuck again in the same place: look round before the unstick, once per spot."""
+        """Hit something: look round before the unstick (Marc, 28 Nov: from the first bump, so
+        the map fills in wherever it meets an obstacle). Once per spot: not within stuck_gap_m
+        (default min_gap_m) of an earlier scan."""
         c = self._scan_cfg()
         if not c.get("on_stuck", True) or self.vision is None or self._yaw is None or pos is None:
             return
         if self.navigator._recal_cycles < int(c.get("after_stucks", 1)):
             return
-        gap = float(c.get("min_gap_m", 8.0))
+        gap = float(c.get("stuck_gap_m", c.get("min_gap_m", 8.0)))
         if any(math.hypot(pos[0] - q[0], pos[1] - q[1]) < gap for q in self._scans):
             return
         self._scan("stuck", pos)

@@ -278,3 +278,28 @@ def test_compass_uses_whichever_known_position_the_waypoint_row_matches(tmp_path
     h, width = r._compass()
     assert h is not None, width
     assert r._wp_xz == (0.0, 50.0)
+
+
+def test_scan_time_does_not_count_against_no_progress(tmp_path):
+    """28 Nov 18:14: the start scan ate 35 s of the 45 s no-progress budget."""
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r._np_t = 1000.0
+    import time as _t
+    real = r._scan_once
+    r._scan_once = lambda why, pos=None: (_t.sleep(0.2), real(why, pos))[1]
+    r._scan("start")
+    assert r._np_t >= 1000.2
+
+
+def test_first_bump_scans_once_per_spot(tmp_path):
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r.vision_cfg = dict(r.vision_cfg, scan={"on_stuck": True, "after_stucks": 0, "stuck_gap_m": 4, "min_gap_m": 8})
+    calls = []
+    r._scan = lambda why, pos=None: (calls.append((why, pos)), r._scans.append(pos))
+    r.navigator._recal_cycles = 0
+    r._maybe_scan_on_stuck((0.0, 0.0))             # first bump: look round
+    r._maybe_scan_on_stuck((2.0, 0.0))             # 2 m on: already seen from here
+    r._maybe_scan_on_stuck((5.0, 0.0))             # 5 m on (inside min_gap 8, past stuck_gap 4): look again
+    assert [c[1] for c in calls] == [(0.0, 0.0), (5.0, 0.0)]
