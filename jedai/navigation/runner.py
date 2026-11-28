@@ -892,7 +892,8 @@ class NavigationRunner:
         # sets runner.waypoint_xz to the waypoint.
         self._wp_cands = [p for p in (getattr(self, "waypoint_xz", None), target_xz) if p is not None]
         self._wp_xz = self._wp_cands[0] if self._wp_cands else None
-        self._scans = []
+        # self._scans is kept across navigate() calls on one runner: find_entrance's 19 legs each
+        # scanned at the start (26 scans, ~6.5 of its 25 min), mostly where it had just looked
         print(f"\n🎯  Target: '{self.target_name}' ({target['distance']}m)")
         print(f"   Vehicle: {self.current_vehicle} (max ~{self.max_speed} m/s)")
         print(f"   Corridor: ±{c['corridor_width']}m | Clear mark: {c['clear_hz']}Hz")
@@ -955,7 +956,10 @@ class NavigationRunner:
                 self.planner.hints = None
             else:
                 self._vision_first_person(True)
-                if self._scan_cfg().get("at_start", True):
+                p0 = self.read_position()
+                gap = float(self._scan_cfg().get("min_gap_m", 8.0))
+                if self._scan_cfg().get("at_start", True) and not (
+                        p0 is not None and any(math.hypot(p0[0] - q[0], p0[1] - q[1]) < gap for q in self._scans)):
                     self._scan("start")
         self.keys.key_down("FORWARD")
 
@@ -1059,6 +1063,9 @@ class NavigationRunner:
         try:
             if on:
                 self.keys.tap("ZOOM_IN", float(h.get("first_person_zoom_in_s", 3.0)))
+                from ..perception.camera import apply_first_person_pitch
+                time.sleep(0.3)
+                apply_first_person_pitch(self.keys, self.vision_cfg)
             else:
                 self.keys.tap("ZOOM_OUT", float(h.get("third_person_zoom_out_s", 1.5)))
             time.sleep(0.3)

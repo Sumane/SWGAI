@@ -116,6 +116,10 @@ class Rig:
     def first_person(self):
         self.keys.tap("ZOOM_IN", float(H.get("first_person_zoom_in_s", 3.0)))
         time.sleep(0.5)
+        from jedai.perception.camera import apply_first_person_pitch
+        done = apply_first_person_pitch(self.keys, settings.raw.get("vision", {}) or {})
+        if done:
+            print(f"[capture] camera pitch: {', '.join(done)}")
 
     def third_person(self):
         self.keys.tap("ZOOM_OUT", float(H.get("third_person_zoom_out_s", 1.5)))

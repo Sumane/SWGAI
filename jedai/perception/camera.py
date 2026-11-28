@@ -293,3 +293,23 @@ def hud_mask(height: int, width: int, boxes=None) -> np.ndarray:
     for x0, y0, x1, y1 in boxes or []:
         m[int(y0 * height):int(y1 * height), int(x0 * width):int(x1 * width)] = False
     return m
+
+
+def apply_first_person_pitch(keys, vision_cfg, sleep=None):
+    """After zooming into first person: set the camera pitch the calibration was done with
+    (vision.pitch: reset / up_s / down_s; keys CAM_RESET / CAM_UP / CAM_DOWN). 28 Nov: the
+    default first-person view looks 22.5 deg down, mostly floor. Returns what it did."""
+    import time as _t
+    sleep = sleep or _t.sleep
+    p = dict((vision_cfg or {}).get("pitch", {}) or {})
+    done = []
+    if p.get("reset"):
+        keys.tap("CAM_RESET", 0.1)
+        sleep(0.4)
+        done.append("reset")
+    for key, secs in (("CAM_UP", float(p.get("up_s", 0) or 0)), ("CAM_DOWN", float(p.get("down_s", 0) or 0))):
+        if secs > 0:
+            keys.tap(key, secs)
+            sleep(0.3)
+            done.append(f"{key} {secs:g}s")
+    return done

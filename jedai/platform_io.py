@@ -31,6 +31,10 @@ _KEYSYMS = {
     "add": "KP_Add", "subtract": "KP_Subtract", "numpad+": "KP_Add", "numpad-": "KP_Subtract",
 }
 _KEYSYMS.update({f"f{i}": f"F{i}" for i in range(1, 13)})
+# numeric keypad (28 Nov: SWG's camera pitch is Numpad 8 / 2, reset Numpad 5). The keycode is the
+# keypad key whatever NumLock is (NumLock is bound to autorun here).
+_KEYSYMS.update({f"num{i}": f"KP_{i}" for i in range(10)})
+_KEYSYMS.update({"decimal": "KP_Decimal", "numpad.": "KP_Decimal"})
 
 
 def keysym_name(key: str) -> str:

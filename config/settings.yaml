@@ -54,6 +54,9 @@ keys:
   BACK: down
   ZOOM_IN: add                  # numpad +: held, the camera zooms in (far -> close -> 1st person)
   ZOOM_OUT: subtract            # numpad -
+  CAM_UP: num8                  # 28 Nov (Marc): SWG camera pitch up (tilt back), numpad 8
+  CAM_DOWN: num2                #   pitch down, numpad 2
+  CAM_RESET: num5               #   reset camera angle, numpad 5
   kill: f8                      # stops both navigator and controller
 
 navigation:
@@ -276,6 +279,14 @@ vision:
   yaw_scale: 0.9186             # measured turn x this = true turn. 28 Nov spin loop closure: 29 x 0.3 s
                                 #   steps summed to 382 deg, really 351 (camera.json FOV was solved for a
                                 #   level camera; with the 22.5 deg pitch, turns read 8.9% large)
+  pitch:                        # 28 Nov (Marc): get the camera off the floor. Applied after every zoom
+    reset: true                 #   into first person (runner + vision_capture): CAM_RESET first if
+    up_s: 0.45                  #   true, then CAM_UP held up_s (or CAM_DOWN held down_s). Set from
+                                #   pitch_probe 131639: numpad 8 = 31 deg/s, so 0.45 s = ~14 deg up,
+                                #   from 22.5 down to ~8.5 down (numpad 5 reset: no change, i.e. the
+                                #   default first-person angle IS the 22.5 down; harmless, kept).
+    down_s: 0.0                 #   scripts/pitch_probe.py, then REDO the camera calibration (spin +
+                                #   walk): camera.json's pitch must match the camera the bot drives with.
   scan:                         # 28 Nov (Marc): look before moving. Stand still, turn a full circle in
     at_start: true              #   steps, depth from every step into the map, then let D* plan.
     on_stuck: true              #   Heading: waypoint-arrow compass (bisect the 'N' sector), then the
