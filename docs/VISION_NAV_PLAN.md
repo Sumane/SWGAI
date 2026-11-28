@@ -209,8 +209,10 @@ To do (agent, on agent/vision-nav, one commit per item, full pytest after each):
    their tests (`tests/test_navmesh.py`, navmesh cases elsewhere). `scripts/level_route.py` plans
    over the raw navmesh dumps: remove it too, and anything that calls it (grep `level_route`,
    `navmesh`).
-3. Decide with Marc: `navigation.map_only_when_stuck` (8 Nov: "navmesh is the map; record cells
-   only where stuck"). With no navmesh, recording CLEAR cells again may help D*; propose, don't flip.
+3. DONE (Marc, 28 Nov: "keep a clear path so the bot can build up a memory of where it's been"):
+   `navigation.map_only_when_stuck: false`. Every walked cell is recorded CLEAR again, and slides
+   along a wall mark the cells beside them BLOCKED. Contact marks beat vision. Watch the first runs
+   for walls wrongly cleared (`scripts/clear_marks.py` undoes marks; journal it).
 4. Keep the hand-made indoor workarounds (recorded walks, `entrance` points) until vision handles
    that building; retire them one by one with evidence.
 

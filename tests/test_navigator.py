@@ -320,8 +320,17 @@ def _route_east(n):
     n.r.planner_active = True
 
 
-def test_new_mode_no_clear_marks_while_driving(tmp_path):
+def test_walked_cells_are_remembered_as_clear(tmp_path):
+    """28 Nov (Marc): navmesh gone, "keep a clear path so the bot can build up a memory of where
+    it's been": the live settings record every walked cell CLEAR."""
     n = Navigator(FakeRunner2(tmp_path), NEW_CFG)
+    assert n.mark(5.0, 5.0, CLEAR) is True
+    assert n.r.db.get_state("naboo", 5.0, 5.0) == CLEAR
+
+
+def test_map_only_when_stuck_option_still_skips_clear_marks(tmp_path):
+    """The 8 Nov mode (navmesh was the map), kept as an option: no clear marks while driving."""
+    n = Navigator(FakeRunner2(tmp_path), dict(NEW_CFG, map_only_when_stuck=True))
     assert n.mark(5.0, 5.0, CLEAR) is False
     from jedai.navigation.grid_db import UNEXPLORED
     assert n.r.db.get_state("naboo", 5.0, 5.0) == UNEXPLORED
