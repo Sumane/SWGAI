@@ -73,6 +73,8 @@ navigation:
   # take a while on a long detour, and stopping a good run is worse than a slow one.
   no_progress_s: 900
   no_progress_m: 5
+  no_progress_by_route: true    # 28 Nov: following D*'s route round a wall counts as progress too (its cost
+                                #   to the goal down no_progress_m, and the bot moved that far)
   no_progress_in_building_s: 900
 
   # Arrival

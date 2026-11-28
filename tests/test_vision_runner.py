@@ -316,10 +316,11 @@ def test_first_bump_scans_once_per_spot(tmp_path):
 
 @pytest.mark.parametrize("mode,match", [("spin", True), ("steps", True), ("spin", False)])
 def test_scan_loop_closure_takes_out_the_drift(tmp_path, mode, match):
-    """28 Nov 18:37: the visual turn read ~6% long, 20 deg over a circle, and every wall smeared.
-    Matching the last frame to the first gives the true end heading; the drift is spread back."""
+    """28 Nov: the visual turn reads long (6% here) and the real turn rate isn't quite the
+    calibrated one (6% faster here). Matching the last frame to the first gives the true end
+    heading; the error is spread back over the turn."""
     from jedai.perception.visual_yaw import angle_between
-    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0 * 1.06)
     r = _scan_runner(tmp_path, world, 360.0)
     r.vision_cfg = dict(r.vision_cfg, scan={"mode": mode})
     true_h = {}
@@ -345,10 +346,14 @@ def test_scan_loop_closure_takes_out_the_drift(tmp_path, mode, match):
     r.vision.tick = lambda frame, p, h, now=None: (seen.append((true_h[id(frame)], h)), set())[1]
     assert r._scan("start") is True
     ev = dict(r.rec.events[[k for k, _ in r.rec.events].index("scan")][1])
-    assert abs(ev["fix_deg"]) > 10                                # the drift was there ...
-    assert ev["fixed_by"] == ("loop closure" if match else "key time")
     errs = [math.degrees(angle_between(h, (math.sin(th), math.cos(th)))) for th, h in seen]
     assert len(errs) == 15                                        # 24 deg steps
+    if not match:                                                 # spin, views don't match:
+        assert ev["fixed_by"] == "key time" and ev["fix_deg"] == 0.0     # keys only, and
+        assert ev["visual_turn_deg"] > 1.1 * ev["key_turn_deg"]  # the logs show the visual reads long
+        return
+    assert abs(ev["fix_deg"]) > 10                                # the error was there ...
+    assert ev["fixed_by"] == "loop closure"
     assert max(errs) - min(errs) < 3.0                            # ... and gone (compass offset aside)
 
 
@@ -403,3 +408,25 @@ def test_forget_disc_only_clears_inside():
     g.forget_disc(0.0, 0.0, 5.0)
     l = g.logodds(*g.cell(xs, zs))
     assert list(l) == [0.0, 0.0, 2.0, 2.0]
+
+
+def test_progress_along_the_route_counts(tmp_path):
+    """28 Nov 21:26: 46 m from the door with the starport ring between; every detour round it
+    was stopped for getting no closer. Following D*'s route (its cost falling, the bot moving)
+    is progress; bumping and replanning on one spot isn't."""
+    r = make_vision_runner(tmp_path)
+    r.planner_active = True
+    r.navigator.cell = 2.0
+    r._np_cost, r._np_at = None, None
+    cost = {"v": 50.0}
+    r.planner.path_cost = lambda: cost["v"]
+    steps = [(50.0, (0, 0), False),      # baseline
+             (44.0, (2, 0), False),      # cheaper, but hardly moved
+             (44.0, (6, 0), True),       # cheaper and moved 6 m: progress
+             (60.0, (7, 0), False),      # saw a wall: new baseline, no progress
+             (56.0, (12, 0), False),     # only 8 cost-metres down... (needs 5 below 60 -> 50)
+             (54.0, (13, 0), True),      # ... now 12 below the new baseline, 7 m from (6, 0)
+             (48.0, (14, 0), False)]     # cheaper again but 1 m from the last progress
+    for v, pos, want in steps:
+        cost["v"] = v / 2.0               # path_cost is per cell; x cell (2 m) = cost-metres
+        assert r._route_progress(pos) is want, (v, pos)

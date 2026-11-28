@@ -917,6 +917,7 @@ class NavigationRunner:
         self._approach_best, self._approach_t, self._approach_off_until = 1e9, 0.0, 0.0
         self.min_dist_seen = self.last_valid_dist = target["distance"]
         self._np_best, self._np_t = float(target["distance"] or 1e9), time.time()
+        self._np_cost, self._np_at = None, None
         self._goal_in_hole = False
         # 17 Nov: the waypoint was 48 m away (the list said so, the screenshot shows "48m"), but
         # the gate started empty, the first tick read "1", and from then on the true "40" was
@@ -1215,7 +1216,7 @@ class NavigationRunner:
             cells0, frames0 = len(vm.layer), vm.frames
             start_h = h
             from ..perception.visual_yaw import angle_between, rotate_heading
-            self._spin_turned = None
+            self._spin_turned = self._spin_visual = None
             if c.get("mode", "spin") == "spin":
                 shots, turned, h, frame, completed = self._scan_spin(ty, h, step)
             else:
@@ -1281,7 +1282,9 @@ class NavigationRunner:
             self.rec.event("scan", self.screen.grab(), why=why, pos=p, frames=vm.frames - frames0,
                            cells=len(vm.layer) - cells0, compass=info if isinstance(info, str) else round(info, 1),
                            loop_error_deg=None if closure is None else round(closure, 1),
-                           fix_deg=round(math.degrees(fix), 1), fixed_by=how)
+                           fix_deg=round(math.degrees(fix), 1), fixed_by=how,
+                           key_turn_deg=(None if self._spin_turned is None else round(math.degrees(self._spin_turned), 1)),
+                           visual_turn_deg=(None if self._spin_visual is None else round(math.degrees(self._spin_visual), 1)))
             return True
         except Exception as e:  # noqa: BLE001 - a scan is a bonus; never stop the run for it
             print(f"\n[scan] {why} failed: {type(e).__name__}: {e}")
@@ -1331,22 +1334,25 @@ class NavigationRunner:
     def _scan_spin(self, ty, h, step):
         """
         One smooth full circle (Marc, 28 Nov: "is it possible to speed up the scan?"): hold RIGHT
-        and look all the way round, ~9 s at 42 deg/s, instead of 20 tap-stop-settle steps
-        (~20 s). How far it has turned comes from the key time (the calibrated standing turn
-        rate): the 19:56 run stopped on the visual turn, which reads ~7% long, so spins came up
-        ~25 deg short and half the loop closures couldn't match. Every frame still feeds the
-        visual turn (the per-frame heading), a depth frame is kept every step_deg of key turn,
-        and it ends a few degrees past the start so the last frame closes the loop.
-        Sets self._spin_turned: the key-time turn (radians), for the fallback correction.
+        and look all the way round, ~9 s, instead of 20 tap-stop-settle steps (~20 s).
+        Headings come from the key clock, not the visual turn: holding the key turns at a steady
+        rate, and the visual turn read every spin 30-47 deg long (21:26 run, 32 scans, every
+        one needed a fix of -10 to -32 deg). The loop closure (last frame vs first) then takes
+        out what's left of the rate error. A depth frame every step_deg; ends a few degrees past
+        the start so the last frame closes the loop.
+        Sets self._spin_turned (key-time turn) and self._spin_visual (the visual turn over the
+        same spin, logged so the visual yaw scale can be checked).
         """
+        from ..perception.visual_yaw import angle_between, rotate_heading
         c = self._scan_cfg()
         raw = getattr(self.keys, "_keys", self.keys)            # TurnSpy would count the hold twice
         limit = 2 * math.pi + math.radians(float(c.get("overshoot_deg", 4.0)))
         hold = limit / ty.rate
+        h0 = h
         frame = self.screen.grab()
-        h = ty.update(frame, None) or h
-        shots, nxt, completed = [(frame, h, 0.0)], math.radians(step), False
-        self._spin_turned = None
+        hv = ty.update(frame, None) or h
+        shots, nxt, completed, visual = [(frame, h0, 0.0)], math.radians(step), False, 0.0
+        self._spin_turned = self._spin_visual = None
         raw.key_down("RIGHT")
         t0 = t = time.time()
         try:
@@ -1355,15 +1361,16 @@ class NavigationRunner:
                 now = time.time()
                 ty.note_turn(1, now - t)
                 t = now
-                h = ty.update(frame, None)
-                if h is None:
+                prev, hv = hv, ty.update(frame, None)
+                if hv is None:
                     break
+                visual += angle_between(prev, hv)
                 turned = (now - t0) * ty.rate
                 if now - t0 >= hold:
                     completed = True
                     break
                 if turned >= nxt and turned < 2 * math.pi:
-                    shots.append((frame, h, turned))
+                    shots.append((frame, rotate_heading(h0, turned), turned))
                     nxt += math.radians(step)
         finally:
             raw.key_up("RIGHT")
@@ -1371,14 +1378,49 @@ class NavigationRunner:
         ty.note_turn(1, t_end - t)
         turned = (t_end - t0) * ty.rate
         time.sleep(float(c.get("settle_s", 0.2)))
+        h = rotate_heading(h0, turned)
         if completed:                                           # the still frame closes the loop
             frame = self.screen.grab()
-            h = ty.update(frame, None)
-            if h is None:
+            prev, hv = hv, ty.update(frame, None)
+            if hv is None:
                 completed = False
             else:
-                self._spin_turned = turned
+                visual += angle_between(prev, hv)
+                self._spin_turned, self._spin_visual = turned, visual
+        ty.heading, ty.source, ty.dead_reckoned = h, "keys", False
         return shots, turned, h, frame, completed
+
+    def _route_progress(self, pos) -> bool:
+        """
+        Progress along D*'s route, not just straight-line distance (28 Nov 21:26 run: the bot got
+        46 m north of the starport door with the ring wall in between; going round meant getting
+        no closer for a minute, and no_progress stopped every detour D* chose). True when D*'s
+        cost to the goal has dropped by no_progress_m since the last progress AND the bot has
+        moved that far from where that was (bumping and replanning on one spot doesn't count).
+        New walls raise the cost: that's the new baseline, the clock keeps running.
+        """
+        c = self.cfg
+        if not c.get("no_progress_by_route", True) or pos is None:
+            return False
+        try:
+            if not getattr(self, "planner_active", False) or self.planner is None:
+                return False
+            cost = self.planner.path_cost() * self.navigator.cell
+        except Exception:  # noqa: BLE001
+            return False
+        if not (cost == cost and cost < 1e8):
+            return False
+        m = float(c.get("no_progress_m", 5.0))
+        if self._np_cost is None or cost > self._np_cost:
+            self._np_cost = cost
+            if self._np_at is None:
+                self._np_at = pos
+            return False
+        if cost < self._np_cost - m and (
+                self._np_at is None or math.hypot(pos[0] - self._np_at[0], pos[1] - self._np_at[1]) >= m):
+            self._np_cost, self._np_at = cost, pos
+            return True
+        return False
 
     def _maybe_scan_on_stuck(self, pos):
         """Hit something: look round before the unstick (Marc, 28 Nov: from the first bump, so
@@ -1638,6 +1680,9 @@ class NavigationRunner:
                 now_np = time.time()
                 if dist < self._np_best - float(c.get("no_progress_m", 5.0)):
                     self._np_best, self._np_t = dist, now_np
+                    self._np_at = pos
+                elif self._route_progress(pos):
+                    self._np_t = now_np
                 elif now_np - self._np_t > np_s:
                     why = "goal inside a building on the navmesh, " if getattr(self, "_goal_in_hole", False) else ""
                     print(f"\n🛑 No progress: {why}closest {self._np_best:.0f} m, not {c.get('no_progress_m', 5.0):.0f} m "
