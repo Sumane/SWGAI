@@ -6,6 +6,7 @@ runs the interactive "drive to a waypoint" loop. (Was SWGMasterNavigator.)
 from __future__ import annotations
 
 import math
+from collections import deque
 import os
 import sys
 import time
@@ -72,6 +73,7 @@ class NavigationRunner:
         self.vision = None
         self._vision_t_log = 0.0
         self._vision_poses = []
+        self._vision_track = deque(maxlen=40)    # (time, pos) while moving, for the heading
         if self.vision_cfg.get("enabled"):
             try:
                 from .vision_map import VisionMapper
@@ -1059,13 +1061,17 @@ class NavigationRunner:
             return
         nav = self.navigator
         try:
-            if nav.heading is None or not nav.heading_stable() or nav.state != nav.MOVING:
+            if nav.state != nav.MOVING:
+                self._vision_track.clear()              # a stop or pivot breaks the line
+                return
+            heading = self._vision_heading((float(pos[0]), float(pos[1])))
+            if heading is None:
                 return
             if float(frame.mean()) < 3.0:
                 return                                  # black frame: nothing to see
             t0 = time.time()
             drops = vm.dropped
-            changed = vm.tick(frame, (float(pos[0]), float(pos[1])), nav.heading)
+            changed = vm.tick(frame, (float(pos[0]), float(pos[1])), heading)
             if vm.dropped > drops and vm.dropped <= 3:  # say why the first few frames were dropped
                 self.rec.event("vision_drop", frame if vm.dropped == 1 else None,
                                why=vm.last_drop, dropped=vm.dropped, frames=vm.frames)
@@ -1087,6 +1093,39 @@ class NavigationRunner:
             self.vision = None
             if self.planner is not None:
                 self.planner.hints = None
+
+    def _vision_heading(self, pos, baseline_m: float = 5.0, max_off_m: float = 1.0, max_age_s: float = 4.0):
+        """
+        Which way the camera faces, from the track itself: the direction from where the bot was
+        at least `baseline_m` ago to where it is now, if every reading in between lies within
+        `max_off_m` of that line (it walked straight; first person faces the walking direction).
+        28 Nov: the navigator's tick-to-tick heading (2-3 m between whole-metre HUD readings)
+        jumps 15-35 deg on a straight plaza run, so its "stable" check almost never passed and
+        vision got 2 frames in 64 s. Over 5 m the rounding error is about +-8 deg.
+        """
+        now = time.time()
+        tr = self._vision_track
+        if not tr or tr[-1][1] != pos:
+            tr.append((now, pos))
+        while tr and now - tr[0][0] > max_age_s:
+            tr.popleft()
+        start = None
+        for t, p in reversed(tr):
+            if math.hypot(pos[0] - p[0], pos[1] - p[1]) >= baseline_m:
+                start = p
+                break
+        if start is None:
+            return None
+        dx, dz = pos[0] - start[0], pos[1] - start[1]
+        L = math.hypot(dx, dz)
+        ux, uz = dx / L, dz / L
+        seg = False
+        for t, p in tr:
+            if p == start:
+                seg = True
+            if seg and abs(-(p[0] - start[0]) * uz + (p[1] - start[1]) * ux) > max_off_m:
+                return None                             # it curved: the facing is uncertain
+        return (ux, uz)
 
     def _vision_save_map(self):
         """Top-down picture of what vision mapped this run, with the walked path and the nav DB's

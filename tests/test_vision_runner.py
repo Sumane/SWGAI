@@ -45,22 +45,33 @@ def test_vision_takes_the_hints_slot_and_maps_while_moving(tmp_path):
     r.vision.depth = fake
     nav = r.navigator
     frame = np.full((180, 320, 3), 80, np.uint8)
-    # not moving straight yet: nothing mapped
-    nav.heading = None
+    # not moving: nothing mapped
+    nav.state = nav.RECALIBRATING
     r._vision_tick(frame, (0.0, 0.0))
     assert r.vision.frames == 0
-    # walking north, steady heading: the room goes into the map and D* gets multipliers
-    nav.heading = (0.0, 1.0)
-    nav._heading_buffer.clear()
-    for _ in range(3):
-        nav._heading_buffer.append((0.0, 1.0))
+    # walking north in whole-metre HUD steps: mapping starts once 5 m of straight track is in,
+    # whatever the navigator's own tick-to-tick heading says (28 Nov: it jitters 15-35 deg)
     nav.state = nav.MOVING
-    for z in (0.0, 1.0, 2.0):
-        fake.pose = ((0.0, z), (0.0, 1.0))
-        r._vision_tick(frame, (0.0, z))
-    assert r.vision.frames == 3
+    nav.heading = None
+    for z in range(0, 9):
+        fake.pose = ((0.0, float(z)), (0.0, 1.0))
+        r._vision_tick(frame, (0.0, float(z)))
+    assert r.vision.frames == 4                              # z = 5, 6, 7, 8
     assert len(r.vision.layer) > 10
-    assert r.planner.hints.multiplier((0, 2)) < 1          # open floor ahead is cheap
+    assert r.planner.hints.multiplier((0, 6)) < 1          # open floor ahead is cheap
+
+
+def test_vision_heading_needs_a_straight_track(tmp_path):
+    r = make_vision_runner(tmp_path)
+    # straight with whole-metre wobble: accepted, close to north
+    for p in [(0, 0), (1, 1), (0, 2), (1, 3), (0, 4), (1, 5)]:
+        h = r._vision_heading((float(p[0]), float(p[1])))
+    assert h is not None and h[1] > 0.98
+    # a sharp turn: no trustworthy facing
+    r._vision_track.clear()
+    for p in [(0, 0), (0, 2), (0, 4), (1, 5), (3, 5)]:              # the 5 m window spans the corner
+        h = r._vision_heading((float(p[0]), float(p[1])))
+    assert h is None
 
 
 def test_vision_error_turns_it_off_not_the_run(tmp_path):
@@ -72,11 +83,9 @@ def test_vision_error_turns_it_off_not_the_run(tmp_path):
 
     r.vision.depth = Broken()
     nav = r.navigator
-    nav.heading = (0.0, 1.0)
-    for _ in range(3):
-        nav._heading_buffer.append((0.0, 1.0))
     nav.state = nav.MOVING
-    r._vision_tick(np.full((180, 320, 3), 80, np.uint8), (0.0, 0.0))
+    for z in range(0, 7):
+        r._vision_tick(np.full((180, 320, 3), 80, np.uint8), (0.0, float(z)))
     assert r.vision is None and r.planner.hints is None
 
 
