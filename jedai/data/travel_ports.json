@@ -855,14 +855,14 @@
   },
   "Coronet Shuttle B": {
    "terminal": [
-    -319,
-    -4652
+    -324,
+    -4638
    ],
    "board": [
-    -319,
-    -4652
+    -324,
+    -4638
    ],
-   "recorded": "2026-11-29 18:00 (Claude): where the vision run arrived (find_entrance, 12 m from the travel point). scan_49 frames show a ticket kiosk ~5 m ENE and the shuttle pad ~15 m NW; /tar ticket = Ticket Collector 24 m. Not yet verified by a purchase."
+   "recorded": "2026-11-29 19:53: ticket bought here by tools/probe_purchase.py (try 5; 'too far' at -321,-4650 / -325,-4652 / -329,-4650 / -328,-4646 / -324,-4643). 6.6 m from the travel point, so also in boarding range (25 m)."
   }
  }
 }
