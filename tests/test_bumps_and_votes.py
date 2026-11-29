@@ -312,3 +312,82 @@ def test_walk_frames_labelled_from_what_happened_next(tmp_path):
     assert lab["00012.jpg"] == "blocked"    # 2 s before the stuck, 0 m from it
     assert lab["00017.jpg"] == "unknown"    # t=8.5, after the stuck: not ahead of it
     assert lab["00009.jpg"] in ("blocked", "unknown")
+
+
+def test_labels_skip_position_jumps(tmp_path):
+    import importlib.util
+    import json
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "lwf", Path(__file__).resolve().parents[1] / "tools" / "label_walk_frames.py")
+    lwf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lwf)
+    run = tmp_path / "run"
+    (run / "walk_frames").mkdir(parents=True)
+    # standing still, then a misread: 6 m in 0.5 s (12 m/s), then still again
+    pts = [0, 0, 0, 0, 6, 6, 6, 6, 6, 6]
+    frames = [{"t": i * 0.5, "file": f"{i:05d}.jpg", "pos": [float(x), 0.0], "state": "MOVING"}
+              for i, x in enumerate(pts)]
+    (run / "walk_frames" / "frames.jsonl").write_text("\n".join(json.dumps(f) for f in frames))
+    (run / "events.jsonl").write_text("")
+    lab = [l for _, l, *_ in lwf.label_run(run)]
+    assert "clear" not in lab                   # the jump is not 6 m of free walking
+
+
+# -- lining scans up -------------------------------------------------------------------------
+
+def _room_cells(res, deg=0.0, dx=0.0, dz=0.0):
+    """Wall cells of an L-shaped room corner plus a pillar, seen from (0, 0); open floor inside."""
+    pts = [(x, 6.0) for x in np.arange(-6, 6, 0.25)] + [(6.0, z) for z in np.arange(-6, 6, 0.25)] \
+        + [(-3 + 0.25 * i, -2 + 0.25 * j) for i in range(4) for j in range(4)]
+    free = [(x, z) for x in np.arange(-5, 5.5, 0.5) for z in np.arange(-5, 5.5, 0.5)
+            if not (-3.3 <= x <= -1.9 and -2.3 <= z <= -0.9)]
+    th = math.radians(deg)
+    c, s = math.cos(th), math.sin(th)
+
+    def cells(p):
+        p = np.array(p)
+        x = c * p[:, 0] - s * p[:, 1] + dx
+        z = s * p[:, 0] + c * p[:, 1] + dz
+        return np.unique(np.stack([np.floor(x / res), np.floor(z / res)], 1).astype(np.int64), axis=0)
+    h, f = cells(pts), cells(free)
+    hk = set(map(tuple, h.tolist()))
+    f = np.array([q for q in f.tolist() if tuple(q) not in hk], np.int64).reshape(-1, 2)
+    return h, f
+
+
+def _vote(vm, hit, free, pos=(0.0, 0.0)):
+    vm.begin_scan()
+    s = vm._scratch
+    s.add_cells(free, float(s.c["l_free"]) * 3)
+    vm._scan_hits.append(hit)
+    return vm.end_scan(pos)
+
+
+def _strong_walls_after_bad_scans(align):
+    vm = _mapper({"align": {"enabled": align, "min_wall_cells": 20}})
+    res = vm.grid.res
+    for _ in range(2):                                  # the map knows the room (2 votes)
+        _vote(vm, *_room_cells(res))
+    for k in range(3):                                  # then three scans 8 deg / 0.5 m off
+        _vote(vm, *_room_cells(res, deg=8.0 * (-1) ** k, dx=0.5))
+    return vm, int((vm.grid.window(-10, -10, 10, 10)[0] > 2.4).sum())
+
+
+def test_mis_rotated_scans_are_lined_up_and_firm_up_the_real_walls():
+    """Run 8's spokes: unaligned, the off scans spread their votes thin round the walls; lined
+    up, they land on the walls already there, which reach the top tier."""
+    vm, aligned = _strong_walls_after_bad_scans(True)
+    a = vm.last_align
+    assert a["used"] and abs(a["deg"] + 8.0) <= 2.5 and abs(a["dx"] + 0.5) <= 0.5
+    _, unaligned = _strong_walls_after_bad_scans(False)
+    assert aligned >= 2 * unaligned
+
+
+def test_alignment_leaves_a_good_scan_alone_and_needs_a_map():
+    vm = _mapper({"align": {"enabled": True, "min_wall_cells": 20}})
+    res = vm.grid.res
+    _vote(vm, *_room_cells(res))
+    assert vm.last_align["skipped"]                     # first scan: nothing to line up with
+    _vote(vm, *_room_cells(res))
+    assert vm.last_align["used"] is False               # already in place

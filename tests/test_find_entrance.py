@@ -87,7 +87,7 @@ def test_walks_round_the_building_and_finds_the_door(tmp_path, monkeypatch, star
     monkeypatch.setitem(C.settings.raw.setdefault("paths", {}), "debug_dir", str(tmp_path))
     monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
     monkeypatch.setattr(fe.time, "sleep", lambda s: None)
-    monkeypatch.setattr(sys, "argv", ["find_entrance.py", "0", "0", "--stop", "3"])
+    monkeypatch.setattr(sys, "argv", ["find_entrance.py", "0", "0", "--stop", "3", "--mode", "ring"])
     fe.main()
     import json
     out = json.loads(next(tmp_path.glob("*_find_entrance.json")).read_text())
@@ -118,8 +118,39 @@ def test_a_leg_that_passes_the_goal_ends_the_search(tmp_path, monkeypatch):
     monkeypatch.setitem(C.settings.raw.setdefault("paths", {}), "debug_dir", str(tmp_path))
     monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
     monkeypatch.setattr(fe.time, "sleep", lambda s: None)
-    monkeypatch.setattr(sys, "argv", ["find_entrance.py", "0", "0", "--stop", "6"])
+    monkeypatch.setattr(sys, "argv", ["find_entrance.py", "0", "0", "--stop", "6", "--mode", "ring"])
     fe.main()
     out = json.loads(next(tmp_path.glob("*_find_entrance.json")).read_text())
     assert out["result"] == "arrived" and len(out["legs"]) == 2
     assert out["legs"][-1]["kind"] == "ring" and "reached the goal" in out["legs"][-1]["note"]
+
+
+def _load_fe(monkeypatch, tmp_path, runner_cls, argv):
+    spec = importlib.util.spec_from_file_location("find_entrance", ROOT / "scripts" / "find_entrance.py")
+    fe = importlib.util.module_from_spec(spec)
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    spec.loader.exec_module(fe)
+    import jedai.config as C
+    import jedai.navigation.runner as R
+    monkeypatch.setattr(R, "NavigationRunner", runner_cls)
+    monkeypatch.setitem(C.settings.raw.setdefault("paths", {}), "debug_dir", str(tmp_path))
+    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr(fe.time, "sleep", lambda s: None)
+    monkeypatch.setattr(sys, "argv", ["find_entrance.py", *argv])
+    fe.main()
+    import json
+    return json.loads(next(tmp_path.glob("*_find_entrance.json")).read_text())
+
+
+def test_direct_mode_is_the_default_and_only_drives_at_the_goal(tmp_path, monkeypatch):
+    """29 Nov: runs 7-8, the ring legs walked the bot away from the goal. Direct = probes only."""
+    out = _load_fe(monkeypatch, tmp_path, _fake_runner((-40.0, 3.0), "W"), ["0", "0", "--stop", "3"])
+    assert out["result"] == "arrived" and len(out["legs"]) == 1
+
+
+def test_direct_mode_keeps_trying_then_gives_up(tmp_path, monkeypatch):
+    out = _load_fe(monkeypatch, tmp_path, _fake_runner((-40.0, 3.0), "E"),
+                   ["0", "0", "--stop", "3", "--max-legs", "4", "--direct-s", "200"])
+    assert out["result"] == "gave up"
+    assert len(out["legs"]) == 4 and all(l["kind"] == "probe" for l in out["legs"])
+    assert [l["leg"] for l in out["legs"]] == [0, 1, 2, 3]

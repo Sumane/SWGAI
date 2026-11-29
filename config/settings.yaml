@@ -282,6 +282,15 @@ vision:
     occ_at: 0.9
     free_at: -0.9
     wall_tiers: [[0.9, 10], [1.7, 50], [2.4, 150]]
+    align:                      # 29 Nov (run 8: votes from mis-rotated scans smeared into spokes): before a
+      enabled: true             #   scan votes, rotate it (+-max_deg about the scan spot) and shift it
+      max_deg: 12               #   (+-max_shift_m) to where its walls best land on walls already voted.
+      step_deg: 2               #   Only once the map holds min_wall_cells of wall nearby, and only if
+      max_shift_m: 1.5          #   it gains min_gain per wall cell over leaving it. Logged per scan
+      shift_step_m: 0.5         #   (scan event "align"). Tune with tools/replay_scans.py.
+      min_wall_cells: 40
+      min_gain: 0.05
+      free_weight: 0.5
   save_scan_frames: true        # 29 Nov: scan_NN_frames/ in the run folder (frames + headings) for offline replay
   # HUD parts the depth must ignore, first person at 2560x1440, measured by vision_selftest 27 Nov
   # (top-left status, toolbars, waypoint panel (padded for more rows), chat, minimap, bottom-right bar)

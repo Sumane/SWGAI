@@ -18,6 +18,12 @@ What a player does, with the navigation we have:
 Every probe and leg is a normal navigation run (own debug folder, video-able), and every bump
 and walked cell goes into the nav DB, so each probe knows more of the building than the last.
 F8 stops it. A summary goes to data/debug_logs/<time>_find_entrance.json.
+
+29 Nov: --mode direct (now the default). Runs 7 and 8: the first straight probe always got
+closest; the ring legs aimed at points round the goal and walked the bot away from it (run 8
+leg 2: 110 m off). Direct mode just keeps driving at the goal, one long leg after another
+(--direct-s without progress ends a leg; bumps carry over between legs, so each leg starts from
+everything the last one hit). --mode ring is the old search.
 """
 from __future__ import annotations
 
@@ -38,6 +44,10 @@ class GoalReached(Exception):
     pass
 
 
+class _Done(Exception):
+    """Direct mode finished (result already set)."""
+
+
 def ring_point(goal, r, ang):
     return (goal[0] + r * math.cos(ang), goal[1] + r * math.sin(ang))
 
@@ -51,6 +61,11 @@ def main():
     ap.add_argument("--leg-s", type=float, default=60.0, help="same, for a walk to a ring point")
     ap.add_argument("--step-deg", type=float, default=35.0, help="how far round the ring each step goes")
     ap.add_argument("--max-min", type=float, default=25.0, help="give up after this many minutes")
+    ap.add_argument("--mode", choices=("direct", "ring"), default="direct",
+                    help="direct: keep driving at the goal (default); ring: the 28 Nov ring search")
+    ap.add_argument("--direct-s", type=float, default=300.0,
+                    help="direct mode: end a leg after this long without getting closer")
+    ap.add_argument("--max-legs", type=int, default=30, help="direct mode: give up after this many legs")
     ap.add_argument("--dir", type=int, default=0, choices=(-1, 0, 1),
                     help="+1 anticlockwise, -1 clockwise (seen from above, north up); 0 = pick")
     a = ap.parse_args()
@@ -116,6 +131,16 @@ def main():
         except Exception as e:  # noqa: BLE001
             print(f"[entrance] couldn't set the goal waypoint: {e}")
     try:
+        if a.mode == "direct":
+            for leg in range(a.max_legs):
+                res, pos, d = drive(goal, a.stop, a.direct_s, "probe", leg=leg)
+                if res == "arrived":
+                    result = "arrived"
+                    break
+                if stopped(res):
+                    result = "stopped (F8 or time limit)"
+                    break
+            raise _Done()
         res, pos, d = drive(goal, a.stop, a.probe_s, "probe")
         best = d if d is not None else 1e9
         if res == "arrived":
@@ -192,6 +217,8 @@ def main():
             result = "stopped (F8 or time limit)"
     except GoalReached:
         result = "arrived"
+    except _Done:
+        pass
     finally:
         runner.cfg["no_progress_s"], runner.cfg["no_progress_m"] = base_np
         save(result)

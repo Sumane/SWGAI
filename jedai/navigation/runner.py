@@ -1297,7 +1297,8 @@ class NavigationRunner:
                            loop_error_deg=None if closure is None else round(closure, 1),
                            fix_deg=round(math.degrees(fix), 1), fixed_by=how,
                            key_turn_deg=(None if self._spin_turned is None else round(math.degrees(self._spin_turned), 1)),
-                           visual_turn_deg=(None if self._spin_visual is None else round(math.degrees(self._spin_visual), 1)))
+                           visual_turn_deg=(None if self._spin_visual is None else round(math.degrees(self._spin_visual), 1)),
+                           align=getattr(vm, "last_align", None))
             return True
         except Exception as e:  # noqa: BLE001 - a scan is a bonus; never stop the run for it
             print(f"\n[scan] {why} failed: {type(e).__name__}: {e}")

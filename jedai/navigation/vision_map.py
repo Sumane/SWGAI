@@ -23,6 +23,7 @@ Settings (config/settings.yaml, `vision:`; every key optional):
 
 from __future__ import annotations
 
+import math
 import time
 
 import numpy as np
@@ -58,6 +59,18 @@ class VisionMapper:
                                  wall_tiers=(v.get("wall_tiers") if self.voting else None))
         self._scratch = None
         self._scan_hits = []
+        # 29 Nov (run 8: votes from slightly mis-rotated scans smeared walls into spokes): line
+        # each scan up with the map before it votes. Search a small rotation about the scan spot
+        # and a small shift; keep the one where its wall cells land on walls already voted and
+        # its open cells avoid them. Only when the map already holds enough wall near the scan,
+        # and only if it clearly beats leaving the scan where it is.
+        a = v.get("align") or {}
+        self.align = dict(enabled=bool(a.get("enabled", False)), max_deg=float(a.get("max_deg", 12.0)),
+                          step_deg=float(a.get("step_deg", 2.0)), max_shift_m=float(a.get("max_shift_m", 1.5)),
+                          shift_step_m=float(a.get("shift_step_m", 0.5)),
+                          min_wall_cells=int(a.get("min_wall_cells", 40)), min_gain=float(a.get("min_gain", 0.05)),
+                          free_weight=float(a.get("free_weight", 0.5)))
+        self.last_align = None
         self.interval = float(c.get("interval_s", 0.5))
         self.radius = float(c.get("refresh_radius_m", 25.0))
         self.boxes = c.get("hud_mask_boxes") or []
@@ -146,6 +159,74 @@ class VisionMapper:
         """Start collecting one scan's frames (voting maps only)."""
         self._scratch = OccupancyGrid(self._occ_cfg)
         self._scan_hits = []
+        self.last_align = None
+
+    def _align(self, hit, free, pos):
+        """(hit, free, info): the scan's cells moved to where they best fit the map."""
+        a, g, res = self.align, self.grid, self.grid.res
+        x, z = pos
+        r = self.radius + a["max_shift_m"] + 2 * res
+        W, gx0, gz0 = g.window(x - r, z - r, x + r, z + r)
+        occ = float(g.c["occ_above"])
+        if int((W > occ).sum()) < a["min_wall_cells"]:
+            return hit, free, {"skipped": "not enough wall in the map yet"}
+        hx, hz = (hit[:, 0] + 0.5) * res - x, (hit[:, 1] + 0.5) * res - z
+        fs = free
+        if len(fs) > 4000:                                      # plenty to score with
+            fs = fs[np.random.default_rng(0).choice(len(fs), 4000, replace=False)]
+        fx, fz = (fs[:, 0] + 0.5) * res - x, (fs[:, 1] + 0.5) * res - z
+        Wc = np.clip(W, -1.0, 3.0)
+        n0, n1 = W.shape
+
+        def look(px, pz):
+            i = np.floor((px + x - gx0) / res).astype(np.int64)
+            j = np.floor((pz + z - gz0) / res).astype(np.int64)
+            ok = (i >= 0) & (i < n0) & (j >= 0) & (j < n1)
+            out = np.zeros(px.shape, np.float32)
+            out[ok] = Wc[i[ok], j[ok]]
+            return out
+
+        def score(th, dx, dz):
+            c, s_ = math.cos(th), math.sin(th)
+            vh = look(c * hx - s_ * hz + dx, s_ * hx + c * hz + dz)
+            vf = look(c * fx - s_ * fz + dx, s_ * fx + c * fz + dz)
+            return float(vh.sum() - a["free_weight"] * np.clip(vf, 0.0, None).sum())
+
+        base = score(0.0, 0.0, 0.0)
+        best, arg = base, (0.0, 0.0, 0.0)
+        ns = int(round(a["max_shift_m"] / a["shift_step_m"]))
+        shifts = [k * a["shift_step_m"] for k in range(-ns, ns + 1)]
+        nd = int(round(a["max_deg"] / a["step_deg"]))
+        for k in range(-nd, nd + 1):
+            th = math.radians(k * a["step_deg"])
+            for dx in shifts:
+                for dz in shifts:
+                    sc = score(th, dx, dz)
+                    # ties and near-ties go to the smaller move
+                    sc -= 1e-3 * len(hx) * (abs(k) / max(nd, 1) + (abs(dx) + abs(dz)) / max(a["max_shift_m"], 1e-6))
+                    if sc > best:
+                        best, arg = sc, (th, dx, dz)
+        gain = (best - base) / max(len(hx), 1)
+        info = {"deg": round(math.degrees(arg[0]), 1), "dx": arg[1], "dz": arg[2], "gain": round(gain, 3)}
+        if arg == (0.0, 0.0, 0.0) or gain < a["min_gain"]:
+            info["used"] = False
+            return hit, free, info
+        info["used"] = True
+        th, dx, dz = arg
+        c, s_ = math.cos(th), math.sin(th)
+
+        def move(cells, px, pz):
+            nx = c * px - s_ * pz + dx + x
+            nz = s_ * px + c * pz + dz + z
+            ci, cj = g.cell(nx, nz)
+            return np.unique(np.stack([ci, cj], 1), axis=0) if len(px) else cells
+
+        hit2 = move(hit, hx, hz)
+        free2 = move(free, (free[:, 0] + 0.5) * res - x, (free[:, 1] + 0.5) * res - z)
+        if len(free2) and len(hit2):
+            hk = set(map(tuple, hit2.tolist()))
+            free2 = np.array([f for f in free2.tolist() if tuple(f) not in hk], np.int64).reshape(-1, 2)
+        return hit2, free2, info
 
     def end_scan(self, pos) -> set:
         """Put the collected scan into the map as one vote per cell. Returns changed D* cells."""
@@ -159,6 +240,8 @@ class VisionMapper:
             hk = set(map(tuple, hit.tolist()))
             free = np.array([f for f in free.tolist() if tuple(f) not in hk], np.int64).reshape(-1, 2)
         x, z = pos
+        if self.align["enabled"] and len(hit):
+            hit, free, self.last_align = self._align(hit, free, (float(x), float(z)))
         self.grid.scale_disc(x, z, self.radius, self.decay)
         self.grid.add_cells(free, -1.0)
         self.grid.add_cells(hit, +1.0)
