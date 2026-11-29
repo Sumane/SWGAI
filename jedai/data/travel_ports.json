@@ -852,6 +852,17 @@
     -47,
     -4718
    ]
+  },
+  "Coronet Shuttle B": {
+   "terminal": [
+    -319,
+    -4652
+   ],
+   "board": [
+    -319,
+    -4652
+   ],
+   "recorded": "2026-11-29 18:00 (Claude): where the vision run arrived (find_entrance, 12 m from the travel point). scan_49 frames show a ticket kiosk ~5 m ENE and the shuttle pad ~15 m NW; /tar ticket = Ticket Collector 24 m. Not yet verified by a purchase."
   }
  }
 }
