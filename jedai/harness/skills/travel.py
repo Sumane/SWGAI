@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import time
 from pathlib import Path
@@ -35,6 +36,49 @@ from ..skill import Result, Skill
 from .datapad import find_phrase, find_text, ocr_boxes
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+# /boardShuttle replies, newest chat line wins (29 Nov, anomaly 20261129_201518): the old check
+# squashed each OCR line to bare letters and looked for "noticket", which an unrelated older
+# line ("...trono" + "ticket...") contained, so a valid "next shuttle will be ready in 3m05s"
+# became a hard "no ticket" stop. Now: words keep their boundaries (OCR may still drop a space
+# inside a phrase) and only the lowest (= newest) matching chat line decides.
+BOARD_VERDICTS = (
+    ("no_ticket", (r"\bno ?tickets?\b", r"\bnot have an? ?(?:valid )?ticket", r"\bdon ?t have an? ?ticket")),
+    ("far_from_the_shuttle", (r"\bfar ?from ?the ?shuttle",)),
+    ("no_shuttle_nearby", (r"\bno ?shuttle ?nearby",)),
+    ("riding_on_a_pet", (r"\briding ?on ?a ?pet",)),
+    ("shuttle_not_ready", (r"\bnext ?shuttle", r"\bwill ?be ?ready\b")),
+)
+
+
+def _chat_lines(boxes, gap=8):
+    """OCR boxes grouped into lines (close y, x order): [(y, normalised text)], top to bottom."""
+    out, line = [], []
+
+    def flush():
+        if line:
+            txt = " ".join(t for t, _b in sorted(line, key=lambda tb: tb[1][0]))
+            txt = re.sub(r"[^a-z0-9]+", " ", txt.lower()).strip()
+            out.append((line[-1][1][1], txt))
+    for text, b in sorted(boxes, key=lambda tb: tb[1][1]):
+        if line and b[1] - line[-1][1][1] > gap:
+            flush()
+            line = []
+        line.append((text, b))
+    flush()
+    return out
+
+
+def board_verdict(boxes):
+    """The game's answer to /boardShuttle from the newest chat line that has one, else None."""
+    best = None
+    for y, txt in _chat_lines(boxes):
+        for key, pats in BOARD_VERDICTS:
+            if any(re.search(pt, txt) for pt in pats):
+                if best is None or y >= best[0]:
+                    best = (y, key)
+    return None if best is None else best[1]
 
 
 def cmd_name(name: str) -> str:
@@ -251,9 +295,9 @@ class TravelTo(Skill):
                 self.sleep(0.4)
                 self.runner.keys.click(*self._ok_under(boxes, row, frame.shape))
                 return self._raw_pos(), "not_boarded"
-        for phrase in ("no ticket", "far from the shuttle", "no shuttle nearby", "riding on a pet"):
-            if find_phrase(boxes, phrase) is not None:
-                return self._raw_pos(), phrase.replace(" ", "_")
+        v = board_verdict(boxes)
+        if v is not None:
+            return self._raw_pos(), v
         return self._raw_pos(), "not_boarded"
 
     def _board(self, start, dest, wait_s, on_too_far=None):
@@ -282,6 +326,13 @@ class TravelTo(Skill):
                 on_too_far()
                 idle = 0
                 cur = self._raw_pos() or cur
+                continue
+            if bad == "shuttle_not_ready":
+                # 29 Nov: "the next shuttle will be ready in N minutes": we're in range and
+                # hold a ticket - wait for it (the window is wait_s, default 7 min)
+                print(f"[travel] next shuttle not here yet (try {n}): waiting")
+                self.sleep(15.0)
+                idle = 0
                 continue
             if bad == "no_shuttle_nearby" and on_too_far is not None:
                 print(f"[travel] no shuttle at the pad yet (try {n}): the pad is unmapped, waiting")
