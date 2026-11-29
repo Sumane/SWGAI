@@ -1252,6 +1252,9 @@ class NavigationRunner:
                 self.rec.event("scan_rejected", why=why, fix_deg=round(math.degrees(fix), 1))
                 shots = []
             fresh = c.get("fresh_map", "local")
+            voting = bool(getattr(vm, "voting", False))         # 29 Nov: votes replace the wipe
+            if voting:
+                fresh = None
             if shots and fresh:                                 # Marc, 28 Nov: each good scan replaces
                 if fresh == "all":                              # the map, so errors can't pile up;
                     gone = vm.clear()                           # "local": only within its view
@@ -1260,13 +1263,23 @@ class NavigationRunner:
                     gone = vm.clear_around(p)
                 if gone:
                     self.planner.note_hints(gone)
+            if shots and voting:
+                vm.begin_scan()
+            used = []
             for frame, hs, t in shots:
                 hc = rotate_heading(hs, fix * (t / turned)) if turned > 0 else hs
+                used.append((frame, hc, t))
                 vm._t = -1e9                                    # never throttled inside a scan
                 changed = vm.tick(frame, p, hc)
                 if changed:
                     self.planner.note_hints(changed)
                 vm.last = {}
+            if shots and voting:
+                changed = vm.end_scan(p)
+                if changed:
+                    self.planner.note_hints(changed)
+            if used and self.vision_cfg.get("save_scan_frames", False):
+                self._save_scan_frames(used, p, why, info, fix, how)
             self._vision_poses.append(p)
             self._scans.append(p)
             try:                                               # the navigator's own heading is stale
@@ -1290,6 +1303,32 @@ class NavigationRunner:
             print(f"\n[scan] {why} failed: {type(e).__name__}: {e}")
             self.rec.event("scan_failed", why=f"{type(e).__name__}: {e}")
             return False
+
+    def _save_scan_frames(self, used, p, why, info, fix, how):
+        """scan_NN_frames/ in the run folder (29 Nov): every frame a scan mapped, half size, with
+        the position and heading it was mapped at, so scans can be replayed and tuned offline."""
+        d = getattr(self.rec, "dir", None)
+        if d is None:
+            return
+        try:
+            import json
+
+            import cv2
+            out = d / f"scan_{len(self._scans) + 1:02d}_frames"
+            out.mkdir(parents=True, exist_ok=True)
+            meta = {"pos": [float(p[0]), float(p[1])], "why": why, "fix_deg": round(math.degrees(fix), 2),
+                    "fixed_by": how, "compass": info if isinstance(info, str) else float(info), "frames": []}
+            for i, (frame, hc, t) in enumerate(used):
+                img = frame
+                if hasattr(img, "shape") and img.shape[1] > 1280:
+                    img = cv2.resize(img, (img.shape[1] // 2, img.shape[0] // 2), interpolation=cv2.INTER_AREA)
+                name = f"{i:02d}.jpg"
+                cv2.imwrite(str(out / name), img, [cv2.IMWRITE_JPEG_QUALITY, 90])
+                hv = hc.tolist() if hasattr(hc, "tolist") else (list(hc) if isinstance(hc, (tuple, list)) else hc)
+                meta["frames"].append({"file": name, "heading": hv, "t": float(t)})
+            (out / "scan.json").write_text(json.dumps(meta, indent=1))
+        except Exception as e:  # noqa: BLE001
+            print(f"\n[scan] saving frames failed: {e}")
 
     def _save_scan_picture(self, p):
         """scan_NN.png in the run folder: what this one scan saw (with fresh_map, the end-of-run
@@ -1500,6 +1539,58 @@ class NavigationRunner:
         except Exception as e:  # noqa: BLE001 - fall back to the track heading
             print(f"[runner] visual heading OFF, can't start: {type(e).__name__}: {e}")
             self._yaw = None
+
+    def _log_walk_frame(self, frame, pos, spd_pct):
+        """29 Nov (Marc): training data for a "will I hit something if I walk on?" model.
+        While on foot, a small first-person frame every walk_frames.interval_s goes to
+        walk_frames/ in the run folder, with the time (same clock as events.jsonl), position,
+        speed and heading. tools/label_walk_frames.py labels them afterwards from what happened
+        next: a stuck within ~1.5 s = blocked ahead, a few metres of free walking = clear.
+        Never raises; capped per run."""
+        c = dict(self.s.raw.get("walk_frames", {}) or {})
+        if not c.get("enabled", False) or frame is None or pos is None or self.mounted:
+            return
+        d = getattr(self.rec, "dir", None)
+        if d is None:
+            return
+        if getattr(self, "_walk_dir", None) != d:              # a new leg: a new run folder
+            self._walk_dir, self._walk_n, self._walk_t = d, 0, 0.0
+        now = time.time()
+        if now - getattr(self, "_walk_t", 0.0) < float(c.get("interval_s", 0.5)):
+            return
+        n = getattr(self, "_walk_n", 0)
+        if n >= int(c.get("max_per_run", 6000)):
+            return
+        try:
+            import json
+
+            import cv2
+            out = d / "walk_frames"
+            if n == 0:
+                out.mkdir(parents=True, exist_ok=True)
+            w = int(c.get("width", 640))
+            img = frame
+            if hasattr(img, "shape") and img.shape[1] > w:
+                img = cv2.resize(img, (w, int(img.shape[0] * w / img.shape[1])), interpolation=cv2.INTER_AREA)
+            name = f"{n:05d}.jpg"
+            cv2.imwrite(str(out / name), img, [cv2.IMWRITE_JPEG_QUALITY, int(c.get("jpeg_quality", 85))])
+            nav = self.navigator
+            h = nav.heading
+            yh = getattr(self._yaw, "heading", None) if self._yaw is not None else None
+            rec = {"t": self.rec.t(), "file": name, "pos": [float(pos[0]), float(pos[1])],
+                   "speed_pct": None if spd_pct is None else round(float(spd_pct), 3),
+                   "state": nav.state, "planet": self.planet,
+                   "heading": None if h is None else [round(float(h[0]), 4), round(float(h[1]), 4)],
+                   "visual_heading": (None if yh is None else [round(float(v), 4) for v in yh]
+                                      if hasattr(yh, "__len__") else round(float(yh), 4))}
+            with open(out / "frames.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+            self._walk_t, self._walk_n = now, n + 1
+        except Exception as e:  # noqa: BLE001
+            if not getattr(self, "_walk_err", False):
+                print(f"\n[walk_frames] off for this run: {type(e).__name__}: {e}")
+                self._walk_err = True
+            self._walk_n = 10 ** 9
 
     def _vision_tick(self, frame, pos):
         """One depth frame into the vision map while moving. The heading comes from the visual
@@ -1841,6 +1932,7 @@ class NavigationRunner:
 
             self._depth_tick(frame, pos)
             self._vision_tick(frame, pos)
+            self._log_walk_frame(frame, pos, spd_pct)
             if self._look_then_move(pos):
                 continue
             steer = nav.tick(pos, spd_pct, arrow, dist)

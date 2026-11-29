@@ -93,6 +93,41 @@ class OccupancyGrid:
                 cj = (np.arange(TILE) + tj * TILE + 0.5) * self.res - z
                 t[(ci[:, None] ** 2 + cj[None, :] ** 2) <= r * r] = 0.0
 
+    def scale_disc(self, x: float, z: float, r: float, factor: float):
+        """Multiply what's stored within r of (x, z) by factor (29 Nov: old scan votes fade)."""
+        i0, j0 = int(math.floor((x - r) / self.res)), int(math.floor((z - r) / self.res))
+        i1, j1 = int(math.floor((x + r) / self.res)), int(math.floor((z + r) / self.res))
+        for ti in range(i0 // TILE, i1 // TILE + 1):
+            for tj in range(j0 // TILE, j1 // TILE + 1):
+                t = self.tiles.get((ti, tj))
+                if t is None:
+                    continue
+                ci = (np.arange(TILE) + ti * TILE + 0.5) * self.res - x
+                cj = (np.arange(TILE) + tj * TILE + 0.5) * self.res - z
+                m = (ci[:, None] ** 2 + cj[None, :] ** 2) <= r * r
+                t[m] *= factor
+
+    def cells_below(self, value: float) -> np.ndarray:
+        """All cells holding less than value, as [[i, j], ...]."""
+        out = []
+        for (ti, tj), t in self.tiles.items():
+            ii, jj = np.nonzero(t < value)
+            if ii.size:
+                out.append(np.stack([ii + ti * TILE, jj + tj * TILE], 1))
+        return np.concatenate(out).astype(np.int64) if out else np.zeros((0, 2), np.int64)
+
+    def add_cells(self, cells: np.ndarray, value: float):
+        """Add value once to each listed (unique) cell, clamped to l_min..l_max."""
+        if len(cells):
+            self._add(cells[:, 0], cells[:, 1], value)
+
+    def max_in(self, node, d_res: float) -> float:
+        """Largest stored value inside one D* cell."""
+        n = max(1, int(round(d_res / self.res)))
+        i0, j0 = int(round(node[0] * d_res / self.res)), int(round(node[1] * d_res / self.res))
+        ii, jj = np.mgrid[i0:i0 + n, j0:j0 + n]
+        return float(self.logodds(ii.ravel(), jj.ravel()).max())
+
     def logodds(self, ci, cj) -> np.ndarray:
         ci, cj = np.atleast_1d(np.asarray(ci, np.int64)), np.atleast_1d(np.asarray(cj, np.int64))
         out = np.zeros(ci.shape, np.float32)
@@ -159,6 +194,7 @@ class OccupancyGrid:
 
         self._add(free[:, 0], free[:, 1], float(c["l_free"]))
         self._add(hit[:, 0], hit[:, 1], float(c["l_hit"]))
+        self.last_hit = hit                       # for scan votes (VisionMapper.end_scan)
         self.frames += 1
         return {"hit": int(len(hit)), "free": int(len(free))}
 
@@ -222,10 +258,23 @@ class VisionLayer:
     """
 
     def __init__(self, grid: OccupancyGrid, d_res: float, clear_mult: float = 1 / 3,
-                 blocked_mult: float = 20.0, fit_m: float = 1.0):
+                 blocked_mult: float = 20.0, fit_m: float = 1.0, wall_tiers=None):
         self.grid, self.d_res = grid, float(d_res)
         self.clear_mult, self.blocked_mult, self.fit_m = clear_mult, blocked_mult, fit_m
+        # 29 Nov (Marc): a wall seen by more scans costs more. [[votes, mult], ...] ascending:
+        # the last tier whose votes the cell's strongest fine cell reaches. None = blocked_mult.
+        self.wall_tiers = sorted([(float(v), float(m)) for v, m in wall_tiers]) if wall_tiers else None
         self._mult: dict[tuple[int, int], float] = {}
+
+    def _wall_mult(self, node) -> float:
+        if not self.wall_tiers:
+            return self.blocked_mult
+        v = self.grid.max_in(node, self.d_res)
+        m = self.wall_tiers[0][1]
+        for votes, mult in self.wall_tiers:
+            if v >= votes:
+                m = mult
+        return m
 
     def multiplier(self, node) -> float:
         return self._mult.get(node, 1.0)
@@ -240,7 +289,7 @@ class VisionLayer:
         for ci in range(int(math.floor(x0 / r)), int(math.floor(x1 / r)) + 1):
             for cj in range(int(math.floor(z0 / r)), int(math.floor(z1 / r)) + 1):
                 s = self.grid.coarse_state((ci, cj), r, self.fit_m)
-                m = self.clear_mult if s == FREE else self.blocked_mult if s == OCC else 1.0
+                m = self.clear_mult if s == FREE else self._wall_mult((ci, cj)) if s == OCC else 1.0
                 if m != self._mult.get((ci, cj), 1.0):
                     if m == 1.0:
                         self._mult.pop((ci, cj), None)

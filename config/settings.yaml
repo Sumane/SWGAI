@@ -117,7 +117,16 @@ navigation:
                                 # every cell it walks through is recorded CLEAR (and slides mark the wall beside them).
                                 # A walked cell beats vision; vision only prices cells never walked or bumped.
   two_strikes: false            # 16 Nov (Marc): can't get into a cell = that cell is blocked, first time (was: 1st bump suspect, 2nd blocked)
-  walked_trust_hours: 48        # 28 Nov (Marc): a cell walked within this long takes 2 bumps to block (1st = suspect)
+  walked_trust_hours: 0         # 28 Nov: 48 = a cell walked within 48 h took 2 bumps to block. 29 Nov: 0 (off) -
+                                # in run 7 it turned 34 of 55 bumps into cheap "suspect" cells (the bot had walked
+                                # the whole starport the day before). Walking through a cell now cancels its bumps.
+  bump_costs: [500, 2000, 10000]  # 29 Nov (Marc): walls are never infinite. A cell bumped this session costs this by
+                                # bump count (1, 2, 3+); walking through it cancels them; cells walked this session
+                                # cap at the 2nd. D* always has a route and retries the least-bumped wall first.
+                                # Remove the key for the old infinite walls.
+  prior_wall_cost: 100          # a BLOCKED cell from an earlier session (no bump this session): soft
+  blame_ahead_too: true         # 29 Nov: a stuck also blocks the cell straight ahead, not only D*'s next cell
+                                # (angled walls, railings: D* shifted 2 m and hit the same wall)
   blame_max_angle_deg: 180      # only blame a cell faced within this angle. 180 = off: the heading comes
                                 # from movement, so it's stale after an unstick turn (sim got worse with 30)
   stop_speed_ratio: 0.10        # below this fraction of max speed = stopped
@@ -181,7 +190,10 @@ navigation:
   mounted_mapping: clear_only   # clear_only (default) | none = nothing while mounted | all = old behaviour
   foot_vehicle: running         # profile to switch to after dismounting
   dismount_after_stuck: 2       # stuck this many times in the same place on a vehicle -> dismount
-  unseal_radius_m: 50           # D* finds no route at all: forget blocked cells this close and replan
+  unseal_radius_m: 15           # D* finds no route at all: forget blocked cells this close and replan.
+                                # 29 Nov: was 50 (then 100) and wiped every wall in run 7 (184 cells). With
+                                # bump_costs it only forgets earlier sessions' walls, never this session's
+  unseal_max: 1                 # ... and at most this many times per leg
   trapped_after_stuck: 12       # stuck this many times within trapped_radius_m -> give the run up
   trapped_radius_m: 8.0
   area_radius_m: 120.0          # boxed in -> map a circle this big on its own D* layer
@@ -262,6 +274,15 @@ vision:
   width: 640                    # model input width (~23 ms on the 3060, 0.16 GB)
   interval_s: 0.5               # one depth frame per this many seconds while moving straight
   refresh_radius_m: 15          # depth trusted out to here (far floor goes wrong beyond ~15 m)
+  votes:                        # 29 Nov (Marc): scans vote instead of replacing the map (fresh_map ignored).
+    enabled: true               #   Each scan adds +1 to cells any of its frames saw as wall (a railing seen by
+    decay: 0.8                  #   one frame beats frames that saw under it) and -1 to cells it saw only open.
+    min: -3.0                   #   Older votes in a new scan's view x decay. Wall cost by votes held:
+    max: 4.0                    #   1 scan -> x10 (30), 2 scans -> x50 (150), 3+ -> x150 (450)
+    occ_at: 0.9
+    free_at: -0.9
+    wall_tiers: [[0.9, 10], [1.7, 50], [2.4, 150]]
+  save_scan_frames: true        # 29 Nov: scan_NN_frames/ in the run folder (frames + headings) for offline replay
   # HUD parts the depth must ignore, first person at 2560x1440, measured by vision_selftest 27 Nov
   # (top-left status, toolbars, waypoint panel (padded for more rows), chat, minimap, bottom-right bar)
   # 28 Nov: the top two boxes were 5x too tall (a system-message line under the toolbar was
@@ -387,3 +408,10 @@ boot:
   character: ""                  # name on the character select screen; set in settings.local.yaml
   launch: true                   # start the game (scripts/linux/start_swg.sh) if it isn't running
   timeout_s: 300
+
+walk_frames:                    # 29 Nov (Marc): training data for a collision model ("walk on and I'll hit
+  enabled: true                 # something?"). On foot, one small frame every interval_s to walk_frames/ in the
+  interval_s: 0.5               # run folder, with time/pos/speed/heading. Labelled afterwards from what happened
+  width: 640                    # next: python tools/label_walk_frames.py <run folder(s)>. ~40 KB a frame,
+  jpeg_quality: 85              # ~120 MB for a 25 min run.
+  max_per_run: 6000

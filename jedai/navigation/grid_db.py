@@ -446,11 +446,17 @@ class NavDatabase:
     # Problem areas ("stuck in a box"): mapped on their own layer, reviewed later
     # ------------------------------------------------------------------
 
-    def clear_blocked_near(self, planet: str, wx: float, wz: float, radius_m: float) -> int:
-        """Forget BLOCKED cells (any resolution) within radius_m of (wx, wz). Returns how many."""
+    def clear_blocked_near(self, planet: str, wx: float, wz: float, radius_m: float,
+                           older_than: float | None = None) -> int:
+        """Forget BLOCKED cells (any resolution) within radius_m of (wx, wz). Returns how many.
+        older_than: only cells last marked before this time (29 Nov: keep this session's bumps)."""
         with self._tx() as conn:
-            rows = conn.execute("SELECT cx, cz, resolution FROM nav_cells WHERE planet = ? AND state IN (?, ?)",
-                                (planet, BLOCKED, SUSPECT)).fetchall()
+            if older_than is None:
+                rows = conn.execute("SELECT cx, cz, resolution FROM nav_cells WHERE planet = ? AND state IN (?, ?)",
+                                    (planet, BLOCKED, SUSPECT)).fetchall()
+            else:
+                rows = conn.execute("SELECT cx, cz, resolution FROM nav_cells WHERE planet = ? AND state IN (?, ?) "
+                                    "AND updated_at < ?", (planet, BLOCKED, SUSPECT, older_than)).fetchall()
             gone = []
             for r in rows:
                 res = r["resolution"] if hasattr(r, "keys") else r[2]

@@ -44,6 +44,22 @@ import time
 from collections import deque
 
 from .grid_db import BLOCKED, CLEAR, SUSPECT, UNEXPLORED
+
+# 29 Nov: bumps for this session (one script run, all its legs), keyed by (planet, D* resolution):
+# {"t0": session start, "n": {node: bumps}, "walked": {nodes walked}}. Shared with every planner
+# (planner.set_bumps), so a new leg or a layer switch keeps what the bot has already hit.
+_SESSION = {}
+
+
+def session_bumps(planet, resolution):
+    key = (planet, resolution)
+    if key not in _SESSION:
+        _SESSION[key] = {"t0": time.time(), "n": {}, "walked": set()}
+    return _SESSION[key]
+
+
+def reset_session_bumps():
+    _SESSION.clear()
 from .target_estimator import ARROW_DEG, TargetEstimator
 
 
@@ -157,6 +173,10 @@ class Navigator:
             mode = self.cfg.get("mounted_mapping", "clear_only")
             if mode == "none" or (mode == "clear_only" and state != CLEAR):
                 return False
+        if state == BLOCKED and self._finite_walls() and self.r.planner_active:
+            self._apply_penalties()                     # the planner has this session's bumps
+            n = self.r.planner.add_bump(wx, wz)
+            self._ev("bump", cell=(wx, wz), n=n)
         if replan_now and self.r.planner_active:
             self.r.planner.update_cell(wx, wz, state)   # also writes the DB
             return True
@@ -367,9 +387,11 @@ class Navigator:
                         # standing in (the ends of the line) may clear a block.
                         if 0 < i < steps and self.r.db.get_state(self.r.planet, x, z) == BLOCKED:
                             continue
-                        self.mark(x, z, CLEAR)
+                        if self.mark(x, z, CLEAR) and i in (0, steps):
+                            self._walked_through(x, z)
                 else:
-                    self.mark(pos[0], pos[1], CLEAR)
+                    if self.mark(pos[0], pos[1], CLEAR):
+                        self._walked_through(pos[0], pos[1])
                 self._last_mark_pos = pos
                 self._last_mark_time = now
                 self._min_speed_since_mark = 999.0
@@ -392,6 +414,19 @@ class Navigator:
             return
         self._unseal_t = time.time()
         radius = float(self.cfg.get("unseal_radius_m", 50.0))
+        if self._finite_walls():
+            # 29 Nov: walls are finite, so "no route" means something else is wrong (the goal
+            # outside the search box). Forget only walls from earlier sessions, close by, a
+            # limited number of times: this session's bumps are the best evidence there is.
+            self._unseals = getattr(self, "_unseals", 0) + 1
+            if self._unseals > int(self.cfg.get("unseal_max", 1)):
+                return
+            n = self.r.db.clear_blocked_near(self.r.planet, pos[0], pos[1], radius,
+                                             older_than=self._session()["t0"])
+            print(f"\n[D*] no route out: forgot {n} older blocked cells within {radius:.0f} m, replanning")
+            self._ev("unseal", pos=pos, cells=n, radius=radius, kept_session=True)
+            self.r._switch_layer(self.r.planet, pos)
+            return
         n = self.r.db.clear_blocked_near(self.r.planet, pos[0], pos[1], radius)
         if n == 0:
             radius *= 2                                    # walled in from further out
@@ -1479,6 +1514,18 @@ class Navigator:
             print(f"\n[MAP] Couldn't get into {how} ({target[0]:.0f},{target[1]:.0f}): {word}, D* rerouting")
         elif self.mounted:
             print("\n[MAP] Mounted: blocked cell not recorded (dismount rule)")
+            return
+        # 29 Nov: on an angled wall or a railing D*'s next cell is often the wrong one, and the
+        # cell the bot is actually facing is the wall. Blame that one too (finite: walking
+        # through it later cancels it).
+        if self.cfg.get("blame_ahead_too", False) and how == "D*'s next cell" and f is not None:
+            tc = self._cell_of(*target)
+            for k in (1.0, 2.0, 3.0, 4.0, 5.0):
+                ax, az = pos[0] + f[0] * k, pos[1] + f[1] * k
+                if self._cell_of(ax, az) != here:
+                    break
+            if self._cell_of(ax, az) not in (here, tc) and self.mark(ax, az, state, replan_now=True):
+                print(f"[MAP] ...and the cell ahead ({ax:.0f},{az:.0f})")
 
     def _penalise(self, pos, target):
         """
@@ -1493,10 +1540,30 @@ class Navigator:
         if self.r.planner_active and self._pen_planner is self.r.planner:
             self.r.planner.add_penalty(*bump)
 
+    def _finite_walls(self) -> bool:
+        return bool(self.cfg.get("bump_costs"))
+
+    def _session(self):
+        return session_bumps(self.r.planet, getattr(self.r.planner, "resolution", None))
+
+    def _walked_through(self, wx, wz):
+        """Standing in a cell (read there, not interpolated): any bumps on it were wrong."""
+        if not (self._finite_walls() and self.r.planner_active):
+            return
+        self._apply_penalties()
+        if self.r.planner.clear_bumps(wx, wz):
+            self._ev("bump_cleared", cell=(wx, wz))
+
     def _apply_penalties(self):
         """A new planner (layer change) starts without them: give it this run's again."""
         if self.r.planner_active and self._pen_planner is not self.r.planner:
             self._pen_planner = self.r.planner
+            if self._finite_walls():
+                pl = self.r.planner
+                pl.bump_costs = [float(v) for v in self.cfg["bump_costs"]]
+                pl.prior_wall_cost = float(self.cfg.get("prior_wall_cost", 100.0))
+                ses = self._session()
+                pl.set_bumps(ses["n"], ses["walked"])
             for bump in self._bumps[-60:]:
                 self.r.planner.add_penalty(*bump)
 

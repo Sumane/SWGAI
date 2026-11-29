@@ -142,6 +142,16 @@ class DStarLite:
         # never got a path and never moved).
         self.hole_relax_m = float(hole_relax_m)
         self._start_in_hole = False       # set by set_start / update_start (22 Nov s12)
+        # 29 Nov (Marc, run 7: 55 stucks, the same railing hit again and again): walls are
+        # never infinite. A cell bumped this session costs by how often (bump_costs, e.g.
+        # [500, 2000, 10000]); a BLOCKED cell from an earlier session costs prior_wall_cost.
+        # So D* always has a route, and when the bot is boxed in it tries the least-bumped
+        # wall first instead of the old "unseal" wiping every wall round it. Walking through a
+        # cell cancels its bumps (clear_bumps). None = the old infinite walls.
+        self.bump_costs = None            # list of costs by bump count (1, 2, 3+)
+        self.prior_wall_cost = 100.0
+        self._bump_n = {}                 # node -> bumps this session (shared with the navigator)
+        self._walked = set()              # nodes walked this session: capped at bump_costs[1]
 
 
     # ------------------------------------------------------------------
@@ -309,10 +319,24 @@ class DStarLite:
         return (st.get((cx + 1, cz)) in wall or st.get((cx - 1, cz)) in wall or
                 st.get((cx, cz + 1)) in wall or st.get((cx, cz - 1)) in wall)
 
+    def _wall_cost(self, node, state) -> float:
+        """Finite price of a BLOCKED / SUSPECT cell (bump_costs set; see __init__)."""
+        n = self._bump_n.get(node, 0)
+        if n > 0:
+            c = self.bump_costs
+            cost = float(c[min(n, len(c)) - 1])
+            if node in self._walked and len(c) > 1:
+                cost = min(cost, float(c[1]))      # the way it came in stays affordable
+            return cost
+        return self.prior_wall_cost if state == BLOCKED else self.cost_suspect
+
     def _edge_cost(self, from_node, to_node) -> float:
         """Cost to move from from_node to to_node."""
         to_state = self._state(to_node)
-        base = self._cost(to_state)
+        if self.bump_costs and to_state in (BLOCKED, SUSPECT):
+            base = self._wall_cost(to_node, to_state)
+        else:
+            base = self._cost(to_state)
         if base == float('inf'):
             return float('inf')
         # Walls are longer than one cell. An unexplored cell right next to a
@@ -523,6 +547,39 @@ class DStarLite:
         for node in touched:
             self._update_around(node, r=1)
         self._dirty = True
+
+    def set_bumps(self, bump_n: dict, walked: set):
+        """Share the session's bump counts and walked cells (a new planner gets them again)."""
+        self._bump_n, self._walked = bump_n, walked
+        if self._goal is None or self._start is None:
+            return
+        for node in list(bump_n):
+            self._update_around(node, r=1)
+        self._dirty = True
+
+    def add_bump(self, wx: float, wz: float) -> int:
+        """One more bump into this cell this session. Returns the count."""
+        node = (world_to_cell(wx, self.resolution), world_to_cell(wz, self.resolution))
+        self._bump_n[node] = self._bump_n.get(node, 0) + 1
+        if self._goal is not None and self._start is not None:
+            self._update_around(node, r=1)
+            self._dirty = True
+        return self._bump_n[node]
+
+    def clear_bumps(self, wx: float, wz: float) -> bool:
+        """The bot walked through this cell: it isn't a wall, whatever was bumped there."""
+        node = (world_to_cell(wx, self.resolution), world_to_cell(wz, self.resolution))
+        self._walked.add(node)
+        if self._bump_n.pop(node, None) is None:
+            return False
+        if self._goal is not None and self._start is not None:
+            self._update_around(node, r=1)
+            self._dirty = True
+        return True
+
+    def bumps_at(self, wx: float, wz: float) -> int:
+        node = (world_to_cell(wx, self.resolution), world_to_cell(wz, self.resolution))
+        return self._bump_n.get(node, 0)
 
     def _update_around(self, node, r: int = 2):
         cx, cz = node

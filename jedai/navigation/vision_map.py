@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import time
 
+import numpy as np
+
 from ..perception.camera import Camera, hud_mask, to_world
 from .occupancy import OccupancyGrid, VisionLayer
 
@@ -35,9 +37,27 @@ class VisionMapper:
         self.c = c
         self.depth = depth                 # perception.metric_depth.MetricDepth (or anything with infer)
         self.camera = camera
-        self.grid = OccupancyGrid(c.get("occupancy"))
+        # 29 Nov (Marc, run 7): scan votes. Each scan is built in a scratch grid and goes into
+        # the map once: +1 for every cell any of its frames saw as wall (a railing seen by one
+        # frame and seen under by five is still a wall), -1 for cells it saw only as open.
+        # Votes add up over scans; older votes in a new scan's view fade (votes.decay) instead
+        # of being wiped, so a misread fades and a real wall grows. The map then holds votes,
+        # not per-frame log-odds: wall at >= votes.occ_at, open at <= votes.free_at.
+        v = c.get("votes") or {}
+        self.voting = bool(v.get("enabled", False))
+        occ_cfg = dict(c.get("occupancy") or {})
+        self._occ_cfg = dict(occ_cfg)
+        if self.voting:
+            self.decay = float(v.get("decay", 0.8))
+            occ_cfg.update(l_min=float(v.get("min", -3.0)), l_max=float(v.get("max", 4.0)),
+                           occ_above=float(v.get("occ_at", 0.9)) - 1e-6,
+                           free_below=float(v.get("free_at", -0.9)) + 1e-6)
+        self.grid = OccupancyGrid(occ_cfg)
         self.layer = VisionLayer(self.grid, d_res, float(c.get("clear_mult", 1 / 3)),
-                                 float(c.get("blocked_mult", 20.0)), float(c.get("fit_m", 1.0)))
+                                 float(c.get("blocked_mult", 20.0)), float(c.get("fit_m", 1.0)),
+                                 wall_tiers=(v.get("wall_tiers") if self.voting else None))
+        self._scratch = None
+        self._scan_hits = []
         self.interval = float(c.get("interval_s", 0.5))
         self.radius = float(c.get("refresh_radius_m", 25.0))
         self.boxes = c.get("hud_mask_boxes") or []
@@ -90,6 +110,8 @@ class VisionMapper:
 
     def tick(self, frame, pos, heading, now=None) -> set:
         """One depth frame into the map if it's time. Returns D* cells whose multiplier changed."""
+        if self.voting and self._scratch is None:
+            return set()                              # the voted map only takes whole scans
         now = self.clock() if now is None else now
         if now - self._t < self.interval or pos is None or heading is None:
             return set()
@@ -110,7 +132,36 @@ class VisionMapper:
         cam = self.camera.resized(w, h)
         r, up, fw, _, _ = cam.backproject(depth, step=4, mask=self._mask, max_range=self.radius)
         wx, wz, up = to_world(r, up, fw, pos, heading)
+        if self._scratch is not None:                 # inside a voted scan: collect only
+            self.last = self._scratch.integrate(wx, wz, up, pos)
+            self._scan_hits.append(self._scratch.last_hit)
+            self.frames += 1
+            return set()
         self.last = self.grid.integrate(wx, wz, up, pos)
         self.frames += 1
         x, z = pos
+        return self.layer.refresh(x - self.radius, z - self.radius, x + self.radius, z + self.radius)
+
+    def begin_scan(self):
+        """Start collecting one scan's frames (voting maps only)."""
+        self._scratch = OccupancyGrid(self._occ_cfg)
+        self._scan_hits = []
+
+    def end_scan(self, pos) -> set:
+        """Put the collected scan into the map as one vote per cell. Returns changed D* cells."""
+        s, self._scratch = self._scratch, None
+        if s is None or pos is None:
+            return set()
+        hits = [h for h in self._scan_hits if len(h)]
+        hit = np.unique(np.concatenate(hits), axis=0) if hits else np.zeros((0, 2), np.int64)
+        free = s.cells_below(float(s.c["free_below"]))
+        if len(free) and len(hit):
+            hk = set(map(tuple, hit.tolist()))
+            free = np.array([f for f in free.tolist() if tuple(f) not in hk], np.int64).reshape(-1, 2)
+        x, z = pos
+        self.grid.scale_disc(x, z, self.radius, self.decay)
+        self.grid.add_cells(free, -1.0)
+        self.grid.add_cells(hit, +1.0)
+        self.last = {"hit": int(len(hit)), "free": int(len(free)), "voted": True}
+        self._scan_hits = []
         return self.layer.refresh(x - self.radius, z - self.radius, x + self.radius, z + self.radius)

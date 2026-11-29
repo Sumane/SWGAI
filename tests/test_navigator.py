@@ -417,9 +417,10 @@ def test_slide_marks_suspect_and_never_a_walked_cell(tmp_path):
 
 def test_recently_walked_cell_takes_two_bumps_to_block(tmp_path):
     """28 Nov (Marc): a cell the bot passed recently shouldn't become a wall on one bump
-    (it kept overwriting its own walked path); a second bump still blocks it (a player's house)."""
+    (it kept overwriting its own walked path); a second bump still blocks it (a player's house).
+    29 Nov: off by default (walked_trust_hours 0, bumps are counted instead); still works if set."""
     from jedai.navigation.grid_db import SUSPECT
-    n = Navigator(FakeRunner2(tmp_path), NEW_CFG)
+    n = Navigator(FakeRunner2(tmp_path), dict(NEW_CFG, walked_trust_hours=48))
     _route_east(n)
     n.heading = (1.0, 0.0)
     nxt = n.r.planner.get_planned_path(max_steps=2)[1]
