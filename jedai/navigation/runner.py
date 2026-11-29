@@ -917,7 +917,7 @@ class NavigationRunner:
         self._approach_best, self._approach_t, self._approach_off_until = 1e9, 0.0, 0.0
         self.min_dist_seen = self.last_valid_dist = target["distance"]
         self._np_best, self._np_t = float(target["distance"] or 1e9), time.time()
-        self._np_cost, self._np_at = None, None
+        self._np_cost, self._np_at, self._np_dist_t = None, None, time.time()
         self._goal_in_hole = False
         # 17 Nov: the waypoint was 48 m away (the list said so, the screenshot shows "48m"), but
         # the gate started empty, the first tick read "1", and from then on the true "40" was
@@ -1347,7 +1347,8 @@ class NavigationRunner:
         c = self._scan_cfg()
         raw = getattr(self.keys, "_keys", self.keys)            # TurnSpy would count the hold twice
         limit = 2 * math.pi + math.radians(float(c.get("overshoot_deg", 4.0)))
-        hold = limit / ty.rate
+        rate = ty.rate * float(c.get("spin_rate_scale", 1.0))
+        hold = limit / rate
         h0 = h
         frame = self.screen.grab()
         hv = ty.update(frame, None) or h
@@ -1365,7 +1366,7 @@ class NavigationRunner:
                 if hv is None:
                     break
                 visual += angle_between(prev, hv)
-                turned = (now - t0) * ty.rate
+                turned = (now - t0) * rate
                 if now - t0 >= hold:
                     completed = True
                     break
@@ -1376,7 +1377,7 @@ class NavigationRunner:
             raw.key_up("RIGHT")
         t_end = time.time()
         ty.note_turn(1, t_end - t)
-        turned = (t_end - t0) * ty.rate
+        turned = (t_end - t0) * rate
         time.sleep(float(c.get("settle_s", 0.2)))
         h = rotate_heading(h0, turned)
         if completed:                                           # the still frame closes the loop
@@ -1421,6 +1422,50 @@ class NavigationRunner:
             self._np_cost, self._np_at = cost, pos
             return True
         return False
+
+    def _look_then_move(self, pos) -> bool:
+        """
+        Marc, 28 Nov: "scan, plan a course, move to its visual limit, scan again, repeat. I don't
+        know why we are still running blind." The 22:07 run bumped 114 times and scanned 28:
+        between scans D* drove on through ground nobody had looked at. Now the bot is on a
+        leash from its last scan: once it has gone step_m from it, or D*'s next edge_ahead_m
+        leads into ground the scans haven't seen, it stops and looks again. Returns True when
+        it scanned (the caller skips this tick and carries on with the new map).
+        """
+        c = self._scan_cfg()
+        if not c.get("step_mode", False) or pos is None or self.vision is None or self._yaw is None:
+            return False
+        nav = self.navigator
+        if nav.state != nav.MOVING or not self._scans:
+            return False
+        p = (float(pos[0]), float(pos[1]))
+        last = self._scans[-1]
+        gone = math.hypot(p[0] - last[0], p[1] - last[1])
+        tried = getattr(self, "_leash_try", None)
+        if tried is not None and math.hypot(p[0] - tried[0], p[1] - tried[1]) < 3.0:
+            return False                                # a scan just failed here: walk on a bit first
+        why = None
+        if gone >= float(c.get("step_m", 8.0)):
+            why = "step"
+        elif gone >= 3.0:
+            try:
+                ahead = float(c.get("edge_ahead_m", 4.0))
+                pts = [q for q in self.planner.get_planned_path(max_steps=6)
+                       if math.hypot(q[0] - p[0], q[1] - p[1]) <= ahead]
+                if pts:
+                    g = self.vision.grid
+                    ci, cj = g.cell([q[0] for q in pts], [q[1] for q in pts])
+                    if (g.logodds(ci, cj) == 0.0).any():
+                        why = "edge"                    # the route runs off the seen map
+            except Exception:  # noqa: BLE001
+                pass
+        if why is None:
+            return False
+        self.keys.key_up("FORWARD")
+        ok = self._scan(why, p)
+        self._leash_try = None if ok else p
+        self.keys.key_down("FORWARD")
+        return bool(ok)
 
     def _maybe_scan_on_stuck(self, pos):
         """Hit something: look round before the unstick (Marc, 28 Nov: from the first bump, so
@@ -1480,6 +1525,8 @@ class NavigationRunner:
                     self._yaw, heading = None, track
             if not moving or heading is None:
                 return
+            if not self._scan_cfg().get("map_while_moving", True):
+                return                                  # look-then-move: only still scans map
             if float(frame.mean()) < 3.0:
                 return                                  # black frame: nothing to see
             t0 = time.time()
@@ -1680,8 +1727,12 @@ class NavigationRunner:
                 now_np = time.time()
                 if dist < self._np_best - float(c.get("no_progress_m", 5.0)):
                     self._np_best, self._np_t = dist, now_np
-                    self._np_at = pos
-                elif self._route_progress(pos):
+                    self._np_at, self._np_dist_t = pos, now_np
+                elif (now_np - self._np_dist_t < float(c.get("no_progress_route_max_s", 180))
+                      and self._route_progress(pos)):
+                    # 28 Nov 22:07: uncapped, route progress kept one leg going 26 min in a 35 x 55 m
+                    # pocket (each new wall raised D*'s cost, walking lowered it again). A detour
+                    # gets this long to start paying off in real distance.
                     self._np_t = now_np
                 elif now_np - self._np_t > np_s:
                     why = "goal inside a building on the navmesh, " if getattr(self, "_goal_in_hole", False) else ""
@@ -1790,6 +1841,8 @@ class NavigationRunner:
 
             self._depth_tick(frame, pos)
             self._vision_tick(frame, pos)
+            if self._look_then_move(pos):
+                continue
             steer = nav.tick(pos, spd_pct, arrow, dist)
             est = (nav.target_wx, nav.target_wz) if nav.target_wx is not None else None
             self.rec.tick(frame, pos=pos, height=self.player[1], layer=self.planet, coords_raw=self.last_raw_coords, dist=dist,

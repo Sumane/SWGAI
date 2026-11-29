@@ -74,7 +74,8 @@ navigation:
   no_progress_s: 900
   no_progress_m: 5
   no_progress_by_route: true    # 28 Nov: following D*'s route round a wall counts as progress too (its cost
-                                #   to the goal down no_progress_m, and the bot moved that far)
+                                #   to the goal down no_progress_m, and the bot moved that far) ...
+  no_progress_route_max_s: 180  #   ... for up to this long after it last got closer in a straight line
   no_progress_in_building_s: 900
 
   # Arrival
@@ -297,13 +298,20 @@ vision:
     on_stuck: true              #   Heading: waypoint-arrow compass (bisect the 'N' sector), then the
     after_stucks: 0             #   visual turn between still frames. Stuck: scan once per spot, from
     step_deg: 18                #   the 1st stuck there (after_stucks 0, Marc 28 Nov: look round at every
-    stuck_gap_m: 4              #   obstacle), not within stuck_gap_m of a scan (start: min_gap_m).
+    stuck_gap_m: 1.5            #   obstacle), not within stuck_gap_m of a scan (start: min_gap_m). 1.5 (was 4):
+                                #   Marc 28 Nov, every bump is stop and rescan, unless it just looked there
                                 #   (24 -> 18 deg, 17:31 run: loop errors up to 23 deg; more overlap)
     settle_s: 0.2
     min_gap_m: 8
     mode: spin                  # 28 Nov (Marc: faster scan): one smooth full turn (~9 s), not 20 tap-stops;
                                 #   timed by the key clock (19:56 run: the visual turn reads ~7% long)
     overshoot_deg: 4            #   (steps: the old way); stop this far past the start to close the loop
+    spin_rate_scale: 1.022      # 28 Nov 22:07, 19 loop closures: a ~366 deg key-time spin is really ~374
+                                #   (+7 to +9 each), so a long hold turns ~42.9 deg/s, not 42 (taps keep 42)
+    step_mode: true             # Marc 28 Nov: look, then move. On a leash from the last scan: stop and scan
+    step_m: 8                   #   again after step_m, or when D*'s next edge_ahead_m runs into ground no
+    edge_ahead_m: 4             #   scan has seen. Only still scans map (map_while_moving false): the
+    map_while_moving: false     #   walking heading is the noisy visual turn.
     fresh_map: local            # Marc 28 Nov: a scan replaces what was seen within its view (refresh_radius_m),
                                 #   errors can't pile up; walls further back are kept (all: wipe everything)
     loop_closure: true          # 28 Nov 18:37: loops 10-28 deg out smeared walls into spokes. Match the

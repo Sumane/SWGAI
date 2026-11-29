@@ -430,3 +430,31 @@ def test_progress_along_the_route_counts(tmp_path):
     for v, pos, want in steps:
         cost["v"] = v / 2.0               # path_cost is per cell; x cell (2 m) = cost-metres
         assert r._route_progress(pos) is want, (v, pos)
+
+
+def test_look_then_move_leash(tmp_path):
+    """Marc, 28 Nov: scan, plan, move to the edge of what it saw, scan again."""
+    r = make_vision_runner(tmp_path)
+    r.vision_cfg = dict(r.vision_cfg, scan={"step_mode": True, "step_m": 8, "edge_ahead_m": 4})
+    r.navigator.state = r.navigator.MOVING
+    r._scans = [(0.0, 0.0)]
+    calls = []
+    r._scan = lambda why, pos=None: (calls.append((why, pos)), r._scans.append(pos), True)[2]
+    g = r.vision.grid
+    xs = np.arange(-2.0, 7.0, 0.25)
+    g._add(*g.cell(xs, np.zeros_like(xs)), -2.0)            # seen floor out to x = 7 along z = 0
+    r.planner.get_planned_path = lambda max_steps=6: [(x, 0.0) for x in (5.0, 6.0, 7.5, 9.0)]
+    assert r._look_then_move((2.0, 0.0)) is False            # under 3 m from the scan: walk on
+    r.planner.get_planned_path = lambda max_steps=6: [(x, 0.0) for x in (5.0, 6.0)]
+    assert r._look_then_move((4.0, 0.0)) is False            # route ahead is all seen
+    r.planner.get_planned_path = lambda max_steps=6: [(x, 0.0) for x in (5.0, 6.0, 7.5)]
+    assert r._look_then_move((4.0, 0.0)) is True             # route runs off the seen floor
+    assert calls[-1][0] == "edge"
+    r.planner.get_planned_path = lambda max_steps=6: []
+    assert r._look_then_move((12.5, 0.0)) is True            # 8.5 m from the last scan (4, 0)
+    assert calls[-1][0] == "step"
+    r._scan = lambda why, pos=None: False                    # a scan that fails (no compass) ...
+    assert r._look_then_move((21.0, 0.0)) is False
+    assert r._look_then_move((22.0, 0.0)) is False           # ... isn't retried until 3 m on
+    r.vision_cfg["scan"]["step_mode"] = False
+    assert r._look_then_move((40.0, 0.0)) is False
