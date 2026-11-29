@@ -81,6 +81,35 @@ def board_verdict(boxes):
     return None if best is None else best[1]
 
 
+def ticket_row(boxes, title, dest_name):
+    """The SELECT DESTINATION row for our ticket (29 Nov: the OCR read 'tyrena shuttle' and
+    lost the ' a', so an exact-name match never clicked). Rows are boxes below the dialog
+    title; the best fuzzy match to the destination name, if it's close enough (0.75), else
+    the first row naming the destination's city. Tickets bought for other trips would also
+    sit in this list, so a row must name our city at least."""
+    import difflib
+    want = re.sub(r"[^a-z0-9]+", " ", dest_name.lower()).strip()
+    city = want.split()[0] if want else ""
+    best, best_r = None, 0.0
+    for text, b in boxes:
+        if b[1] <= title[1]:
+            continue
+        t = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+        if not t or city not in t:
+            continue
+        r = difflib.SequenceMatcher(None, t, want).ratio()
+        if want in t:
+            r = 1.0
+        if r > best_r:
+            best, best_r = b, r
+    if best is not None and best_r >= 0.75:
+        return best
+    for text, b in sorted(boxes, key=lambda tb: tb[1][1]):
+        if b[1] > title[1] and city and city in text.lower():
+            return b
+    return None
+
+
 def cmd_name(name: str) -> str:
     """Travel point name as the command wants it: spaces become underscores."""
     return name.strip().replace(" ", "_")
@@ -289,7 +318,7 @@ class TravelTo(Skill):
         sel = find_text(boxes, "select destination")
         if sel is not None:
             # more than one ticket for this point: pick ours
-            row = find_text(boxes, dest["name"].lower())
+            row = ticket_row(boxes, sel, dest["name"])
             if row is not None:
                 self.runner.keys.click((row[0] + row[2]) // 2, (row[1] + row[3]) // 2)
                 self.sleep(0.4)
@@ -511,7 +540,8 @@ class TravelTo(Skill):
         return new if new is not None else pos0
 
     # -- the skill ------------------------------------------------------------------
-    def run(self, state, to: str, dry_run: bool = False, to_planet: str | None = None, **_) -> Result:
+    def run(self, state, to: str, dry_run: bool = False, to_planet: str | None = None,
+            have_ticket: bool = False, **_) -> Result:
         h = self.settings.raw.get("harness", {})
         planet = self.settings.planet
         dst_planet = to_planet or planet
@@ -577,7 +607,13 @@ class TravelTo(Skill):
 
         # 2. buy (at an unrecorded port, "too far from the terminal" means: walk a different
         #    side of the port and try again)
-        ok, why = self._purchase(planet, src["name"], dst_planet, dest["name"])
+        if have_ticket:
+            # 29 Nov: the server sells a new ticket on every /purchaseTicket (3 bought, 300 cr,
+            # and 3 tickets then meant a "select destination" dialog at boarding)
+            print("[travel] ticket already held: not buying another")
+            ok, why = True, "have_ticket"
+        else:
+            ok, why = self._purchase(planet, src["name"], dst_planet, dest["name"])
         if not ok and "far from the terminal" in (why or "") and not port.get("terminal"):
             for n in (1, 2):
                 pos = self._approach_port(src, n)

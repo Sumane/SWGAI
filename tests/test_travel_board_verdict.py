@@ -36,3 +36,28 @@ def test_newest_line_wins():
 def test_ocr_split_phrase_still_found():
     boxes = [_b("farfrom the", 200, 600), _b("shuttle_", 201, 700), _b("board", 202, 800)]
     assert board_verdict(boxes) == "far_from_the_shuttle"
+
+
+# -- the SELECT DESTINATION dialog (several tickets held) ------------------------------------
+
+from jedai.harness.skills.travel import ticket_row  # noqa: E402
+
+TITLE = [500, 300, 700, 315]
+
+
+def test_ticket_row_survives_a_dropped_letter():
+    """29 Nov 21:25: two 'Tyrena Shuttle A' rows, OCR read 'tyrena shuttle' (lost ' a')."""
+    boxes = [("SELECT DESTINATION", TITLE), ("tyrena shuttle", [510, 340, 650, 352]),
+             ("tyrena shuttle", [510, 360, 650, 372])]
+    assert ticket_row(boxes, TITLE, "Tyrena Shuttle A") == [510, 340, 650, 352]
+
+
+def test_ticket_row_prefers_the_exact_ticket_and_never_another_city():
+    boxes = [("SELECT DESTINATION", TITLE), ("Tyrena Shuttle B", [510, 340, 650, 352]),
+             ("Tyrena Shuttle A", [510, 360, 650, 372]), ("Kor Vella Shuttleport", [510, 380, 650, 392])]
+    assert ticket_row(boxes, TITLE, "Tyrena Shuttle A") == [510, 360, 650, 372]
+    assert ticket_row([("SELECT DESTINATION", TITLE), ("Kor Vella Shuttleport", [510, 380, 650, 392])],
+                      TITLE, "Tyrena Shuttle A") is None
+    # rows above the title (chat, other windows) don't count
+    assert ticket_row([("Tyrena Shuttle A", [510, 100, 650, 112]), ("SELECT DESTINATION", TITLE)],
+                      TITLE, "Tyrena Shuttle A") is None

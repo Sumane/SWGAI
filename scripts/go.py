@@ -41,6 +41,9 @@ def main():
     t.add_argument("--to-planet", dest="to_planet", default=None,
                    help="destination planet (interplanetary); omit to resolve on the current planet")
     t.add_argument("--walk", action="store_true", help="walk the terminal approach, never mount")
+    t.add_argument("--have-ticket", dest="have_ticket", action="store_true",
+                   help="a ticket for this trip is already held: don't buy another, go straight to "
+                        "boarding (29 Nov: the server sells one per /purchaseTicket, 300 cr for 3)")
     g = sub.add_parser("goto"); g.add_argument("x", type=float); g.add_argument("z", type=float)
     g.add_argument("--stop", type=float, default=5.0)
     g.add_argument("--walk", action="store_true", help="walk there, never mount (swoops can't cross water edges)")
@@ -134,7 +137,8 @@ def main():
         elif a.goal == "boot":
             res = booted
         elif a.goal == "travel":
-            res = chain.travel(a.to, start=a.start, walk_approach=a.walk, to_planet=a.to_planet)
+            res = chain.travel(a.to, start=a.start, walk_approach=a.walk, to_planet=a.to_planet,
+                               have_ticket=a.have_ticket)
         elif a.goal == "find":
             res = chain.find(a.what, dry_run=a.dry_run)
         elif a.goal == "mission":

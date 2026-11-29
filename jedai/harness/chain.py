@@ -252,12 +252,14 @@ class Chain:
         return self.step("navigate_to", f"{d:.0f} m to {label} ({x:.0f}, {z:.0f})", x=x, z=z, label=label, stop=stop)
 
     def travel(self, to: str, start: str | None = None, clean: bool = True, walk_approach: bool = False,
-               to_planet: str | None = None) -> Result:
+               to_planet: str | None = None, have_ticket: bool = False) -> Result:
         """Wherever we are: (clone if dead,) get to a ticket terminal, buy, board, arrive.
         walk_approach=True: approach the terminal on foot, never mount (20 Nov: the Theed Falls water
         edge trapped a swoop 250 m from its own terminal, while a walk crossed it in 89 s).
         to_planet: the destination planet (interplanetary, 20 Nov); omitted, `to` is resolved
-        on the current planet, then on the others."""
+        on the current planet, then on the others.
+        have_ticket: a ticket is already held - the skill skips buying (29 Nov)."""
+        tk = {"have_ticket": True} if have_ticket else {}
         planet = self.settings.planet
         all_points = load_world_points()
         points = all_points.get(planet, {}).get("travel", [])
@@ -315,7 +317,7 @@ class Chain:
                 self.say(f"[chain] travel to {dst_say} from {pt['name']} "
                          f"(unrecorded port: the skill handles the departure)")
                 res = self.step("travel_to", f"{pt['name']} -> {dest['name']}", to=dest["name"],
-                                to_planet=dest_planet if dest_planet != planet else None)
+                                to_planet=dest_planet if dest_planet != planet else None, **tk)
                 if res.ok and clean:
                     cleaned = self.clean_waypoints("delete the route waypoint")
                     if cleaned is not None and not cleaned.ok:
@@ -366,9 +368,9 @@ class Chain:
             return res
         if dest_planet != planet:
             res = self.step("travel_to", f"{name} -> {dest['name']} ({dest_planet})",
-                            to=dest["name"], to_planet=dest_planet)
+                            to=dest["name"], to_planet=dest_planet, **tk)
         else:
-            res = self.step("travel_to", f"{name} -> {dest['name']}", to=dest["name"])
+            res = self.step("travel_to", f"{name} -> {dest['name']}", to=dest["name"], **tk)
         if res.ok and clean:
             cleaned = self.clean_waypoints("delete the route waypoint")
             if cleaned is not None and not cleaned.ok:

@@ -1588,6 +1588,25 @@ def _chain_rig(tmp_path, pos, dead=False, fail=None):
     return chain, calls, s
 
 
+def test_travel_with_a_held_ticket_does_not_buy_again(tmp_path, monkeypatch):
+    """29 Nov: the server sold a new ticket on every /purchaseTicket (3 tickets, 300 cr), and 3
+    tickets made boarding open a select-destination dialog. have_ticket: go straight to boarding."""
+    from jedai.harness.skills import travel as tmod
+    monkeypatch.setattr(tmod, "save_planet", lambda p: None)
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-4820, 4168))
+    s = WorldState(":memory:")
+    res = run(s, "Coronet Starport", to_planet="corellia", have_ticket=True)
+    assert res.ok, res
+    assert not any(t.startswith("/purchaseTicket") for t in world.typed if isinstance(t, str))
+    assert "/boardShuttle" in world.typed
+
+
+def test_chain_travel_passes_have_ticket(tmp_path):
+    chain, calls, s = _chain_rig(tmp_path, pos=(-4902, 3911), dead=True)
+    assert chain.travel("keren starport", have_ticket=True).ok
+    assert calls[2][1] == {"to": "Keren Starport", "have_ticket": True}
+
+
 def test_chain_travel_strings_navigate_buy_and_clean(tmp_path):
     chain, calls, s = _chain_rig(tmp_path, pos=(-4902, 3911), dead=True)
     res = chain.travel("keren starport")
