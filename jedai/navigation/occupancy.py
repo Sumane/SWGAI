@@ -313,6 +313,10 @@ class VisionLayer:
                     # 2 Dec: the planner prices moves from the votes themselves, so a change in
                     # votes is a change even when the tiered multiplier stays the same
                     v = self.votes((ci, cj))
+                    if s == FREE and v[0] > 0:
+                        # a clear 1 m block fits (a doorway with wall at its edge): the walls
+                        # in this cell don't stop a move through it (fit_m, as for the tiers)
+                        v = (0.0, v[1])
                     if v != self._votes.get((ci, cj), (0.0, 0.0)):
                         if v == (0.0, 0.0):
                             self._votes.pop((ci, cj), None)

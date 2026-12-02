@@ -1120,6 +1120,17 @@ class NavigationRunner:
             except Exception:  # noqa: BLE001
                 return []
 
+        def readings(d):
+            # 2 Dec 17:02 run: the row read 153 for 13 m (the arrow next to it read as a digit,
+            # the same misread the drive repairs: repair_extra_digit). The compass compared the raw
+            # 153 and found no row, so 4 of 9 stuck scans were skipped. Try the reading with
+            # each digit dropped too.
+            s = str(int(d))
+            out = [float(d)]
+            if len(s) >= 2:
+                out += [float(s[:i] + s[i + 1:]) for i in range(len(s))]
+            return out
+
         # pick the panel row whose distance matches one of the known positions
         pick = None
         for w in rows():
@@ -1128,9 +1139,10 @@ class NavigationRunner:
                 continue
             for c in cands:
                 want = math.hypot(c[0] - pos[0], c[1] - pos[1])
-                if want >= 3.0 and abs(float(d) - want) <= 5.0 + 0.1 * want:
-                    if pick is None or abs(float(d) - want) < pick[2]:
-                        pick = (c, float(d), abs(float(d) - want))
+                for dv in readings(d):
+                    if want >= 3.0 and abs(dv - want) <= 5.0 + 0.1 * want:
+                        if pick is None or abs(dv - want) < pick[2]:
+                            pick = (c, float(d), abs(dv - want))
         if pick is None:
             return None, "no waypoint row matches a known position"
         wp, wp_d, _ = pick

@@ -146,9 +146,16 @@ def test_contact_outweighs_vision(tmp_path):
     assert pl._evidence_cost(a, b) == two_fails              # says nothing about the east side (2 Dec)
     pl.evidence.add_pass((0, -1), b)                         # got in heading NE: 45 deg off, counts half
     assert pl._evidence_cost(a, b) < two_fails
-    # vision's wall votes are a nudge, not a wall
-    pl.hints._votes[(9, 9)] = (4.0, 0.0)
-    assert pl._evidence_cost((8, 9), (9, 9)) == pytest.approx(pl.cost_unexplored + 4.0)
+    # 2 Dec 17:02: a seen wall must steer D* (at 1 unit a vote it walked into one 3 times),
+    # but one scan still counts for less than one failed try, and nothing is impassable
+    pl.hints._votes[(9, 9)] = (1.0, 0.0)
+    one_vote = pl._evidence_cost((8, 9), (9, 9))
+    pl.hints._votes[(9, 9)] = (0.0, 0.0)
+    pl.evidence.add_fail((8, 9), (9, 9))
+    one_fail_here = pl._evidence_cost((8, 9), (9, 9))
+    assert pl.cost_unexplored + 5.0 < one_vote < one_fail_here
+    pl.hints._votes[(5, 5)] = (4.0, 0.0)
+    assert pl._evidence_cost((4, 5), (5, 5)) == pytest.approx(pl.cost_unexplored + 30.0 + 0.1 * 2.0)
 
 
 def test_walked_ground_is_cheapest(tmp_path):

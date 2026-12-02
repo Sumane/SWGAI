@@ -246,7 +246,11 @@ planner:
     enabled: true
     w_fail: 15.0                # cost units per failed try on this move (one fail ~ 30 m of walked ground)
     w_pass: 30.0                # units taken off per clean pass (a pass outweighs two fails)
-    w_vision_wall: 1.0          # units per scan that saw wall there
+    w_vision_wall: 8.0          # units per scan that saw wall there. 2 Dec 17:02 run: at 1.0 a wall
+                                #   seen by 4 scans cost +4 (two unexplored cells' worth) and D* walked
+                                #   into it 3 times; before evidence mode seen walls were x10-x150.
+                                #   Now 1 scan ~ half a failed try, 4 scans = the ceiling. Cells where
+                                #   a clear 1 m block fits (doorways, fit_m) carry no wall votes.
     w_vision_clear: 1.0         # units taken off per scan that saw it clear (vision < contact)
     per_unit: 1.0               # cost per unit (cost_clear 1.0 = one 2 m cell of walked ground)
     ceiling_m: 60               # most one move can cost extra, as metres of walked ground (= 30 here)

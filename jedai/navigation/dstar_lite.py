@@ -156,7 +156,7 @@ class DStarLite:
         # priced from what happened on it (fails / passes, by direction) plus vision's votes, and
         # capped at the ceiling; nothing is ever impassable. See _evidence_cost.
         self.evidence = None
-        self.ev = dict(w_fail=15.0, w_pass=30.0, w_vision_wall=1.0, w_vision_clear=1.0,
+        self.ev = dict(w_fail=15.0, w_pass=30.0, w_vision_wall=8.0, w_vision_clear=1.0,
                        per_unit=1.0, ceiling=30.0, vision_clear_step=0.6, vision_clear_floor=1.3,
                        legacy_blocked=1.0, legacy_suspect=0.3, near_fail=10.0, beyond_ceiling=0.1,
                        region=3.0, region_r=2)     # = config/settings.yaml planner.move_evidence
