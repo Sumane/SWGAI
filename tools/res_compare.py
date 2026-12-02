@@ -44,9 +44,7 @@ def load_runs(debug_dir: Path, since: str, planet: str | None = None):
             continue
         ticks = [json.loads(x) for x in open(d / "ticks.jsonl") if x.strip()]
         events = [json.loads(x) for x in open(d / "events.jsonl")] if (d / "events.jsonl").exists() else []
-        goal = next((t.get("goal") for t in ticks if t.get("goal")), None)
-        if goal is None:
-            continue
+        goal = next((t.get("goal") for t in ticks if t.get("goal")), None)   # None: seeding only
         if planet and any(t.get("layer") not in (None, planet) for t in ticks[:5]):
             continue                                       # another planet (or an area layer)
         track = [(t["t"], t["pos"]) for t in ticks if t.get("pos")]
@@ -173,7 +171,7 @@ def main():
     from jedai.config import settings
     from jedai.navigation.dstar_lite import world_to_cell
     planet = a.planet or settings.planet
-    runs = load_runs(settings.path("debug_dir"), a.since, planet)
+    runs = [r for r in load_runs(settings.path("debug_dir"), a.since, planet) if r["goal"] is not None]
     hits = hit_points(runs)
     print(f"{len(runs)} runs, {sum(len(r['stucks']) for r in runs)} stucks, {len(hits)} hit points")
 
