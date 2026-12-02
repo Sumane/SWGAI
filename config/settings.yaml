@@ -373,6 +373,7 @@ vision:
                                 #   (+7 to +9 each), so a long hold turns ~42.9 deg/s, not 42 (taps keep 42)
     step_mode: true             # Marc 28 Nov: look, then move. On a leash from the last scan: stop and scan
     step_m: 16                  #   again after step_m, or when D*'s next edge_ahead_m runs into ground no
+    skip_near_goal_m: 10        #   (no step scan this close to the goal, 2 Dec)
     edge_ahead_m: 4             #   scan has seen. Only still scans map (map_while_moving false): the
     map_while_moving: false     #   walking heading is the noisy visual turn.
                                 #   2 Dec: 8 -> 16. West-door run: 15 scans x ~16 s = half of 486 s; 6 of them on

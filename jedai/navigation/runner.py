@@ -1518,7 +1518,10 @@ class NavigationRunner:
         if tried is not None and math.hypot(p[0] - tried[0], p[1] - tried[1]) < 3.0:
             return False                                # a scan just failed here: walk on a bit first
         why = None
-        if gone >= float(c.get("step_m", 8.0)):
+        g = getattr(nav, "_goal_xy", None)
+        near_goal = g is not None and math.hypot(g[0] - p[0], g[1] - p[1]) <= float(c.get("skip_near_goal_m", 10.0))
+        if gone >= float(c.get("step_m", 8.0)) and not near_goal:
+            # (2 Dec run C: a 17 s step scan 1 m from the goal; the last scan already saw it)
             why = "step"
         elif gone >= 3.0:
             try:

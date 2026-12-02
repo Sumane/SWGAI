@@ -168,15 +168,19 @@ class Navigator:
             return False
         step = (a[0] + (t[0] > a[0]) - (t[0] < a[0]), a[1] + (t[1] > a[1]) - (t[1] < a[1]))
         w = 1.0 if state == BLOCKED else float(self.cfg.get("evidence_suspect_weight", 0.3))
+        w *= float(getattr(self, "_fail_share", 1.0))     # one stuck = one unit, split over what it blames
+        # 2 Dec (west door): the bot's centre gets into the cell ahead before its body meets
+        # the wall, so the wall may be in the cell after it. If the bot has stood in the cell
+        # ahead, the failure is split between that move and the same move one cell further on.
+        beyond = (2 * step[0] - a[0], 2 * step[1] - a[1])
+        lived = ev.lived_in(step) >= float(self.cfg.get("evidence_lived_in", 1.0))
+        if lived:
+            w *= 0.5
         if ev.add_fail(a, step, w):
             self.r.planner.evidence_changed(step)
             f, p = ev.tally(a, step)
             self._ev("move_fail", frm=a, to=step, weight=w, fails=round(f, 2), passes=round(p, 2))
-            # 2 Dec (west door): the bot's centre gets into the cell ahead before its body meets
-            # the wall, so the wall is in the cell after it. If the bot has stood in the cell
-            # ahead, the same move one cell further on failed too.
-            if ev.lived_in(step) >= float(self.cfg.get("evidence_lived_in", 1.0)):
-                beyond = (2 * step[0] - a[0], 2 * step[1] - a[1])
+            if lived:
                 if ev.add_fail(step, beyond, w):
                     self.r.planner.evidence_changed(beyond)
                     f2, p2 = ev.tally(step, beyond)
@@ -1572,6 +1576,26 @@ class Navigator:
                       f"suspect, not blocked (a 2nd bump blocks it)")
                 self._ev("walked_suspect", cell=(target[0], target[1]), walked_min_ago=round(ago, 1))
         self._penalise(pos, target)
+        # 2 Dec run C: a stuck blamed D*'s next cell AND the cell ahead, each doubled by the
+        # lived-in rule: up to 4 fails per bump. One bump at the corner of the route it had
+        # learned in run A made that route dearer than unexplored ground, and it went off south.
+        # A stuck is one unit of evidence, split over the moves it blames.
+        ahead = None
+        if self.cfg.get("blame_ahead_too", False) and how == "D*'s next cell" and f is not None:
+            tc = self._cell_of(*target)
+            for k in (1.0, 2.0, 3.0, 4.0, 5.0):
+                ax, az = pos[0] + f[0] * k, pos[1] + f[1] * k
+                if self._cell_of(ax, az) != here:
+                    break
+            if self._cell_of(ax, az) not in (here, tc):
+                ahead = (ax, az)
+        self._fail_share = 0.5 if (ahead is not None and self._evidence() is not None) else 1.0
+        try:
+            self._mark_stuck_cells(pos, target, ahead, how, state)
+        finally:
+            self._fail_share = 1.0
+
+    def _mark_stuck_cells(self, pos, target, ahead, how, state):
         if self.mark(target[0], target[1], state, replan_now=True, from_pos=pos):
             word = "blocked" if state == BLOCKED else "suspect (1st bump)"
             print(f"\n[MAP] Couldn't get into {how} ({target[0]:.0f},{target[1]:.0f}): {word}, D* rerouting")
@@ -1581,14 +1605,8 @@ class Navigator:
         # 29 Nov: on an angled wall or a railing D*'s next cell is often the wrong one, and the
         # cell the bot is actually facing is the wall. Blame that one too (finite: walking
         # through it later cancels it).
-        if self.cfg.get("blame_ahead_too", False) and how == "D*'s next cell" and f is not None:
-            tc = self._cell_of(*target)
-            for k in (1.0, 2.0, 3.0, 4.0, 5.0):
-                ax, az = pos[0] + f[0] * k, pos[1] + f[1] * k
-                if self._cell_of(ax, az) != here:
-                    break
-            if self._cell_of(ax, az) not in (here, tc) and self.mark(ax, az, state, replan_now=True, from_pos=pos):
-                print(f"[MAP] ...and the cell ahead ({ax:.0f},{az:.0f})")
+        if ahead is not None and self.mark(ahead[0], ahead[1], state, replan_now=True, from_pos=pos):
+            print(f"[MAP] ...and the cell ahead ({ahead[0]:.0f},{ahead[1]:.0f})")
 
     def _penalise(self, pos, target):
         """

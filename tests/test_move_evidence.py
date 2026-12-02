@@ -240,15 +240,31 @@ def test_sliding_along_a_wall_is_no_evidence_for_walking_through_it(tmp_path):
 
 def test_a_stuck_inside_a_cell_it_has_stood_in_blames_the_next_cell_too(tmp_path):
     """The bot's centre gets into the cell ahead before its body hits the wall: if it has
-    stood in that cell, the same move one further on failed too."""
+    stood in that cell, the failure is split with the same move one further on (one stuck = one unit)."""
     nav, r = _nav(tmp_path)
     ev = r.planner.evidence
     ev.add_pass((2, 1), (2, 0))                             # it has stood in (2, 0)
     nav.mark(5.0, 1.0, BLOCKED, replan_now=True, from_pos=(3.0, 1.0))
-    assert ev.raw((2, 0))[0][0] == 1.0                      # (1,0) -> (2,0) east
-    assert ev.raw((3, 0)) == {0: (1.0, 0.0)}                # and (2,0) -> (3,0) east
+    assert ev.raw((2, 0))[0][0] == 0.5                      # (1,0) -> (2,0) east, half
+    assert ev.raw((3, 0)) == {0: (0.5, 0.0)}                # and (2,0) -> (3,0) east, half
     lived = [f for k, f in r.events if k == "move_fail" and f.get("why") == "lived_in"]
     assert lived and lived[0]["to"] == (3, 0)
     # a cell never stood in: only the one move
     nav.mark(1.0, 9.0, BLOCKED, from_pos=(1.0, 7.0))
     assert ev.raw((0, 5)) == {} and ev.raw((0, 4)) == {2: (1.0, 0.0)}
+
+
+def test_one_stuck_is_one_unit_of_evidence(tmp_path):
+    """2 Dec run C: blaming D*'s next cell and the cell ahead, each doubled by the lived-in
+    rule, put up to 4 fails on one bump; one bump on the learned route sent it off exploring.
+    Whatever a stuck blames, the fails it adds come to 1."""
+    nav, r = _nav(tmp_path)
+    ev = r.planner.evidence
+    ev.add_pass((2, 1), (2, 0))
+    ev.add_pass((3, 1), (3, 1 - 1))
+    nav._fail_share = 0.5                                   # as _mark_in_front sets for two cells
+    nav.mark(5.0, 1.0, BLOCKED, from_pos=(3.0, 1.0))
+    nav.mark(5.0, 3.0, BLOCKED, from_pos=(3.0, 1.0))
+    nav._fail_share = 1.0
+    total = sum(f for node in ev.moves for f, _p in ev.moves[node].values())
+    assert total == pytest.approx(1.0)
