@@ -554,7 +554,13 @@ class TravelTo(Skill):
                 est = locate(readings)
                 print(f"[travel] the pad works out at ({est[0]:.1f}, {est[1]:.1f}), "
                       f"fit {est[2]:.1f} m from {len(readings)} readings: walking there")
-                self._walk([(est[0], est[1])], "the pad's worked-out position")
+                # 2 Dec 22:14: this was a blind straight-line walk (RouteFollower): from the hall
+                # it hit the building's wall 18 times (z -4719..-4726) and the window ran out.
+                # Drive there with the navigator (D*, the walked/bumped record), like the terminal.
+                if self.settings.raw.get("harness", {}).get("travel_drive", False):
+                    self._go_to(pos, (round(est[0]), round(est[1])), None, "pad", 6.0)
+                else:
+                    self._walk([(est[0], est[1])], "the pad's worked-out position")
                 readings.clear()          # fresh set from the new spot
             else:
                 # a new reading spot: off the line, ~13 m on foot
