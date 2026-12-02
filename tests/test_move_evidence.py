@@ -1,0 +1,221 @@
+"""
+2 Dec 2026 (Marc): evidence instead of walls. Moves between neighbouring 2 m cells are priced
+from what happened on them (fails / passes, by direction, kept forever) and vision's votes,
+capped so nothing is ever impassable.
+
+The litmus case is the Coronet starport west door: a gap at x = -128 from z = -4720 to -4726
+(nodes x -64, z -2363..-2360), entered heading east.
+"""
+import math
+
+import pytest
+
+from jedai.config import load_settings
+from jedai.navigation import navigator as navmod
+from jedai.navigation.dstar_lite import DStarLite, world_to_cell
+from jedai.navigation.grid_db import BLOCKED, CLEAR, NavDatabase
+from jedai.navigation.move_evidence import MoveEvidence, dir_steps, move_dir
+from jedai.navigation.navigator import Navigator
+from test_navigator import FakeRunner
+
+P = "corellia"
+E, NE, N, SE = (1, 0), (1, 1), (0, 1), (1, -1)
+
+
+def _planner(tmp_path, **ev):
+    db = NavDatabase(str(tmp_path / "nav.db"))
+    pl = DStarLite(db, P, resolution=2, bound_margin_m=120.0)
+    pl.evidence = MoveEvidence(db, P, 2)
+    pl.ev.update(ev)
+    return pl, db
+
+
+def _fail_into(pl, node, dirs, n):
+    for d in dirs:
+        a = (node[0] - d[0], node[1] - d[1])
+        for _ in range(n):
+            pl.evidence.add_fail(a, node)
+
+
+def _nodes(path):
+    return [(world_to_cell(x, 2), world_to_cell(z, 2)) for x, z in path]
+
+
+def _w(node):          # world centre of a node
+    return node[0] * 2 + 1.0, node[1] * 2 + 1.0
+
+
+def test_directions():
+    assert move_dir((0, 0), (1, 0)) == 0 and move_dir((0, 0), (0, 1)) == 2 and move_dir((0, 0), (1, -1)) == 7
+    assert move_dir((0, 0), (2, 0)) is None
+    assert dir_steps(0, 1) == 1 and dir_steps(0, 7) == 1 and dir_steps(1, 5) == 4
+
+
+def test_a_door_blocked_at_an_angle_stays_open_head_on(tmp_path):
+    """Coronet west door: fails coming in diagonally must not shut the straight way in."""
+    pl, _db = _planner(tmp_path)
+    door = [(-64, z) for z in range(-2363, -2359)]          # z -4726..-4720
+    wall = [(-64, z) for z in range(-2390, -2330) if (-64, z) not in door]
+    for c in wall:                                           # solid: failed from every western side
+        _fail_into(pl, c, (E, NE, SE), 3)
+    for c in door:                                           # the angled approaches catch the frame
+        _fail_into(pl, c, (NE, SE), 2)
+    mid = (-64, -2362)
+    head_on, angled = pl._evidence_cost((-65, -2362), mid), pl._evidence_cost((-65, -2363), mid)
+    assert head_on < angled
+    pl.evidence.add_pass((-65, -2362), mid)                  # it once walked straight in
+    assert pl._evidence_cost((-65, -2362), mid) == pytest.approx(pl.cost_unexplored)
+    # from south-west of the door, heading for the hall inside: the route goes through the door
+    pl.set_goal(*_w((-50, -2362)))
+    pl.set_start(*_w((-75, -2372)))
+    pl.initialise()
+    nodes = _nodes(pl.get_planned_path(max_steps=60))
+    crossing = [n for n in nodes if n[0] == -64]
+    assert crossing and all(n in door for n in crossing), crossing
+
+
+def _corridor(pl, gap_z=None, exit_fails=3):
+    """A wall along node x = 0 (z -40..40), solid (10 fails from each western side), the exit at
+    z = 0 misread exit_fails times, and optionally a second gap at gap_z (never tried). Start
+    west, goal east. The planner should try whatever has the least evidence against it."""
+    for z in range(-40, 41):
+        if z == 0 or z == gap_z:
+            continue
+        _fail_into(pl, (0, z), (E, NE, SE), 10)
+    _fail_into(pl, (0, 0), (E, NE, SE), exit_fails)
+    pl.set_goal(*_w((6, 0)))
+    pl.set_start(*_w((-3, 0)))
+    pl.initialise()
+    return [n for n in _nodes(pl.get_planned_path(max_steps=120)) if n[0] == 0]
+
+
+def test_a_misread_only_entrance_is_never_sealed(tmp_path):
+    pl, _ = _planner(tmp_path)
+    crossing = _corridor(pl)
+    assert pl.has_path() and crossing == [(0, 0)]            # 3 misreads, still the way in
+
+
+def test_a_close_way_round_beats_retrying_the_failed_entrance(tmp_path):
+    pl, _ = _planner(tmp_path)
+    assert _corridor(pl, gap_z=2) == [(0, 2)]                # 4 m away: go round
+
+
+def test_a_far_way_round_loses_to_retrying_within_the_ceiling(tmp_path):
+    pl, _ = _planner(tmp_path)
+    assert _corridor(pl, gap_z=30) == [(0, 0)]               # 60 m away: retry the door
+
+
+def test_the_ceiling_is_set_in_metres(tmp_path):
+    """ceiling_m 30 of walked ground at 2 m cells, cost_clear 1 -> 15; more fails past it add 10%."""
+    pl, _ = _planner(tmp_path, ceiling=15.0, w_fail=5.0)
+    a, b = (0, 0), (1, 0)
+    for _ in range(3):
+        pl.evidence.add_fail(a, b)
+    three = pl._evidence_cost(a, b)
+    assert three == pytest.approx(pl.cost_unexplored + 15.0)
+    for _ in range(7):
+        pl.evidence.add_fail(a, b)
+    ten = pl._evidence_cost(a, b)
+    assert ten == pytest.approx(pl.cost_unexplored + 15.0 + 0.1 * 35.0)
+    assert math.isfinite(ten)
+
+
+class _Votes:
+    track_votes = True
+
+    def __init__(self):
+        self._votes = {}
+
+
+def test_contact_outweighs_vision(tmp_path):
+    """A cell vision calls clear (an odd texture) that the bot can't get into."""
+    pl, _ = _planner(tmp_path)
+    pl.hints = _Votes()
+    a, b = (0, 0), (1, 0)
+    plain = pl._evidence_cost(a, b)
+    pl.hints._votes[b] = (0.0, 3.0)                          # three scans saw floor
+    seen_clear = pl._evidence_cost(a, b)
+    assert seen_clear < plain
+    pl.evidence.add_fail(a, b)                               # one failed try
+    one_fail = pl._evidence_cost(a, b)
+    assert one_fail > plain                                  # one try beats three looks
+    pl.evidence.add_fail(a, b)
+    assert pl._evidence_cost(a, b) > one_fail
+    two_fails = pl._evidence_cost(a, b)
+    pl.evidence.add_pass((1, -1), b)                         # got in from the south once
+    assert pl._evidence_cost(a, b) < two_fails               # that counts a little from here too
+    # vision's wall votes are a nudge, not a wall
+    pl.hints._votes[(9, 9)] = (4.0, 0.0)
+    assert pl._evidence_cost((8, 9), (9, 9)) == pytest.approx(pl.cost_unexplored + 4.0)
+
+
+def test_walked_ground_is_cheapest(tmp_path):
+    pl, db = _planner(tmp_path)
+    pl.hints = _Votes()
+    pl.hints._votes[(1, 0)] = (0.0, 5.0)                     # vision very sure it's clear
+    db._set_state(P, *_w((2, 0)), CLEAR, 2)
+    pl._cell_states[(2, 0)] = CLEAR
+    assert pl._evidence_cost((1, 0), (2, 0)) < pl._evidence_cost((0, 0), (1, 0)) < pl.cost_unexplored
+
+
+def test_evidence_is_kept_forever(tmp_path):
+    db = NavDatabase(str(tmp_path / "nav.db"))
+    ev = MoveEvidence(db, P, 2)
+    ev.add_fail((0, 0), (1, 0), 1.0)
+    ev.add_fail((0, 0), (1, 0), 1.0)
+    ev.add_pass((1, 1), (1, 0))
+    again = MoveEvidence(NavDatabase(str(tmp_path / "nav.db")), P, 2)      # next run
+    assert again.raw((1, 0)) == {0: (2.0, 0.0), 6: (0.0, 1.0)}
+    assert MoveEvidence(db, "naboo", 2).raw((1, 0)) == {}                  # per planet
+
+
+def test_legacy_walls_are_evidence_not_walls(tmp_path):
+    pl, db = _planner(tmp_path)
+    pl._cell_states[(1, 0)] = BLOCKED                        # a mark from before 2 Dec
+    c = pl._evidence_cost((0, 0), (1, 0))
+    assert math.isfinite(c) and c == pytest.approx(pl.cost_unexplored + pl.ev["w_fail"])
+
+
+# -- the navigator records the evidence ------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def _fresh_session():
+    navmod.reset_session_bumps()
+    yield
+
+
+def _nav(tmp_path):
+    cfg = dict(load_settings(local_file="none.yaml").nav, cell_size=2.0, map_only_when_stuck=False,
+               two_strikes=False, walked_trust_hours=0)
+    r = FakeRunner(tmp_path)
+    r.planner = DStarLite(r.db, r.planet, resolution=2)
+    r.planner.evidence = MoveEvidence(r.db, r.planet, 2)
+    r.mounted = False
+    r.events = []
+    r.rec = type("R", (), {"event": lambda self, k, **f: r.events.append((k, f))})()
+    nav = Navigator(r, cfg)
+    r.planner.set_goal(41.0, 1.0)
+    r.planner.set_start(1.0, 1.0)
+    r.planner.initialise()
+    r.planner_active = True
+    return nav, r
+
+
+def test_a_stuck_is_a_failed_move_not_a_wall(tmp_path):
+    nav, r = _nav(tmp_path)
+    assert nav.mark(5.0, 1.0, BLOCKED, replan_now=True, from_pos=(3.0, 1.0)) is True
+    assert r.db.get_state(r.planet, 5.0, 1.0) != BLOCKED                    # no wall written
+    assert r.planner.evidence.raw((2, 0)) == {0: (1.0, 0.0)}               # (1,0) -> (2,0), east
+    ev = [f for k, f in r.events if k == "move_fail"]
+    assert ev and ev[0]["to"] == (2, 0)
+    # a cell two away (the "cell ahead") blames the first step towards it
+    nav.mark(9.0, 5.0, BLOCKED, from_pos=(5.0, 1.0))
+    assert r.planner.evidence.raw((3, 1)) == {1: (1.0, 0.0)}
+
+
+def test_walking_records_clean_passes(tmp_path):
+    nav, r = _nav(tmp_path)
+    nav.mark_clear_interpolated((1.0, 1.0), 1.0, now=10.0)
+    nav.mark_clear_interpolated((7.0, 1.0), 1.0, now=12.0)                 # 3 cells east
+    ev = r.planner.evidence
+    assert ev.raw((1, 0)) == {0: (0.0, 1.0)} and ev.raw((2, 0)) == {0: (0.0, 1.0)} and ev.raw((3, 0)) == {0: (0.0, 1.0)}

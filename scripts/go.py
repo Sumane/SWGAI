@@ -15,6 +15,7 @@ a step fails; if we're dead then, the clone is taken and the run stops.
     python scripts/go.py abort [--dry-run]                          # drop every mission we hold (datapad, Data tab)
     python scripts/go.py deliver                                    # take one and finish it: pickup, (shuttle), drop-off
     python scripts/go.py boot                                       # start the game if needed, log in, enter the world
+    python scripts/go.py waypoint-monitor                           # make sure the HUD waypoint monitor is on (Options > Misc)
     python scripts/go.py --boot deliver                             # boot first (if not in the world), then the goal
 
 Starts the key controller itself if it isn't running. F8 stops it. You can
@@ -48,6 +49,7 @@ def main():
     g.add_argument("--stop", type=float, default=5.0)
     g.add_argument("--walk", action="store_true", help="walk there, never mount (swoops can't cross water edges)")
     sub.add_parser("recover")
+    sub.add_parser("waypoint-monitor", help="set a bot waypoint here and make sure the HUD monitor shows it")
     f = sub.add_parser("find"); f.add_argument("what"); f.add_argument("--dry-run", action="store_true")
     m = sub.add_parser("mission"); m.add_argument("--dry-run", action="store_true")
     ab = sub.add_parser("abort"); ab.add_argument("--dry-run", action="store_true")
@@ -147,6 +149,18 @@ def main():
             res = chain.step("abort_missions", "drop every mission we hold", dry_run=a.dry_run, probe=True)
         elif a.goal == "deliver":
             res = chain.deliver(dry_run=a.dry_run, resume=resume)
+        elif a.goal == "waypoint-monitor":
+            # a bot_ waypoint where we stand (clean_waypoints removes bot_ rows next run), then the
+            # check: rows showing = on; none = Options > Misc > checkbox, verified, else put back
+            from jedai.harness.skills.hud_monitor import ensure_waypoint_monitor
+            pos = runner.read_position()
+            if pos is None:
+                res = "no position read: can't set a test waypoint"
+            else:
+                h = settings.raw.get("harness", {})
+                runner.keys.chat(h["waypoint_command"].format(x=pos[0], z=pos[1], label="bot_wpcheck"))
+                time.sleep(1.5)
+                res = f"waypoint monitor: {ensure_waypoint_monitor(runner, settings)}"
         elif a.goal == "goto":
             res = chain.go_to(a.x, a.z, "route_goto", stop=a.stop,
                               mount_over_m=float("inf") if a.walk else 150.0)

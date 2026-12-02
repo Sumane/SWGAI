@@ -193,6 +193,22 @@ class NavigationRunner:
             planner.hints = self.vision.layer
         elif prior and getattr(self, "depth_hints", None) is not None:
             planner.hints = self.depth_hints
+        # 2 Dec (Marc): price moves from evidence (fails / passes by direction, vision votes),
+        # capped, never a wall. Kept per planet in the nav DB (nav_moves).
+        me = dict(p.get("move_evidence", {}) or {})
+        if me.get("enabled", False) and planner.prior is None:      # (navmesh comparison runs: old pricing)
+            from .move_evidence import MoveEvidence
+            cache = self.__dict__.setdefault("_move_evidence", {})
+            if planet not in cache:
+                cache[planet] = MoveEvidence(self.db, planet, self.db.res)
+            planner.evidence = cache[planet]
+            for k in planner.ev:
+                if k in me:
+                    planner.ev[k] = float(me[k])
+            if "ceiling_m" in me:      # metres of walked ground -> cost (cost_clear per cell)
+                planner.ev["ceiling"] = float(me["ceiling_m"]) / float(self.db.res) * float(p["cost_clear"])
+            if getattr(planner.hints, "track_votes", None) is not None and getattr(self, "vision", None) is not None:
+                planner.hints.track_votes = True
         return planner
 
     # -- problem areas: "stuck in a box" ------------------------------------
@@ -956,6 +972,7 @@ class NavigationRunner:
                 self.vision = None
                 self.planner.hints = None
             else:
+                self._vision_remember()             # 29 Nov: start from what it saw last time
                 self._vision_first_person(True)
                 p0 = self.read_position()
                 gap = float(self._scan_cfg().get("min_gap_m", 8.0))
@@ -1681,9 +1698,47 @@ class NavigationRunner:
                 return None                             # it curved: the facing is uncertain
         return (ux, uz)
 
+    def _vision_memory_file(self, planet):
+        return self.s.data_path("vision_maps", f"{planet}.npz")
+
+    def _vision_remember(self, planet=None):
+        """Load this planet's saved vision map (once per planet; a planet change saves the old
+        one first). 29 Nov (Marc): the bot keeps what it learns about each city."""
+        vm = self.vision
+        if vm is None or not self.vision_cfg.get("memory", True):
+            return
+        planet = planet or self.base_planet
+        cur = getattr(self, "_vision_planet", None)
+        if cur == planet:
+            return
+        try:
+            if cur is not None:
+                vm.save(self._vision_memory_file(cur))
+            n = vm.load(self._vision_memory_file(planet))
+            self._vision_planet = planet
+            print(f"[vision] memory: {planet} map loaded ({n} tiles)")
+            self.rec.event("vision_memory_loaded", planet=planet, tiles=n)
+            if self.planner_active and n:
+                self.planner.note_hints(set(vm.layer._mult))
+        except Exception as e:  # noqa: BLE001 - never stop a run over the memory file
+            print(f"\n[vision] memory load failed: {type(e).__name__}: {e}")
+            self._vision_planet = planet
+
+    def _vision_persist(self):
+        vm, planet = self.vision, getattr(self, "_vision_planet", None)
+        if vm is None or planet is None or not self.vision_cfg.get("memory", True):
+            return
+        try:
+            n = vm.save(self._vision_memory_file(planet))
+            self.rec.event("vision_memory_saved", planet=planet, tiles=n)
+        except Exception as e:  # noqa: BLE001
+            print(f"\n[vision] memory save failed: {type(e).__name__}: {e}")
+
     def _vision_save_map(self):
         """Top-down picture of what vision mapped this run, with the walked path and the nav DB's
-        contact marks: the evidence for every review (vision_map.png in the run folder)."""
+        contact marks: the evidence for every review (vision_map.png in the run folder).
+        29 Nov: also saves the planet's vision map (memory for the next run)."""
+        self._vision_persist()
         vm, d = self.vision, getattr(self.rec, "dir", None)
         if vm is not None and not self._vision_poses:
             self.rec.event("vision_map_saved", frames=vm.frames, dropped=vm.dropped, cells=len(vm.layer),
@@ -1964,6 +2019,12 @@ class NavigationRunner:
                 continue
             if steer == "TRAPPED":
                 k.key_up("FORWARD")
+                if not c.get("area_layers", True):
+                    # 29 Nov (Marc): an area layer started from an empty map and deleted what the
+                    # last visit learned (run 9: 716 cells). Off: end the leg on the main map,
+                    # with everything it knows; the next leg starts from that.
+                    self._end_reason = "trapped"
+                    return False
                 if self.enter_area_layer(pos):
                     k.key_down("FORWARD")
                     continue

@@ -263,8 +263,8 @@ def test_mounted_bot_dismounts_at_a_wall_and_only_blocks_on_foot(tmp_path, monke
 
     mapped_while_mounted = []
     real_mark = r.navigator.mark
-    def spy(wx, wz, state, replan_now=False):
-        ok = real_mark(wx, wz, state, replan_now)
+    def spy(wx, wz, state, replan_now=False, **kw):
+        ok = real_mark(wx, wz, state, replan_now, **kw)
         if ok and r.mounted and state == BLOCKED:
             mapped_while_mounted.append((wx, wz))
         return ok
@@ -495,6 +495,7 @@ def test_gives_up_when_trapped(tmp_path, monkeypatch):
     s.raw["navigation"]["right_turn_sign"] = -1
     s.raw["navigation"]["default_vehicle"] = "running"
     s.raw["harness"]["mount_key"] = ""
+    s.raw["navigation"]["area_layers"] = True        # 29 Nov: off by default; the old path still works
     r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=SimScreen(world, clock))
     r.vel_tracker._clock = clock.time
     r.apply_vehicle("running")
@@ -658,8 +659,8 @@ def _hill_run(tmp_path, monkeypatch, grade, minutes=25):
     r.should_stop = lambda: clock.t > 1000 + 60 * minutes
     walls_marked = []
     real_mark = r.navigator.mark
-    def spy(wx, wz, state, replan_now=False):
-        ok = real_mark(wx, wz, state, replan_now)
+    def spy(wx, wz, state, replan_now=False, **kw):
+        ok = real_mark(wx, wz, state, replan_now, **kw)
         if ok and state in (BLOCKED, SUSPECT) and 80 <= wx <= 220:
             walls_marked.append((round(wx), round(wz), state))
         return ok
@@ -711,3 +712,30 @@ def test_hill_and_real_wall_still_detects_the_wall(tmp_path, monkeypatch):
     r.should_stop = lambda: clock.t > 1000 + 60 * 30
     r.navigate()
     assert world.dist() <= s.nav.get("stop_dist_on_foot", 10) + 2, f"ended {world.dist()}m away ({r._end_reason})"
+
+
+def test_trapped_keeps_the_main_map_by_default(tmp_path, monkeypatch):
+    """29 Nov (Marc: keep what it learns): boxed in ends the leg on the main map. No area layer,
+    nothing deleted, so the next leg starts from everything this one learned."""
+    clock = Clock()
+    for mod in (nav_mod, runner_mod):
+        monkeypatch.setattr(mod.time, "time", clock.time)
+        monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+    answers = iter(["", "0"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    box = ((-20, -20, 20, -4), (-20, 4, 20, 20), (-20, -20, -4, 20), (4, -20, 20, 20))
+    world = World(clock, target=(300.0, 0.0), walls=box, right_is_clockwise=True)
+    world.SPEED = _load_settings(local_file="none.yaml").load_vehicles()["running"]["max"]
+    s = load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    s.raw["navigation"]["right_turn_sign"] = -1
+    s.raw["navigation"]["default_vehicle"] = "running"
+    s.raw["harness"]["mount_key"] = ""
+    r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=SimScreen(world, clock))
+    r.vel_tracker._clock = clock.time
+    r.apply_vehicle("running")
+    r.should_stop = lambda: clock.t > 1000 + 3600
+    r.navigate(target_name="Theed Starport")
+    assert r._end_reason == "trapped"
+    assert r.db.areas() == []
+    assert r.db.get_cells_in_region("naboo", -60, 60, -60, 60), "the main map kept what it learned"

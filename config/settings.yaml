@@ -124,7 +124,9 @@ navigation:
                                 # bump count (1, 2, 3+); walking through it cancels them; cells walked this session
                                 # cap at the 2nd. D* always has a route and retries the least-bumped wall first.
                                 # Remove the key for the old infinite walls.
-  prior_wall_cost: 100          # a BLOCKED cell from an earlier session (no bump this session): soft
+  prior_wall_cost: 2000         # a BLOCKED cell from an earlier session (no bump this session).
+                                # 29 Nov: was 100 (soft) - that threw the memory away; walking
+                                # through a remembered wall still clears it
   blame_ahead_too: true         # 29 Nov: a stuck also blocks the cell straight ahead, not only D*'s next cell
                                 # (angled walls, railings: D* shifted 2 m and hit the same wall)
   blame_max_angle_deg: 180      # only blame a cell faced within this angle. 180 = off: the heading comes
@@ -197,6 +199,9 @@ navigation:
   trapped_after_stuck: 12       # stuck this many times within trapped_radius_m -> give the run up
   trapped_radius_m: 8.0
   area_radius_m: 120.0          # boxed in -> map a circle this big on its own D* layer
+  area_layers: false            # 29 Nov (Marc): off. The area layer started empty and deleted the last
+                                # visit's cells (run 9: 716). Boxed in now ends the leg on the main map,
+                                # keeping everything; find_entrance's next leg starts from it
   chat_watch_s: 6.0             # OCR the chat window this often for attacks / incapacitation / death (0 = off)
   height_jump_m: 4.0            # height logged, not used yet: a change bigger than this per read is flagged
   height_crop_every_s: 2.0      # ...with a crop of the coordinate readout, at most this often
@@ -228,6 +233,30 @@ planner:
   search_radius_m: 150.0        # D* goal ("carrot") at most this far ahead (2 m cells: keep it small)
   bound_margin_m: 200.0         # D* searches the start-goal box plus this much round it (room to go round long walls)
   goal_reach_m: 8.0
+  # 2 Dec (Marc): evidence, not walls. Every attempt to step from one 2 m cell into a neighbour is
+  # recorded (nav DB table nav_moves, per planet, kept forever, never faded) and D* prices each
+  # move from it: a failed move counts against entering that cell from that side (half for 45 deg
+  # off), a clean pass counts for it (a quarter from other sides: the cell is not solid). Vision
+  # votes count for much less than contact. Nothing is ever impassable: the extra cost of a move
+  # is capped at ceiling_m of walked ground, so once every way round is longer than that, the bot
+  # retries the move rather than circling the building. Replaces bump_costs / unseal / BLOCKED.
+  move_evidence:
+    enabled: true
+    w_fail: 15.0                # cost units per failed try on this move (one fail ~ 30 m of walked ground)
+    w_pass: 30.0                # units taken off per clean pass (a pass outweighs two fails)
+    w_vision_wall: 1.0          # units per scan that saw wall there
+    w_vision_clear: 1.0         # units taken off per scan that saw it clear (vision < contact)
+    per_unit: 1.0               # cost per unit (cost_clear 1.0 = one 2 m cell of walked ground)
+    ceiling_m: 60               # most one move can cost extra, as metres of walked ground (= 30 here)
+    vision_clear_step: 0.6      # unexplored cell 3.0, minus this per clear vote ...
+    vision_clear_floor: 1.3     # ... down to this (a walked cell, 1.0, stays cheapest)
+    legacy_blocked: 1.0         # BLOCKED marks from before 2 Dec count as this many fails from every side
+    legacy_suspect: 0.3
+    near_fail: 10.0             # units on an unknown cell beside a failed one (walls are long: follow, don't poke)
+    beyond_ceiling: 0.1         # past the ceiling, evidence still counts at this rate (never infinite)
+    region: 3.0                 # units per OTHER failed cell within region_r cells (uncapped): failures
+    region_r: 2                 #   nearby add up, so a long wall becomes worse than going round it, while
+                                #   one misread spot stays cheap to retry. A cell walked through ignores it
 
 # Depth hints (21 Nov): Depth Anything V2 Small looks at the frame about once a second while the
 # bot moves, and nudges D*'s UNTESTED cells - "looks open" down to 0.8x, "looks blocked" up to 3x.
@@ -292,6 +321,8 @@ vision:
       min_gain: 0.05
       free_weight: 0.5
   save_scan_frames: true        # 29 Nov: scan_NN_frames/ in the run folder (frames + headings) for offline replay
+  memory: true                  # 29 Nov (Marc): keep the voted vision map per planet between runs:
+                                # data/vision_maps/<planet>.npz, loaded at each leg's start, saved at its end
   # HUD parts the depth must ignore, first person at 2560x1440, measured by vision_selftest 27 Nov
   # (top-left status, toolbars, waypoint panel (padded for more rows), chat, minimap, bottom-right bar)
   # 28 Nov: the top two boxes were 5x too tall (a system-message line under the toolbar was
@@ -385,6 +416,11 @@ harness:
                                                  #   28 Nov: 3 s wasn't always enough from a zoomed-out view)
   third_person_zoom_out_s: 1.5                   #   and ZOOM_OUT this long after, back to the usual view (tune to taste)
   datapad_keys: [CTRL, d]                        # opens/closes the datapad (Marc's binding)
+  options_keys: [CTRL, o]                        # opens Options (2 Dec)
+  waypoint_monitor_fix: true                     # no rows with a waypoint set: Options > Misc > tick the monitor
+  waypoint_monitor_box: [0.21, 0.125]            # its checkbox, screen fractions (agent, 2 Dec, 2560x1440)
+                                                 # leave "Show Arrows to Waypoints Onscreen" OFF: arrows would
+                                                 # be drawn into the vision scans and walk-frame training data
   bot_waypoint_prefixes: [badge_, route_, bot_]  # clean_waypoints only deletes these
   chatlog_watch: true          # keep /logChat ON: checked in the chat window at start and between steps
   chatlog_check_min: 10        # re-check this often (types /logChat, reads ON/OFF, fixes it)

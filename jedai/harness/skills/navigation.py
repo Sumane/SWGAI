@@ -123,6 +123,7 @@ class NavigateTo(Skill):
         no row: navigate() goes by position when the coordinates are known.
         Returns (confirmed, via): via in ("panel", "datapad", None)."""
         polls = int(h.get("waypoint_confirm_polls", 6))
+        self.monitor_fix = None
         for attempt in (1, 2):
             self.runner.keys.chat(h["waypoint_command"].format(x=x, z=z, label=label))
             for _ in range(polls):
@@ -133,6 +134,15 @@ class NavigateTo(Skill):
             labels, ok = self._datapad_rows(h)
             if ok and labels:
                 print(f"[navigate] /waypoint attempt {attempt}: confirmed in the datapad: {labels}")
+                # 2 Dec: the row exists but the HUD monitor shows nothing: the monitor is off
+                # (it was after a login). Switch it on (Options > Misc), so the compass and
+                # the row checks have their source back.
+                try:
+                    from .hud_monitor import ensure_waypoint_monitor
+                    self.monitor_fix = ensure_waypoint_monitor(self.runner, self.settings,
+                                                               self.sleep, check_first=False)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[navigate] waypoint monitor fix failed: {e}")
                 return True, "datapad"
             print(f"[navigate] /waypoint attempt {attempt}: no row "
                   f"(panel empty, datapad {'unreadable' if not ok else 'no row'})")
@@ -176,6 +186,8 @@ class NavigateTo(Skill):
             return Result("failed", "waypoint_not_set", data)
         outcome, d = self._drive(state, x, z, label)
         data = {"outcome": outcome, "confirmed_via": via}
+        if getattr(self, "monitor_fix", None) is not None:
+            data["waypoint_monitor"] = self.monitor_fix
         if outcome == "arrived" and stop and not badge and d is not None and d > stop:
             outcome, d = self._walk_in(state, x, z, label, stop)
             data["outcome"] = outcome

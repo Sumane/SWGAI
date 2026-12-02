@@ -1,0 +1,119 @@
+"""2 Dec: switch the on-screen waypoint monitor back on (Options > Misc) when a waypoint exists
+but the HUD shows no rows; put the setting back if the click didn't bring rows."""
+import types
+
+import numpy as np
+
+from jedai.harness.skills import hud_monitor as hm
+
+
+class Keys:
+    def __init__(self, game):
+        self.game, self.log = game, []
+
+    def combo(self, *k, duration=0.08):
+        self.log.append(("combo",) + k)
+        if k == ("CTRL", "o"):
+            self.game.options = True
+
+    def click(self, x, y, button="left"):
+        self.log.append(("click", x, y))
+        g = self.game
+        if not g.options:
+            return
+        if abs(x - 300) < 40 and abs(y - 100) < 20:
+            g.tab = "misc"
+        elif g.tab == "misc" and abs(x - g.box[0]) < 15 and abs(y - g.box[1]) < 15:
+            g.monitor_on = not g.monitor_on
+        elif abs(x - 2400) < 40 and abs(y - 1350) < 20:
+            g.options, g.tab = False, None
+
+    def press(self, k, state=None):
+        self.log.append(("press", k))
+        if k == "ESC":
+            self.game.options, self.game.tab = False, None
+
+
+class Game:
+    def __init__(self, monitor_on, row=True, box=(538, 180), label=True):
+        self.monitor_on, self.row, self.box, self.label = monitor_on, row, box, label
+        self.options, self.tab = False, None
+
+    def boxes(self):
+        if not self.options:
+            return []
+        b = [("misc", (280, 90, 320, 110)), ("done", (2370, 1340, 2430, 1360))]
+        if self.tab == "misc":
+            if self.label:
+                b.append(("onscreen waypoint monitor", (560, 170, 800, 190)))
+            b.append(("show arrows to waypoints onscreen", (560, 210, 860, 230)))
+        return b
+
+
+def _runner(game):
+    class Hud:
+        waypoint_reader = types.SimpleNamespace(ocr="fake")
+
+        def waypoints(self, frame, stop):
+            on = game.monitor_on and game.row and not game.options
+            return [types.SimpleNamespace(name="route_goto")] if on else []
+
+    return types.SimpleNamespace(
+        keys=Keys(game), hud=Hud(), should_stop=lambda: False,
+        screen=types.SimpleNamespace(grab=lambda: np.zeros((1440, 2560, 3), np.uint8)))
+
+
+def _settings(**h):
+    return types.SimpleNamespace(raw={"harness": h})
+
+
+def _run(game, tmp_path, monkeypatch, h=None, **kw):
+    monkeypatch.setattr(hm, "ROOT", tmp_path)
+    import jedai.harness.skills.datapad as dp
+    monkeypatch.setattr(dp, "ocr_boxes", lambda ocr, img, *a: game.boxes())
+    r = _runner(game)
+    return hm.ensure_waypoint_monitor(r, _settings(**(h or {})), sleep=lambda s: None, **kw), r
+
+
+def test_monitor_already_on_does_nothing(tmp_path, monkeypatch):
+    g = Game(monitor_on=True)
+    res, r = _run(g, tmp_path, monkeypatch)
+    assert res["via"] == "already" and r.keys.log == []
+
+
+def test_monitor_off_is_switched_on_and_verified(tmp_path, monkeypatch):
+    g = Game(monitor_on=False)
+    res, r = _run(g, tmp_path, monkeypatch)
+    assert res == {"ok": True, "via": "toggled_on", "detail": "measured"}
+    assert g.monitor_on and not g.options                 # Options closed again with Done
+
+
+def test_click_falls_back_to_the_label_when_the_measured_spot_is_off(tmp_path, monkeypatch):
+    """Different resolution/layout: the measured fraction isn't on the label's line; click just
+    left of the label instead (box at label x1 - 1.2 x height)."""
+    g = Game(monitor_on=False, box=(536, 180))
+    res, r = _run(g, tmp_path, monkeypatch, h={"waypoint_monitor_box": [0.9, 0.9]})
+    assert res["ok"] and res["detail"] == "label"
+
+
+def test_no_rows_after_click_puts_the_setting_back(tmp_path, monkeypatch):
+    """The row really isn't there (or the click hit something else): click again so the
+    setting is as found, log an anomaly."""
+    g = Game(monitor_on=True, row=False)
+    res, r = _run(g, tmp_path, monkeypatch)
+    assert not res["ok"] and g.monitor_on                 # toggled off, then back on
+    assert list((tmp_path / "data" / "live" / "anomalies").glob("*no_rows_after_toggle"))
+
+
+def test_options_without_misc_tab_closes_and_reports(tmp_path, monkeypatch):
+    g = Game(monitor_on=False)
+    g.boxes = lambda: []
+    res, r = _run(g, tmp_path, monkeypatch)
+    assert not res["ok"] and ("press", "ESC") in r.keys.log and not g.options
+
+
+def test_the_arrows_line_is_never_taken_for_the_monitor():
+    boxes = [("show arrows to waypoints onscreen", (0, 0, 10, 10))]
+    assert hm.monitor_label(boxes) is None
+    assert hm.monitor_label(boxes + [("onscreen waypoint monitor", (1, 1, 2, 2))]) == (1, 1, 2, 2)
+

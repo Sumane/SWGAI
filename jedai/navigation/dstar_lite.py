@@ -152,6 +152,14 @@ class DStarLite:
         self.prior_wall_cost = 100.0
         self._bump_n = {}                 # node -> bumps this session (shared with the navigator)
         self._walked = set()              # nodes walked this session: capped at bump_costs[1]
+        # 2 Dec (Marc): evidence instead of walls. When set (a MoveEvidence), every move is
+        # priced from what happened on it (fails / passes, by direction) plus vision's votes, and
+        # capped at the ceiling; nothing is ever impassable. See _evidence_cost.
+        self.evidence = None
+        self.ev = dict(w_fail=15.0, w_pass=30.0, w_vision_wall=1.0, w_vision_clear=1.0,
+                       per_unit=1.0, ceiling=30.0, vision_clear_step=0.6, vision_clear_floor=1.3,
+                       legacy_blocked=1.0, legacy_suspect=0.3, near_fail=10.0, beyond_ceiling=0.1,
+                       region=3.0, region_r=2)     # = config/settings.yaml planner.move_evidence
 
 
     # ------------------------------------------------------------------
@@ -330,8 +338,60 @@ class DStarLite:
             return cost
         return self.prior_wall_cost if state == BLOCKED else self.cost_suspect
 
+    def _evidence_cost(self, a, b) -> float:
+        """2 Dec: the price of the move a -> b from evidence (self.evidence set).
+
+        base:  walked (CLEAR) cost_clear; otherwise unexplored, made cheaper by vision's clear
+               votes (down to vision_clear_floor, never below a walked cell).
+        units: w_fail per failed try on this move (half for 45 deg off), minus w_pass per clean
+               pass (a quarter from other sides), plus w_vision_wall per wall vote, minus
+               w_vision_clear per clear vote, plus old BLOCKED / SUSPECT marks from before
+               evidence (legacy_*, as fails from every side).
+        price: base + per_unit * units when units > 0, the added part capped at `ceiling`
+               (in cost; the settings give it as metres of walked ground)."""
+        e = self.ev
+        st = self._state(b)
+        wall_v = clear_v = 0.0
+        if self.hints is not None and getattr(self.hints, "track_votes", False):
+            wall_v, clear_v = self.hints._votes.get(b, (0.0, 0.0))   # cached by VisionLayer.refresh
+        if st == CLEAR:
+            base = self.cost_clear
+        else:
+            base = self.cost_unexplored
+            if clear_v > 0:
+                base = max(e["vision_clear_floor"], base - e["vision_clear_step"] * clear_v)
+            base = max(self.cost_clear, base)
+        fails, passes = self.evidence.tally(a, b)
+        if st == BLOCKED:
+            fails += e["legacy_blocked"]
+        elif st == SUSPECT:
+            fails += e["legacy_suspect"]
+        units = (e["w_fail"] * fails - e["w_pass"] * passes
+                 + e["w_vision_wall"] * wall_v - e["w_vision_clear"] * clear_v)
+        if st == UNEXPLORED and e["near_fail"] > 0 and passes == 0 and self._next_to_failed(b):
+            units += e["near_fail"]          # walls are long: next to a failed move is probably more wall
+        extra = e["per_unit"] * units if units > 0 else 0.0
+        if extra > e["ceiling"]:             # never infinite; past the ceiling evidence counts at 10%
+            extra = e["ceiling"] + e["beyond_ceiling"] * (extra - e["ceiling"])
+        # 2 Dec: failures nearby add up, uncapped: one misread spot stays cheap to retry, a stretch
+        # of wall that has failed again and again becomes worse than walking round it
+        if e["region"] > 0 and passes < 1.0:
+            extra += e["region"] * self.evidence.near_failed(b, int(e["region_r"]))
+        cost = base + extra
+        cost += self._slow.get(b, 0.0)
+        if a[0] != b[0] and a[1] != b[1]:
+            return cost * math.sqrt(2)
+        return cost
+
+    def _next_to_failed(self, node) -> bool:
+        """A side neighbour has failed moves recorded into it (more fails than passes)."""
+        ev = self.evidence
+        return any(ev.failed((node[0] + dx, node[1] + dz)) for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+
     def _edge_cost(self, from_node, to_node) -> float:
         """Cost to move from from_node to to_node."""
+        if self.evidence is not None:
+            return self._evidence_cost(from_node, to_node)
         to_state = self._state(to_node)
         if self.bump_costs and to_state in (BLOCKED, SUSPECT):
             base = self._wall_cost(to_node, to_state)
@@ -517,7 +577,7 @@ class DStarLite:
         for node in nodes:
             if b is not None and not (b[0] <= node[0] <= b[1] and b[2] <= node[1] <= b[3]):
                 continue
-            if self._cell_states.get(node, UNEXPLORED) != UNEXPLORED:
+            if self.evidence is None and self._cell_states.get(node, UNEXPLORED) != UNEXPLORED:
                 continue                    # tested cells ignore hints: nothing to update
             # an edge's cost depends on the cell it enters, so the cells next to it change
             for nb in self._neighbours(node):
@@ -580,6 +640,13 @@ class DStarLite:
     def bumps_at(self, wx: float, wz: float) -> int:
         node = (world_to_cell(wx, self.resolution), world_to_cell(wz, self.resolution))
         return self._bump_n.get(node, 0)
+
+    def evidence_changed(self, node):
+        """New evidence on moves into node: reprice them."""
+        if self._goal is None or self._start is None:
+            return
+        self._update_around(node, r=1)
+        self._dirty = True
 
     def _update_around(self, node, r: int = 2):
         cx, cz = node

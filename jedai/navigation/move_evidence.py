@@ -1,0 +1,118 @@
+"""
+Move evidence (2 Dec 2026, Marc): the map no longer says "this cell is blocked". It records what
+actually happened when the bot tried to move from one D* cell into a neighbour, and the planner
+prices each move from that evidence every time it asks.
+
+  * a failed move (stuck, bump) counts against that move: the cell entered, in that direction.
+    Entering the same cell from another side is a different move (a doorway that is blocked at an
+    angle but open head-on). Neighbouring directions (45 deg off) get half of it.
+  * a clean pass (the bot was read in one cell, then in the next) counts for the move, and a
+    little for entering that cell from any side: it is not a solid wall.
+  * nothing fades and nothing is deleted: every record counts forever, more evidence outweighs
+    old evidence. Kept per planet in the nav database (table nav_moves).
+  * the planner caps the price of any move (the ceiling), so no amount of failures ever makes a
+    move impossible: the bot retries it once every way round costs more.
+
+Directions are the 8 neighbour steps, numbered 0..7 anticlockwise from +x (east):
+0 E, 1 NE, 2 N, 3 NW, 4 W, 5 SW, 6 S, 7 SE (N = +z).
+"""
+from __future__ import annotations
+
+import time
+
+STEP_DIR = {(1, 0): 0, (1, 1): 1, (0, 1): 2, (-1, 1): 3, (-1, 0): 4, (-1, -1): 5, (0, -1): 6, (1, -1): 7}
+
+
+def move_dir(a, b):
+    """Direction index of the step a -> b (neighbouring nodes), or None."""
+    return STEP_DIR.get((b[0] - a[0], b[1] - a[1]))
+
+
+def dir_steps(d1: int, d2: int) -> int:
+    """How many 45 deg steps apart two directions are (0..4)."""
+    k = abs(d1 - d2) % 8
+    return min(k, 8 - k)
+
+
+class MoveEvidence:
+    """Per planet + D* resolution: {target node: {direction: [fails, passes]}}."""
+
+    SCHEMA = """CREATE TABLE IF NOT EXISTS nav_moves (
+        planet TEXT NOT NULL, res REAL NOT NULL, tx INTEGER NOT NULL, tz INTEGER NOT NULL,
+        dir INTEGER NOT NULL, fails REAL NOT NULL DEFAULT 0, passes REAL NOT NULL DEFAULT 0,
+        updated_at REAL NOT NULL,
+        PRIMARY KEY (planet, res, tx, tz, dir))"""
+
+    def __init__(self, db, planet: str, res: float):
+        self.db, self.planet, self.res = db, planet, float(res)
+        self.moves: dict[tuple[int, int], dict[int, list[float]]] = {}
+        self._near: dict[tuple[tuple[int, int], int], int] = {}     # near_failed cache
+        with db._tx() as conn:
+            conn.execute(self.SCHEMA)
+            rows = conn.execute("SELECT tx, tz, dir, fails, passes FROM nav_moves WHERE planet = ? AND res = ?",
+                                (planet, self.res)).fetchall()
+        for tx, tz, d, f, p in rows:
+            self.moves.setdefault((int(tx), int(tz)), {})[int(d)] = [float(f), float(p)]
+
+    def _add(self, a, b, fails: float, passes: float) -> bool:
+        d = move_dir(a, b)
+        if d is None:
+            return False
+        rec = self.moves.setdefault(tuple(b), {}).setdefault(d, [0.0, 0.0])
+        rec[0] += fails
+        rec[1] += passes
+        self._near.clear()
+        with self.db._tx() as conn:
+            conn.execute("INSERT INTO nav_moves (planet, res, tx, tz, dir, fails, passes, updated_at) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(planet, res, tx, tz, dir) DO UPDATE SET "
+                         "fails = ?, passes = ?, updated_at = ?",
+                         (self.planet, self.res, b[0], b[1], d, rec[0], rec[1], time.time(),
+                          rec[0], rec[1], time.time()))
+        return True
+
+    def add_fail(self, a, b, weight: float = 1.0) -> bool:
+        """The bot tried to step from node a into neighbour b and couldn't."""
+        return self._add(a, b, weight, 0.0)
+
+    def add_pass(self, a, b, weight: float = 1.0) -> bool:
+        """The bot stepped from node a into neighbour b."""
+        return self._add(a, b, 0.0, weight)
+
+    def tally(self, a, b) -> tuple[float, float]:
+        """(fails, passes) that bear on the move a -> b, weighted by direction:
+        fails 1 / 0.5 / 0 for the same / 45 deg / wider direction; passes 1 / 0.5 / 0.25."""
+        recs = self.moves.get(tuple(b))
+        d = move_dir(a, b)
+        if not recs or d is None:
+            return 0.0, 0.0
+        fails = passes = 0.0
+        for k, (f, p) in recs.items():
+            s = dir_steps(k, d)
+            fails += f * (1.0 if s == 0 else 0.5 if s == 1 else 0.0)
+            passes += p * (1.0 if s == 0 else 0.5 if s == 1 else 0.25)
+        return fails, passes
+
+    def failed(self, node) -> bool:
+        """More fails than passes recorded into this cell, from any side."""
+        recs = self.moves.get(tuple(node))
+        return bool(recs) and sum(f for f, _p in recs.values()) > sum(p for _f, p in recs.values())
+
+    def near_failed(self, node, r: int = 2) -> int:
+        """How many OTHER cells within r (a (2r+1)^2 square) have failed: the region's evidence
+        that this is a long wall, not one misread spot."""
+        key = (tuple(node), r)
+        n = self._near.get(key)
+        if n is None:
+            n = 0
+            for dx in range(-r, r + 1):
+                for dz in range(-r, r + 1):
+                    if (dx or dz) and self.failed((node[0] + dx, node[1] + dz)):
+                        n += 1
+            self._near[key] = n
+        return n
+
+    def raw(self, b):
+        return {k: tuple(v) for k, v in self.moves.get(tuple(b), {}).items()}
+
+    def __len__(self):
+        return sum(len(v) for v in self.moves.values())

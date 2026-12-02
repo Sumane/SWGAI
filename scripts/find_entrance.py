@@ -91,8 +91,10 @@ def main():
     out = settings.path("debug_dir") / f"{time.strftime('%Y-%m-%d_%H%M%S')}_find_entrance.json"
     base_np = (runner.cfg.get("no_progress_s"), runner.cfg.get("no_progress_m"))
 
+    wp = {"waypoint_row_seen": None, "waypoint_monitor": None}
+
     def save(result):
-        out.write_text(json.dumps({"goal": goal, "result": result, "legs": log}, indent=1))
+        out.write_text(json.dumps({"goal": goal, "result": result, **wp, "legs": log}, indent=1))
 
     def drive(target, stop, limit_s, kind, **info):
         runner.cfg["no_progress_s"], runner.cfg["no_progress_m"] = limit_s, 3.0
@@ -125,11 +127,25 @@ def main():
     if cmd:
         # a waypoint on the goal, so the scans' arrow compass has a row it can trust (17:31 run:
         # 24 of 31 scans had no compass: the only route_goto row was a stale one elsewhere)
+        # 2 Dec: after a login the on-screen waypoint monitor was off and nothing noticed.
+        # Check the row shows; resend once; still nothing: switch the monitor on (Options > Misc).
         try:
-            runner.keys.chat(cmd.format(x=int(round(goal[0])), z=int(round(goal[1])), label="route_goto"))
-            time.sleep(1.5)
+            from jedai.harness.skills.hud_monitor import ensure_waypoint_monitor, wait_rows
+            line = cmd.format(x=int(round(goal[0])), z=int(round(goal[1])), label="route_goto")
+            runner.keys.chat(line)
+            seen = bool(wait_rows(runner, time.sleep, 4.0))
+            if not seen:
+                print("[entrance] no waypoint row on the monitor: sending /waypoint again")
+                runner.keys.chat(line)
+                seen = bool(wait_rows(runner, time.sleep, 4.0))
+            if not seen:
+                fix = ensure_waypoint_monitor(runner, settings, check_first=False)
+                wp["waypoint_monitor"] = fix
+                seen = bool(fix.get("ok"))
+                print(f"[entrance] waypoint monitor: {fix}")
+            wp["waypoint_row_seen"] = seen
         except Exception as e:  # noqa: BLE001
-            print(f"[entrance] couldn't set the goal waypoint: {e}")
+            print(f"[entrance] couldn't set or check the goal waypoint: {e}")
     try:
         if a.mode == "direct":
             for leg in range(a.max_legs):

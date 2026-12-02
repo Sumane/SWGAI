@@ -146,7 +146,50 @@ class Navigator:
     # ------------------------------------------------------------------
     # Grid marking
     # ------------------------------------------------------------------
-    def mark(self, wx, wz, state, replan_now=False):
+    def _evidence(self):
+        """The planner's MoveEvidence when evidence mode is on (2 Dec), else None."""
+        pl = getattr(self.r, "planner", None)
+        return getattr(pl, "evidence", None) if self.r.planner_active else None
+
+    def _node(self, wx, wz):
+        from .dstar_lite import world_to_cell
+        res = self.r.planner.resolution
+        return (world_to_cell(wx, res), world_to_cell(wz, res))
+
+    def _record_fail(self, wx, wz, state, from_pos):
+        """Evidence mode: the move from where the bot is towards (wx, wz) failed. Weight 1 for a
+        stuck (BLOCKED), less for a guess (SUSPECT: slide marks beside it)."""
+        ev = self._evidence()
+        src = from_pos if from_pos is not None else self._last_mark_pos
+        if ev is None or src is None:
+            return False
+        a, t = self._node(*src), self._node(wx, wz)
+        if a == t:
+            return False
+        step = (a[0] + (t[0] > a[0]) - (t[0] < a[0]), a[1] + (t[1] > a[1]) - (t[1] < a[1]))
+        w = 1.0 if state == BLOCKED else float(self.cfg.get("evidence_suspect_weight", 0.3))
+        if ev.add_fail(a, step, w):
+            self.r.planner.evidence_changed(step)
+            f, p = ev.tally(a, step)
+            self._ev("move_fail", frm=a, to=step, weight=w, fails=round(f, 2), passes=round(p, 2))
+            return True
+        return False
+
+    def _record_passes(self, points):
+        """Evidence mode: the bot was read moving through these points in order: every step
+        between neighbouring D* cells is a clean pass."""
+        ev = self._evidence()
+        if ev is None:
+            return
+        prev = None
+        for x, z in points:
+            n = self._node(x, z)
+            if prev is not None and n != prev and max(abs(n[0] - prev[0]), abs(n[1] - prev[1])) == 1:
+                if ev.add_pass(prev, n):
+                    self.r.planner.evidence_changed(n)
+            prev = n
+
+    def mark(self, wx, wz, state, replan_now=False, from_pos=None):
         """
         Record a cell in the map. Does nothing while mounted.
         replan_now: also replan immediately (planner.update_cell), otherwise the
@@ -165,6 +208,12 @@ class Navigator:
             # that CLEAR because "it's standing there" erased the wall every time.
             # A blocked cell is only cleared from its middle.
             return False
+        if state in (BLOCKED, SUSPECT) and self._evidence() is not None:
+            # 2 Dec (Marc): no walls. A failed move is evidence against that move only; the
+            # planner prices it (by direction, capped). Nothing is written to the cell.
+            if self.mounted:
+                return False
+            return self._record_fail(wx, wz, state, from_pos)
         if state in (BLOCKED, SUSPECT) and not (self.mounted and self.cfg.get("mounted_mapping", "clear_only") != "all"):
             self._ev("blocked" if state == BLOCKED else "suspect", cell=(wx, wz))
         if self.mounted:
@@ -376,6 +425,10 @@ class Navigator:
             if d >= self.cell:
                 if self._min_speed_since_mark >= self.cfg["stop_speed_ratio"]:
                     steps = max(1, int(d / self.cell))
+                    if not self.mounted:
+                        self._record_passes([(self._last_mark_pos[0] + (i / steps) * (pos[0] - self._last_mark_pos[0]),
+                                              self._last_mark_pos[1] + (i / steps) * (pos[1] - self._last_mark_pos[1]))
+                                             for i in range(steps + 1)])
                     for i in range(steps + 1):
                         t = i / steps
                         x = self._last_mark_pos[0] + t * (pos[0] - self._last_mark_pos[0])
@@ -1509,7 +1562,7 @@ class Navigator:
                       f"suspect, not blocked (a 2nd bump blocks it)")
                 self._ev("walked_suspect", cell=(target[0], target[1]), walked_min_ago=round(ago, 1))
         self._penalise(pos, target)
-        if self.mark(target[0], target[1], state, replan_now=True):
+        if self.mark(target[0], target[1], state, replan_now=True, from_pos=pos):
             word = "blocked" if state == BLOCKED else "suspect (1st bump)"
             print(f"\n[MAP] Couldn't get into {how} ({target[0]:.0f},{target[1]:.0f}): {word}, D* rerouting")
         elif self.mounted:
@@ -1524,7 +1577,7 @@ class Navigator:
                 ax, az = pos[0] + f[0] * k, pos[1] + f[1] * k
                 if self._cell_of(ax, az) != here:
                     break
-            if self._cell_of(ax, az) not in (here, tc) and self.mark(ax, az, state, replan_now=True):
+            if self._cell_of(ax, az) not in (here, tc) and self.mark(ax, az, state, replan_now=True, from_pos=pos):
                 print(f"[MAP] ...and the cell ahead ({ax:.0f},{az:.0f})")
 
     def _penalise(self, pos, target):
@@ -1541,7 +1594,7 @@ class Navigator:
             self.r.planner.add_penalty(*bump)
 
     def _finite_walls(self) -> bool:
-        return bool(self.cfg.get("bump_costs"))
+        return bool(self.cfg.get("bump_costs")) and self._evidence() is None
 
     def _session(self):
         return session_bumps(self.r.planet, getattr(self.r.planner, "resolution", None))

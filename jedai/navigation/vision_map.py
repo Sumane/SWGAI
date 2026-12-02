@@ -155,6 +155,41 @@ class VisionMapper:
         x, z = pos
         return self.layer.refresh(x - self.radius, z - self.radius, x + self.radius, z + self.radius)
 
+    # -- memory between runs (29 Nov, Marc: "it should always retain knowledge of where it has
+    #    been"). The voted wall map of a planet is saved after every leg and loaded at the next
+    #    one, so a second visit starts from everything the first one saw.
+    def save(self, path) -> int:
+        """Write the map (all tiles) to path (.npz). Returns the number of tiles."""
+        from pathlib import Path
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        arrays = {f"t{ti}_{tj}": t for (ti, tj), t in self.grid.tiles.items()}
+        tmp = path.with_name(path.name + ".tmp.npz")
+        np.savez_compressed(tmp, **arrays)
+        tmp.replace(path)
+        return len(arrays)
+
+    def load(self, path) -> int:
+        """Replace the map with the one saved at path (missing file: empty map). Returns tiles."""
+        from pathlib import Path
+
+        from .occupancy import TILE
+        self.grid.tiles = {}
+        self.layer._mult = {}
+        path = Path(path)
+        if not path.exists():
+            return 0
+        with np.load(path) as z:
+            for k in z.files:
+                ti, tj = (int(v) for v in k[1:].split("_"))
+                self.grid.tiles[(ti, tj)] = z[k].astype(np.float32).copy()
+        if self.grid.tiles:
+            span = TILE * self.grid.res
+            tis = [k[0] for k in self.grid.tiles]
+            tjs = [k[1] for k in self.grid.tiles]
+            self.layer.refresh(min(tis) * span, min(tjs) * span, (max(tis) + 1) * span, (max(tjs) + 1) * span)
+        return len(self.grid.tiles)
+
     def begin_scan(self):
         """Start collecting one scan's frames (voting maps only)."""
         self._scratch = OccupancyGrid(self._occ_cfg)

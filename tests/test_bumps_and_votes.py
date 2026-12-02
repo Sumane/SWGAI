@@ -391,3 +391,31 @@ def test_alignment_leaves_a_good_scan_alone_and_needs_a_map():
     assert vm.last_align["skipped"]                     # first scan: nothing to line up with
     _vote(vm, *_room_cells(res))
     assert vm.last_align["used"] is False               # already in place
+
+
+# -- memory between runs (29 Nov, Marc) ------------------------------------------------------
+
+def test_vision_map_is_kept_between_runs(tmp_path):
+    vm = _mapper()
+    wall = [(10, 0), (11, 0)]
+    for _ in range(3):
+        vm.begin_scan()
+        _frame(vm, hit_cells=wall)
+        vm.end_scan((0.0, 0.0))
+    before = vm.layer.multiplier((2, 0))
+    f = tmp_path / "vision_maps" / "corellia.npz"
+    assert vm.save(f) >= 1
+    fresh = _mapper()                               # the next run: a new mapper
+    assert fresh.layer.multiplier((2, 0)) == 1.0
+    assert fresh.load(f) >= 1
+    assert fresh.layer.multiplier((2, 0)) == before == 150
+    assert fresh.grid.logodds(10, 0)[0] == pytest.approx(vm.grid.logodds(10, 0)[0])
+    assert _mapper().load(tmp_path / "nope.npz") == 0   # no file yet: empty map, no error
+
+
+def test_settings_keep_memory():
+    from jedai.config import load_settings
+    s = load_settings(local_file="none.yaml")
+    assert s.nav.get("area_layers") is False        # boxed in no longer wipes an area
+    assert s.nav.get("prior_wall_cost") >= 1000     # remembered walls count
+    assert s.raw["vision"].get("memory") is True

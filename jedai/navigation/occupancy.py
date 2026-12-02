@@ -128,6 +128,13 @@ class OccupancyGrid:
         ii, jj = np.mgrid[i0:i0 + n, j0:j0 + n]
         return float(self.logodds(ii.ravel(), jj.ravel()).max())
 
+    def min_in(self, node, d_res: float) -> float:
+        """Smallest stored value inside one D* cell."""
+        n = max(1, int(round(d_res / self.res)))
+        i0, j0 = int(round(node[0] * d_res / self.res)), int(round(node[1] * d_res / self.res))
+        ii, jj = np.mgrid[i0:i0 + n, j0:j0 + n]
+        return float(self.logodds(ii.ravel(), jj.ravel()).min())
+
     def logodds(self, ci, cj) -> np.ndarray:
         ci, cj = np.atleast_1d(np.asarray(ci, np.int64)), np.atleast_1d(np.asarray(cj, np.int64))
         out = np.zeros(ci.shape, np.float32)
@@ -265,6 +272,12 @@ class VisionLayer:
         # the last tier whose votes the cell's strongest fine cell reaches. None = blocked_mult.
         self.wall_tiers = sorted([(float(v), float(m)) for v, m in wall_tiers]) if wall_tiers else None
         self._mult: dict[tuple[int, int], float] = {}
+        self.track_votes = False                 # 2 Dec: on with move evidence (refresh reports vote changes)
+        self._votes: dict[tuple[int, int], tuple[float, float]] = {}
+
+    def votes(self, node) -> tuple[float, float]:
+        """(wall votes, clear votes) for a D* cell: the strongest fine cell each way (2 Dec)."""
+        return max(0.0, self.grid.max_in(node, self.d_res)), max(0.0, -self.grid.min_in(node, self.d_res))
 
     def _wall_mult(self, node) -> float:
         if not self.wall_tiers:
@@ -296,6 +309,16 @@ class VisionLayer:
                     else:
                         self._mult[(ci, cj)] = m
                     changed.add((ci, cj))
+                if self.track_votes:
+                    # 2 Dec: the planner prices moves from the votes themselves, so a change in
+                    # votes is a change even when the tiered multiplier stays the same
+                    v = self.votes((ci, cj))
+                    if v != self._votes.get((ci, cj), (0.0, 0.0)):
+                        if v == (0.0, 0.0):
+                            self._votes.pop((ci, cj), None)
+                        else:
+                            self._votes[(ci, cj)] = v
+                        changed.add((ci, cj))
         return changed
 
     def expire(self, now=None) -> set:          # DepthHints API: nothing fades here
