@@ -54,8 +54,9 @@ def parts(pl, a, b):
         fails += e["legacy_blocked"]
     elif st == SUSPECT:
         fails += e["legacy_suspect"]
-    near = e["near_fail"] if (st == UNEXPLORED and e["near_fail"] > 0 and passes == 0 and pl._next_to_failed(b)) else 0.0
-    region = e["region"] * pl.evidence.near_failed(b, int(e["region_r"])) if (e["region"] > 0 and passes < 1.0) else 0.0
+    walked = st == CLEAR or lived > 0
+    near = e["near_fail"] if (not walked and st == UNEXPLORED and e["near_fail"] > 0 and passes == 0 and pl._next_to_failed(b)) else 0.0
+    region = e["region"] * pl.evidence.near_failed(b, int(e["region_r"])) if (e["region"] > 0 and passes < 1.0 and not walked) else 0.0
     return dict(cell=list(b), state=int(st) if st is not None else None, base=round(base, 2),
                 fails=round(fails, 2), passes=round(passes, 2), wall_votes=round(raw_wall, 2),
                 wall_counted=round(wall_v, 2), clear_votes=round(clear_v, 2), lived_in=round(lived, 2),

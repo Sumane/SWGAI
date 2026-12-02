@@ -322,3 +322,15 @@ def test_a_walked_door_is_open_whatever_the_scans_say(tmp_path):
     assert crossing and all(-2364 <= n[1] <= -2359 for n in crossing), crossing
     # a never-walked cell keeps its vision wall
     assert pl._evidence_cost((-65, -2370), (-64, -2370)) > pl.cost_unexplored + 25.0
+
+
+def test_walked_ground_is_not_priced_by_bumps_nearby(tmp_path):
+    """2 Dec 19:01 (why_route 18:16): a walked cell on the run-A route cost 10 because three
+    cells near it had failed (the region guess). Walked ground pays only for bumps INTO it."""
+    pl, _db = _planner(tmp_path)
+    for z in (-1, 1, 2):
+        _fail_into(pl, (3, z), (E,), 3)                      # wall bumps just beside the route
+    pl.evidence.add_pass((1, 0), (2, 0))                     # walked (2,0) heading east
+    assert pl._evidence_cost((2, 1), (2, 0)) == pytest.approx(pl.cost_unexplored)   # from the north: no guesses
+    assert pl._evidence_cost((0, 5), (1, 5)) == pytest.approx(pl.cost_unexplored)   # far away: nothing
+    assert pl._evidence_cost((2, 3), (3, 3)) > pl.cost_unexplored   # unwalked cell by the bumps: still dearer

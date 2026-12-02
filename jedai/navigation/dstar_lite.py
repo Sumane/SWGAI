@@ -352,9 +352,15 @@ class DStarLite:
         e = self.ev
         st = self._state(b)
         wall_v = clear_v = 0.0
+        # 2 Dec 19:01 (Marc: "when it gets to where its going, it should have updated those
+        # cells as clear, and has a perfectly plannable route"). A cell the bot has stood in is
+        # proven floor. why_route 18:16: walked cells on the run-A route cost 10-36 because the
+        # region / near-fail guesses ("walls are long, bumps nearby") were charged on them.
+        # Guesses and scans never price walked ground; only bumps into it, by direction, do.
+        walked = st == CLEAR or self.evidence.lived_in(b) > 0
         if self.hints is not None and getattr(self.hints, "track_votes", False):
             wall_v, clear_v = self.hints._votes.get(b, (0.0, 0.0))   # cached by VisionLayer.refresh
-            if wall_v > 0 and (st == CLEAR or self.evidence.lived_in(b) > 0):
+            if wall_v > 0 and walked:
                 # 2 Dec 17:41 run: the scans paint the Coronet west door (and the wall it is in)
                 # black; at 8 a vote the door cost as much as the wall, and D* went south along
                 # the building hunting for holes in the noisy line. The bot has walked through
@@ -382,7 +388,7 @@ class DStarLite:
         #   felt (bumps, minus clean passes): on top, never capped. Every bump into the same
         #     thing makes it dearer, until unseen ground anywhere is cheaper. Still finite.
         seen = e["w_vision_wall"] * wall_v - e["w_vision_clear"] * clear_v
-        if st == UNEXPLORED and e["near_fail"] > 0 and passes == 0 and self._next_to_failed(b):
+        if not walked and st == UNEXPLORED and e["near_fail"] > 0 and passes == 0 and self._next_to_failed(b):
             seen += e["near_fail"]           # walls are long: next to a failed move is probably more wall
         felt = e["w_fail"] * fails - e["w_pass"] * passes
         if felt < 0:                          # walked through more than it failed: walked ground
@@ -394,7 +400,7 @@ class DStarLite:
         extra += e["per_unit"] * felt
         # 2 Dec: failures nearby add up, uncapped: one misread spot stays cheap to retry, a stretch
         # of wall that has failed again and again becomes worse than walking round it
-        if e["region"] > 0 and passes < 1.0:
+        if e["region"] > 0 and passes < 1.0 and not walked:
             extra += e["region"] * self.evidence.near_failed(b, int(e["region_r"]))
         cost = base + extra
         cost += self._slow.get(b, 0.0)
