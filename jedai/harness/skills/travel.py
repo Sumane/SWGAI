@@ -230,17 +230,27 @@ class TravelTo(Skill):
         best = None
         pos = self._raw_pos()
         outcome = None
+        # 2 Dec 21:20 (replay on the 1 m map): the kiosk is surrounded by bumps (people bump the
+        # terminal itself), so D* aimed at the kiosk's own cell looked for the side with the
+        # fewest bumps - the north, through a wall it had failed at for 4 min - and ignored the
+        # walked approach along z -4713 (34 m, all walked). Aim at the nearest spot within reach
+        # of the terminal that the bot has actually stood on; the arrival check stays on the spot.
+        stand = self._standing_spot(spot, limit_m)
+        aim, stop = (stand, 1.5) if stand is not None else ((float(spot[0]), float(spot[1])), limit_m)
+        if stand is not None:
+            print(f"[travel] {why}: aiming at ({stand[0]:.1f},{stand[1]:.1f}), a walked spot "
+                  f"{math.hypot(stand[0] - spot[0], stand[1] - spot[1]):.1f} m from it")
         for leg in range(legs):
             if cmd:
                 try:
-                    self.runner.keys.chat(cmd.format(x=spot[0], z=spot[1], label="route_port"))
+                    self.runner.keys.chat(cmd.format(x=int(round(aim[0])), z=int(round(aim[1])), label="route_port"))
                     self.sleep(float(h.get("waypoint_settle_s", 1.5)))
                 except Exception as e:  # noqa: BLE001
                     print(f"[travel] waypoint for the {why} drive not set: {e}")
-            expect = math.hypot(spot[0] - pos[0], spot[1] - pos[1]) if pos else None
+            expect = math.hypot(aim[0] - pos[0], aim[1] - pos[1]) if pos else None
             try:
                 outcome = self.runner.navigate(target_name="route_port", expect_dist=expect,
-                                               target_xz=(float(spot[0]), float(spot[1])), stop_dist=limit_m)
+                                               target_xz=(float(aim[0]), float(aim[1])), stop_dist=stop)
             finally:
                 self.runner.keys.release_all()
             pos = self._raw_pos() or pos
@@ -254,6 +264,38 @@ class TravelTo(Skill):
                 break                                   # not getting closer
             best = d
         return pos, outcome
+
+    def _standing_spot(self, spot, limit_m):
+        """The centre of the cell within limit_m of spot that the bot has stood in (walked
+        record), nearest the spot; None if there is none or no planner record."""
+        pl = getattr(self.runner, "planner", None)
+        ev = getattr(pl, "evidence", None)
+        db = getattr(self.runner, "db", None)
+        if pl is None or (ev is None and db is None):
+            return None
+        from ...navigation.dstar_lite import world_to_cell
+        from ...navigation.grid_db import CLEAR
+        res = float(getattr(pl, "resolution", 1.0))
+        planet = getattr(pl, "planet", None) or getattr(self.runner, "planet", None)
+        k = int(math.ceil(limit_m / res)) + 1
+        cx0, cz0 = world_to_cell(spot[0], res), world_to_cell(spot[1], res)
+        best = None
+        for dx in range(-k, k + 1):
+            for dz in range(-k, k + 1):
+                n = (cx0 + dx, cz0 + dz)
+                x, z = (n[0] + 0.5) * res, (n[1] + 0.5) * res
+                d = math.hypot(x - spot[0], z - spot[1])
+                if d > limit_m or (best is not None and d >= best[0]):
+                    continue
+                walked = ev is not None and ev.lived_in(n) > 0
+                if not walked and db is not None and planet:
+                    try:
+                        walked = db.get_state(planet, x, z, int(res)) == CLEAR
+                    except Exception:  # noqa: BLE001
+                        walked = False
+                if walked:
+                    best = (d, (x, z))
+        return best[1] if best else None
 
     def _go_to(self, pos, spot, route, why, limit_m):
         """Stand within limit_m of `spot`: already there, a drive with the navigator (2 Dec),

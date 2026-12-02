@@ -2758,3 +2758,44 @@ def test_travel_drives_to_the_terminal_with_the_navigator(tmp_path):
     r.pos = (-140.0, -4719.0)
     pos, err = t._go_to(r.pos, (-95, -4710), [(-109, -4690), (-140, -4719), (-120, -4719)], "terminal", 5.0)
     assert walked and walked[0][0] == (-140, -4719)
+
+
+def test_travel_aims_at_a_walked_spot_by_the_terminal(tmp_path):
+    """2 Dec 21:20: aimed at the kiosk's own cell (ringed by bumps), D* took an unwalked way
+    round through a wall; aimed at the nearest spot within reach that the bot has stood on, it
+    walks the proven approach."""
+    import types
+    from jedai.harness.skills.travel import TravelTo
+    from jedai.navigation.dstar_lite import DStarLite
+    from jedai.navigation.grid_db import NavDatabase
+    from jedai.navigation.move_evidence import MoveEvidence
+    db = NavDatabase(str(tmp_path / "nav.db"), resolution=1)
+    pl = DStarLite(db, "corellia", resolution=1)
+    pl.evidence = MoveEvidence(db, "corellia", 1)
+    pl.evidence.add_pass((-100, -4713), (-99, -4713))        # stood at (-98.5, -4712.5)
+    pl.evidence.add_pass((-120, -4700), (-119, -4700))       # far away: not a candidate
+
+    class R:
+        def __init__(self):
+            self.pos, self.calls, self.typed = (-122.0, -4715.0), [], []
+            self.planner, self.db, self.planet = pl, db, "corellia"
+            self.keys = types.SimpleNamespace(chat=self.typed.append, release_all=lambda: None)
+            self.hud = types.SimpleNamespace(read_coords=lambda f: (self.pos[0], 28.0, self.pos[1]))
+            self.screen = types.SimpleNamespace(grab=lambda: None)
+
+        def navigate(self, target_name=None, expect_dist=None, target_xz=None, stop_dist=None):
+            self.calls.append((target_xz, stop_dist))
+            self.pos = target_xz
+            return "arrived"
+
+        def should_stop(self):
+            return False
+
+    r = R()
+    s = types.SimpleNamespace(raw={"harness": {"travel_drive": True, "waypoint_command": "/waypoint {x} {z} {label}"}},
+                              nav={})
+    t = TravelTo(r, s, sleep=lambda _: None, world_points={}, ports={})
+    assert t._standing_spot((-95, -4710), 5.0) == (-98.5, -4712.5)
+    pos, err = t._go_to(r.pos, (-95, -4710), None, "terminal", 5.0)
+    assert err is None and r.calls == [((-98.5, -4712.5), 1.5)]
+    assert t._standing_spot((-95, -4710), 3.0) is None       # nothing walked within 3 m: aim at the spot
