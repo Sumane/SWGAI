@@ -2719,3 +2719,42 @@ def test_outcome_sees_a_pickup_without_the_word_to_or_a_first_distance():
     npc.runner = type("R", (), {"chat_since": lambda self, m: ['"why are you still here? go deliver that item"']})()
     npc.panel_dist = lambda title, reads=3: None
     assert npc._outcome("important policy speech", None, 0)["result"] == "picked_up"
+
+
+def test_travel_drives_to_the_terminal_with_the_navigator(tmp_path):
+    """2 Dec 20:28 (Marc): the walk to the Coronet ticket terminal was a blind replay of a
+    22 Nov recorded track, straight into the block inside the west door. With travel_drive on,
+    _go_to drives there with runner.navigate (D*, the walked/bumped record); the recorded walk
+    is only the fallback from where the drive stops short."""
+    import types
+    from jedai.harness.skills.travel import TravelTo
+
+    class R:
+        def __init__(self):
+            self.pos, self.calls, self.typed = (-140.0, -4719.0), [], []
+            self.keys = types.SimpleNamespace(chat=self.typed.append, release_all=lambda: None)
+            self.hud = types.SimpleNamespace(read_coords=lambda f: (self.pos[0], 28.0, self.pos[1]))
+            self.screen = types.SimpleNamespace(grab=lambda: None)
+
+        def navigate(self, target_name=None, expect_dist=None, target_xz=None, stop_dist=None):
+            self.calls.append((target_xz, stop_dist))
+            self.pos = (target_xz[0] - 2.0, target_xz[1])
+            return "arrived"
+
+        def should_stop(self):
+            return False
+
+    r = R()
+    s = types.SimpleNamespace(raw={"harness": {"travel_drive": True, "waypoint_command": "/waypoint {x} {z} {label}"}},
+                              nav={})
+    t = TravelTo(r, s, sleep=lambda _: None, world_points={}, ports={})
+    walked = []
+    t._walk = lambda pts, why: walked.append(pts) or ("arrived", {"pos": pts[-1]})
+    pos, err = t._go_to(r.pos, (-95, -4710), [(-109, -4690), (-140, -4719), (-120, -4719)], "terminal", 5.0)
+    assert err is None and r.calls == [((-95.0, -4710.0), 5.0)] and walked == []
+    assert r.typed == ["/waypoint -95 -4710 route_port"]
+    # the drive stops short: the recorded walk takes over from the nearest point on it
+    r.navigate = lambda **kw: "no_progress"
+    r.pos = (-140.0, -4719.0)
+    pos, err = t._go_to(r.pos, (-95, -4710), [(-109, -4690), (-140, -4719), (-120, -4719)], "terminal", 5.0)
+    assert walked and walked[0][0] == (-140, -4719)

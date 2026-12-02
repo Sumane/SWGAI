@@ -454,6 +454,9 @@ harness:
   mission_min_payment: 0
   mission_target_name: mission # opened with "/tar <this>" + "/ui action defaultAction"; empty = double-click only
   shuttle_wait_s: 420          # travel_to: keep trying /boardShuttle this long (shuttles land every few minutes)
+  travel_drive: true           # 2 Dec 20:28 (Marc): walk to the ticket terminal / pad with the navigator (D*, the
+                               #   walked/bumped record, vision), not a blind replay of a recorded track; the
+                               #   recorded walk is only the fallback from where a drive stops short
   clean_waypoints_every: 1                       # badge trips between datapad clean-ups; 0 = off
   verify_badges: true      # only count a badge when a new "badge" line shows in chat
   badge_message_wait_s: 2.5

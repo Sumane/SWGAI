@@ -218,13 +218,70 @@ class TravelTo(Skill):
         print(f"[travel] walk to {why}: {outcome} at {info.get('pos')}")
         return outcome, info
 
+    def _drive(self, spot, limit_m, why, legs=3):
+        """2 Dec 20:28 (Marc, watching the Coronet terminal walk hit walls): the walk to a
+        terminal or pad used to be a blind replay of a recorded track (RouteFollower: no D*, no
+        map, no bump memory) - the 22 Nov Coronet track starts in the NE alcove and runs east
+        along z -4719 straight through the block inside the west door. Drive there with the
+        navigator instead, like every other walk: D* over the walked / bumped record, vision,
+        stuck handling. Up to `legs` drives while each gets closer. Returns (pos, outcome)."""
+        h = self.settings.raw.get("harness", {})
+        cmd = h.get("waypoint_command")
+        best = None
+        pos = self._raw_pos()
+        outcome = None
+        for leg in range(legs):
+            if cmd:
+                try:
+                    self.runner.keys.chat(cmd.format(x=spot[0], z=spot[1], label="route_port"))
+                    self.sleep(float(h.get("waypoint_settle_s", 1.5)))
+                except Exception as e:  # noqa: BLE001
+                    print(f"[travel] waypoint for the {why} drive not set: {e}")
+            expect = math.hypot(spot[0] - pos[0], spot[1] - pos[1]) if pos else None
+            try:
+                outcome = self.runner.navigate(target_name="route_port", expect_dist=expect,
+                                               target_xz=(float(spot[0]), float(spot[1])), stop_dist=limit_m)
+            finally:
+                self.runner.keys.release_all()
+            pos = self._raw_pos() or pos
+            d = math.hypot(spot[0] - pos[0], spot[1] - pos[1]) if pos else None
+            print(f"[travel] drive {leg + 1} to the {why}: {outcome}, {d if d is None else round(d, 1)} m left")
+            if d is not None and d <= limit_m:
+                return pos, "arrived"
+            if outcome == "stopped" or self.runner.should_stop():
+                return pos, outcome
+            if d is None or (best is not None and d >= best - 2.0):
+                break                                   # not getting closer
+            best = d
+        return pos, outcome
+
     def _go_to(self, pos, spot, route, why, limit_m):
-        """Stand within limit_m of `spot`: already there, a recorded walk, or a short straight line."""
+        """Stand within limit_m of `spot`: already there, a drive with the navigator (2 Dec),
+        then a recorded walk or a short straight line if the drive didn't get there."""
         if spot is None:
             return pos, None
         d = math.hypot(spot[0] - pos[0], spot[1] - pos[1])
         if d <= limit_m:
             return pos, None
+        h = self.settings.raw.get("harness", {})
+        if h.get("travel_drive", False) and hasattr(self.runner, "navigate"):
+            try:
+                new, outcome = self._drive(spot, limit_m, why)
+            except Exception as e:  # noqa: BLE001
+                new, outcome = pos, f"crashed: {e}"
+            if new is not None:
+                pos = new
+            if outcome == "arrived":
+                return pos, None
+            if outcome == "stopped" or self.runner.should_stop():
+                return pos, f"{why}_stopped"
+            d = math.hypot(spot[0] - pos[0], spot[1] - pos[1])
+            if d <= limit_m:
+                return pos, None
+            print(f"[travel] the drive to the {why} ended {d:.0f} m short ({outcome}): "
+                  f"{'the recorded walk' if route else 'a straight walk'} from here")
+            route = route[min(range(len(route)), key=lambda i: math.hypot(route[i][0] - pos[0],
+                                                                         route[i][1] - pos[1])):] if route else route
         if route:
             outcome, info = self._walk(list(route) + [spot], why)
         elif d <= 40:
