@@ -354,6 +354,13 @@ class DStarLite:
         wall_v = clear_v = 0.0
         if self.hints is not None and getattr(self.hints, "track_votes", False):
             wall_v, clear_v = self.hints._votes.get(b, (0.0, 0.0))   # cached by VisionLayer.refresh
+            if wall_v > 0 and (st == CLEAR or self.evidence.lived_in(b) > 0):
+                # 2 Dec 17:41 run: the scans paint the Coronet west door (and the wall it is in)
+                # black; at 8 a vote the door cost as much as the wall, and D* went south along
+                # the building hunting for holes in the noisy line. The bot has walked through
+                # that door a dozen times: a cell it has stood in is not a wall, whatever a
+                # scan says. Vision walls only count where the bot has never been.
+                wall_v = 0.0
         if st == CLEAR:
             base = self.cost_clear
         else:
@@ -366,13 +373,25 @@ class DStarLite:
             fails += e["legacy_blocked"]
         elif st == SUSPECT:
             fails += e["legacy_suspect"]
-        units = (e["w_fail"] * fails - e["w_pass"] * passes
-                 + e["w_vision_wall"] * wall_v - e["w_vision_clear"] * clear_v)
+        # 2 Dec 18:03 (Marc: "multiple scans of the same wall ... keep walking towards that same
+        # wall?"): seen and felt evidence used to share one ceiling. A wall seen by 4 scans
+        # (32 units) was already at it, so a bump there added 1.5 instead of 15: 17:41 run,
+        # 3 bumps on the same move at (-127,-4758) changed its price by ~2. Now:
+        #   seen (scans, near-fail guesses): capped at the ceiling, so what it only SAW never
+        #     costs more than ceiling_m of detour (a misread door is retried, not circled);
+        #   felt (bumps, minus clean passes): on top, never capped. Every bump into the same
+        #     thing makes it dearer, until unseen ground anywhere is cheaper. Still finite.
+        seen = e["w_vision_wall"] * wall_v - e["w_vision_clear"] * clear_v
         if st == UNEXPLORED and e["near_fail"] > 0 and passes == 0 and self._next_to_failed(b):
-            units += e["near_fail"]          # walls are long: next to a failed move is probably more wall
-        extra = e["per_unit"] * units if units > 0 else 0.0
-        if extra > e["ceiling"]:             # never infinite; past the ceiling evidence counts at 10%
+            seen += e["near_fail"]           # walls are long: next to a failed move is probably more wall
+        felt = e["w_fail"] * fails - e["w_pass"] * passes
+        if felt < 0:                          # walked through more than it failed: walked ground
+            seen += felt                      #   outweighs what the scans say there
+            felt = 0.0
+        extra = e["per_unit"] * seen if seen > 0 else 0.0
+        if extra > e["ceiling"]:             # past the ceiling, seen evidence counts at 10%
             extra = e["ceiling"] + e["beyond_ceiling"] * (extra - e["ceiling"])
+        extra += e["per_unit"] * felt
         # 2 Dec: failures nearby add up, uncapped: one misread spot stays cheap to retry, a stretch
         # of wall that has failed again and again becomes worse than walking round it
         if e["region"] > 0 and passes < 1.0:

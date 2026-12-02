@@ -100,24 +100,46 @@ def test_a_close_way_round_beats_retrying_the_failed_entrance(tmp_path):
     assert _corridor(pl, gap_z=2) == [(0, 2)]                # 4 m away: go round
 
 
-def test_a_far_way_round_loses_to_retrying_within_the_ceiling(tmp_path):
+def test_a_far_way_round_loses_to_retrying_a_door_bumped_once(tmp_path):
     pl, _ = _planner(tmp_path)
-    assert _corridor(pl, gap_z=30) == [(0, 0)]               # 60 m away: retry the door
+    assert _corridor(pl, gap_z=30, exit_fails=1) == [(0, 0)]  # one bump, 60 m away: retry the door
+
+
+def test_bumping_the_same_thing_again_and_again_sends_it_round(tmp_path):
+    """2 Dec 18:03 (Marc): bumps never stop adding up, so each one pushes it further round.
+    Gap 40 m to the side: one bump, retry the door; three, go round; five: even 60 m."""
+    for fails, gap, way in ((1, 20, (0, 0)), (3, 20, (0, 20)), (5, 30, (0, 30))):
+        (tmp_path / str(fails)).mkdir()
+        pl, _ = _planner(tmp_path / str(fails))
+        assert _corridor(pl, gap_z=gap, exit_fails=fails) == [way], (fails, gap)
+
+
+def test_every_bump_adds_even_on_a_wall_the_scans_maxed_out(tmp_path):
+    pl, _ = _planner(tmp_path)
+    pl.hints = _Votes()
+    a, b = (0, 0), (1, 0)
+    pl.hints._votes[b] = (4.0, 0.0)                          # seen as wall by 4+ scans
+    prev = pl._evidence_cost(a, b)
+    for _ in range(4):
+        pl.evidence.add_fail(a, b)
+        now = pl._evidence_cost(a, b)
+        assert now >= prev + pl.ev["w_fail"] - 1e-6          # the full 15 every time
+        prev = now
+    assert math.isfinite(prev)
 
 
 def test_the_ceiling_is_set_in_metres(tmp_path):
-    """ceiling_m 30 of walked ground at 2 m cells, cost_clear 1 -> 15; more fails past it add 10%."""
-    pl, _ = _planner(tmp_path, ceiling=15.0, w_fail=5.0)
+    """The ceiling caps what the scans SAW (ceiling_m of walked ground -> cost; past it 10%);
+    bumps add on top of it, uncapped (2 Dec 18:03)."""
+    pl, _ = _planner(tmp_path, ceiling=15.0, w_vision_wall=5.0)
+    pl.hints = _Votes()
     a, b = (0, 0), (1, 0)
-    for _ in range(3):
-        pl.evidence.add_fail(a, b)
-    three = pl._evidence_cost(a, b)
-    assert three == pytest.approx(pl.cost_unexplored + 15.0)
-    for _ in range(7):
-        pl.evidence.add_fail(a, b)
-    ten = pl._evidence_cost(a, b)
-    assert ten == pytest.approx(pl.cost_unexplored + 15.0 + 0.1 * 35.0)
-    assert math.isfinite(ten)
+    pl.hints._votes[b] = (3.0, 0.0)
+    assert pl._evidence_cost(a, b) == pytest.approx(pl.cost_unexplored + 15.0)
+    pl.hints._votes[b] = (4.0, 0.0)
+    assert pl._evidence_cost(a, b) == pytest.approx(pl.cost_unexplored + 15.0 + 0.1 * 5.0)
+    pl.evidence.add_fail(a, b)
+    assert pl._evidence_cost(a, b) == pytest.approx(pl.cost_unexplored + 15.5 + pl.ev["w_fail"])
 
 
 class _Votes:
@@ -275,3 +297,28 @@ def test_one_stuck_is_one_unit_of_evidence(tmp_path):
     nav._fail_share = 1.0
     total = sum(f for node in ev.moves for f, _p in ev.moves[node].values())
     assert total == pytest.approx(1.0)
+
+
+def test_a_walked_door_is_open_whatever_the_scans_say(tmp_path):
+    """2 Dec 17:41: the scans had voted the west door as wall, like the thick band of wall it
+    is in; at 8 a vote D* left the door (walked a dozen times) and went south along the
+    building looking for holes in the noisy wall line. Wall votes don't count in a cell the
+    bot has stood in, from whatever side it came."""
+    pl, _db = _planner(tmp_path)
+    pl.hints = _Votes()
+    for x in range(-68, -63):                                # a 10 m band seen as wall
+        for z in range(-2400, -2330):
+            pl.hints._votes[(x, z)] = (4.0, 0.0)
+    for x in range(-68, -63):                                # one speckle gap further south
+        for z in (-2380, -2381):
+            pl.hints._votes[(x, z)] = (0.0, 0.0)
+    for x in range(-69, -62):                                # walked in along one row, heading east
+        pl.evidence.add_pass((x - 1, -2363), (x, -2363))
+    pl.set_goal(*_w((-55, -2362)))
+    pl.set_start(*_w((-72, -2360)))
+    pl.initialise()
+    nodes = _nodes(pl.get_planned_path(max_steps=80))
+    crossing = [n for n in nodes if n[0] == -64]
+    assert crossing and all(-2364 <= n[1] <= -2359 for n in crossing), crossing
+    # a never-walked cell keeps its vision wall
+    assert pl._evidence_cost((-65, -2370), (-64, -2370)) > pl.cost_unexplored + 25.0

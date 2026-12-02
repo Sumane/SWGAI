@@ -253,7 +253,9 @@ planner:
                                 #   a clear 1 m block fits (doorways, fit_m) carry no wall votes.
     w_vision_clear: 1.0         # units taken off per scan that saw it clear (vision < contact)
     per_unit: 1.0               # cost per unit (cost_clear 1.0 = one 2 m cell of walked ground)
-    ceiling_m: 60               # most one move can cost extra, as metres of walked ground (= 30 here)
+    ceiling_m: 60               # most what the SCANS saw can add to one move, as metres of walked ground
+                                #   (= 30 here). Bumps add on top, never capped (2 Dec 18:03): every
+                                #   bump into the same thing makes it dearer. Still never infinite.
     vision_clear_step: 0.6      # unexplored cell 3.0, minus this per clear vote ...
     vision_clear_floor: 1.3     # ... down to this (a walked cell, 1.0, stays cheapest)
     legacy_blocked: 1.0         # BLOCKED marks from before 2 Dec count as this many fails from every side
