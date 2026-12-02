@@ -19,7 +19,7 @@ from ..perception.screen import Screen
 from ..perception.text import fuzzy_match, repair_extra_digit
 from .depth_hints import DepthHints
 from .dstar_lite import DStarLite
-from .grid_db import CLEAR, NavDatabase
+from .grid_db import BLOCKED, CLEAR, NavDatabase
 from .navigator import Navigator
 from .reading_filter import DistanceGate, MotionGate
 from .recorder import RunRecorder
@@ -1480,6 +1480,22 @@ class NavigationRunner:
             return True
         return False
 
+    def _dstar_heads_for_goal(self, pos, goal, max_deg=35.0) -> bool:
+        """D*'s route, 4+ m out, points within max_deg of the straight line to the goal."""
+        try:
+            if pos is None or goal is None:
+                return True
+            pts = self.planner.get_planned_path(max_steps=8)
+            if not pts:
+                return True
+            far = next((q for q in pts if math.hypot(q[0] - pos[0], q[1] - pos[1]) >= 4.0), pts[-1])
+            a = math.atan2(far[1] - pos[1], far[0] - pos[0])
+            b = math.atan2(goal[1] - pos[1], goal[0] - pos[0])
+            d = abs((a - b + math.pi) % (2 * math.pi) - math.pi)
+            return math.degrees(d) <= float(max_deg)
+        except Exception:  # noqa: BLE001
+            return True
+
     def _look_then_move(self, pos) -> bool:
         """
         Marc, 28 Nov: "scan, plan a course, move to its visual limit, scan again, repeat. I don't
@@ -1930,10 +1946,22 @@ class NavigationRunner:
             now = time.time()
             if not self._approaching or dist < self._approach_best:
                 self._approach_best, self._approach_t = dist, now
-            if self._approaching and now - self._approach_t > 20:
-                # not getting closer (something in the way): hand back to D* for a while
+            if self._approaching and now - self._approach_t > float(c.get("approach_stall_s", 6)):
+                # not getting closer (something in the way): hand back to D* for a while.
+                # 2 Dec run (west door): 20 s here, 4 times, face flat on the same wall, and
+                # nothing recorded - D* drove straight back into the approach. Now 6 s, and
+                # the stall is a failed move towards the goal, like any stuck.
                 self._approach_off_until = now + 30
                 self._approaching = False
+                try:
+                    g = nav._goal_xy
+                    if g is not None and pos is not None:
+                        gx, gz = g[0] - pos[0], g[1] - pos[1]
+                        n = math.hypot(gx, gz) or 1.0
+                        if nav._record_fail(pos[0] + 2.0 * gx / n, pos[1] + 2.0 * gz / n, BLOCKED, (pos[0], pos[1])):
+                            self.rec.event("approach_stalled", pos=list(pos), secs=round(now - self._approach_t, 1))
+                except Exception as e:  # noqa: BLE001
+                    print(f"[approach] stall not recorded: {e}")
                 k.key_down("FORWARD")
                 nav.hold_stuck(2.0)
             # 16 Nov (Marc): approach mode steers by the arrow, straight at the target, so it walked
@@ -1946,6 +1974,12 @@ class NavigationRunner:
                     cost_m = self.planner.path_cost() * nav.cell
                     if cost_m == cost_m and cost_m < 1e8:
                         straight = cost_m <= c.get("approach_max_detour", 1.4) * dist + 6
+                    # 2 Dec: a short route isn't a straight one. D* was going round the wall's
+                    # end (13 m to go, route ~20 m: "short enough") while the approach walked
+                    # the arrow into the wall. Approach only when D* itself heads at the goal.
+                    if straight and not self._dstar_heads_for_goal(pos, nav._goal_xy,
+                                                                   c.get("approach_max_deg", 35)):
+                        straight = False
             except Exception:
                 pass
             if self._approaching and not straight:

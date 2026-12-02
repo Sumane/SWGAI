@@ -154,3 +154,29 @@ def test_direct_mode_keeps_trying_then_gives_up(tmp_path, monkeypatch):
     assert out["result"] == "gave up"
     assert len(out["legs"]) == 4 and all(l["kind"] == "probe" for l in out["legs"])
     assert [l["leg"] for l in out["legs"]] == [0, 1, 2, 3]
+
+
+def test_cleans_the_bots_waypoints_before_setting_its_own(tmp_path, monkeypatch):
+    """2 Dec (Marc): find_entrance runs piled up route_goto waypoints. It cleans first."""
+    import json
+
+    from jedai.harness.skills import datapad
+    order = []
+    Base = _fake_runner((-40.0, 3.0), "E")
+
+    class WithKeys(Base):
+        def __init__(self, settings):
+            super().__init__(settings)
+            self.keys = types.SimpleNamespace(chat=lambda line: order.append(("chat", line)))
+            self.hud = types.SimpleNamespace(waypoints=lambda f, s: [types.SimpleNamespace(name="route_goto")])
+            self.screen = types.SimpleNamespace(grab=lambda: None)
+
+    def fake_clean(self, state, **k):
+        order.append(("clean",))
+        return datapad.Result("ok", "cleaned", {"deleted": ["route_goto"]})
+    monkeypatch.setattr(datapad.CleanWaypoints, "run", fake_clean)
+    _load_fe(monkeypatch, tmp_path, WithKeys, ["0", "0", "--stop", "3"])
+    assert order[0] == ("clean",)
+    assert order[1][0] == "chat" and order[1][1].startswith("/waypoint 0 0 route_goto")
+    out = json.loads(next(tmp_path.glob("*_find_entrance.json")).read_text())
+    assert out["cleaned"]["deleted"] == ["route_goto"] and out["waypoint_row_seen"] is True

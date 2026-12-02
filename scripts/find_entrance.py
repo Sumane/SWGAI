@@ -124,6 +124,17 @@ def main():
     time.sleep(5)
     result = "gave up"
     cmd = (settings.raw.get("harness", {}) or {}).get("waypoint_command")
+    # 2 Dec (Marc): runs were piling up route_goto waypoints. Like every go.py run, start clean:
+    # delete the bot's own waypoints (bot_/route_/badge_ prefixes only; Marc's are left alone)
+    # before setting this run's.
+    try:
+        from jedai.harness.skills.datapad import CleanWaypoints
+        cw = CleanWaypoints(runner, settings).run(None)
+        wp["cleaned"] = {"status": cw.status, "reason": cw.reason,
+                         "deleted": (cw.data or {}).get("deleted")}
+        print(f"[entrance] clean_waypoints: {cw.status} {cw.reason} {(cw.data or {}).get('deleted', '')}")
+    except Exception as e:  # noqa: BLE001
+        print(f"[entrance] clean_waypoints failed: {e}")
     if cmd:
         # a waypoint on the goal, so the scans' arrow compass has a row it can trust (17:31 run:
         # 24 of 31 scans had no compass: the only route_goto row was a stale one elsewhere)

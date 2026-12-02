@@ -161,6 +161,7 @@ def main():
                 runner.keys.chat(h["waypoint_command"].format(x=pos[0], z=pos[1], label="bot_wpcheck"))
                 time.sleep(1.5)
                 res = f"waypoint monitor: {ensure_waypoint_monitor(runner, settings)}"
+                chain.clean_waypoints("remove the monitor check's bot_wpcheck")   # don't leave it piling up
         elif a.goal == "goto":
             res = chain.go_to(a.x, a.z, "route_goto", stop=a.stop,
                               mount_over_m=float("inf") if a.walk else 150.0)

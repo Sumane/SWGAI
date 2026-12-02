@@ -142,8 +142,10 @@ def test_contact_outweighs_vision(tmp_path):
     pl.evidence.add_fail(a, b)
     assert pl._evidence_cost(a, b) > one_fail
     two_fails = pl._evidence_cost(a, b)
-    pl.evidence.add_pass((1, -1), b)                         # got in from the south once
-    assert pl._evidence_cost(a, b) < two_fails               # that counts a little from here too
+    pl.evidence.add_pass((1, -1), b)                         # got in from the south once:
+    assert pl._evidence_cost(a, b) == two_fails              # says nothing about the east side (2 Dec)
+    pl.evidence.add_pass((0, -1), b)                         # got in heading NE: 45 deg off, counts half
+    assert pl._evidence_cost(a, b) < two_fails
     # vision's wall votes are a nudge, not a wall
     pl.hints._votes[(9, 9)] = (4.0, 0.0)
     assert pl._evidence_cost((8, 9), (9, 9)) == pytest.approx(pl.cost_unexplored + 4.0)
@@ -219,3 +221,34 @@ def test_walking_records_clean_passes(tmp_path):
     nav.mark_clear_interpolated((7.0, 1.0), 1.0, now=12.0)                 # 3 cells east
     ev = r.planner.evidence
     assert ev.raw((1, 0)) == {0: (0.0, 1.0)} and ev.raw((2, 0)) == {0: (0.0, 1.0)} and ev.raw((3, 0)) == {0: (0.0, 1.0)}
+
+
+def test_sliding_along_a_wall_is_no_evidence_for_walking_through_it(tmp_path):
+    """2 Dec run (west door): 30 north/south slides inside the cell it kept failing to cross
+    eastwards outweighed the east fails. Passes 90+ deg off count nothing."""
+    pl, _db = _planner(tmp_path)
+    ev = pl.evidence
+    c = (-61, -2361)
+    for _ in range(20):
+        ev.add_pass((c[0], c[1] - 1), c)                    # north into it
+        ev.add_pass((c[0], c[1] + 1), c)                    # south into it
+    ev.add_fail((c[0] - 1, c[1]), c)                        # east into it: stuck
+    assert ev.tally((c[0] - 1, c[1]), c) == (1.0, 0.0)
+    f, p = ev.tally((c[0] - 1, c[1] - 1), c)                # NE into it: half of N's passes
+    assert p == 10.0 and f == 0.5
+
+
+def test_a_stuck_inside_a_cell_it_has_stood_in_blames_the_next_cell_too(tmp_path):
+    """The bot's centre gets into the cell ahead before its body hits the wall: if it has
+    stood in that cell, the same move one further on failed too."""
+    nav, r = _nav(tmp_path)
+    ev = r.planner.evidence
+    ev.add_pass((2, 1), (2, 0))                             # it has stood in (2, 0)
+    nav.mark(5.0, 1.0, BLOCKED, replan_now=True, from_pos=(3.0, 1.0))
+    assert ev.raw((2, 0))[0][0] == 1.0                      # (1,0) -> (2,0) east
+    assert ev.raw((3, 0)) == {0: (1.0, 0.0)}                # and (2,0) -> (3,0) east
+    lived = [f for k, f in r.events if k == "move_fail" and f.get("why") == "lived_in"]
+    assert lived and lived[0]["to"] == (3, 0)
+    # a cell never stood in: only the one move
+    nav.mark(1.0, 9.0, BLOCKED, from_pos=(1.0, 7.0))
+    assert ev.raw((0, 5)) == {} and ev.raw((0, 4)) == {2: (1.0, 0.0)}

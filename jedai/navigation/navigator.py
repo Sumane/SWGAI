@@ -172,6 +172,16 @@ class Navigator:
             self.r.planner.evidence_changed(step)
             f, p = ev.tally(a, step)
             self._ev("move_fail", frm=a, to=step, weight=w, fails=round(f, 2), passes=round(p, 2))
+            # 2 Dec (west door): the bot's centre gets into the cell ahead before its body meets
+            # the wall, so the wall is in the cell after it. If the bot has stood in the cell
+            # ahead, the same move one cell further on failed too.
+            if ev.lived_in(step) >= float(self.cfg.get("evidence_lived_in", 1.0)):
+                beyond = (2 * step[0] - a[0], 2 * step[1] - a[1])
+                if ev.add_fail(step, beyond, w):
+                    self.r.planner.evidence_changed(beyond)
+                    f2, p2 = ev.tally(step, beyond)
+                    self._ev("move_fail", frm=step, to=beyond, weight=w, fails=round(f2, 2),
+                             passes=round(p2, 2), why="lived_in")
             return True
         return False
 

@@ -89,6 +89,8 @@ navigation:
   final_creep_dist_on_foot: 0   # on foot: no stop-start creeping at the end
   approach_dist_on_foot: 30     # on foot, closer than this: turn on the spot to the arrow, then step (0 = off)
   approach_max_detour: 1.4      # ...but only if D*'s route is no more than this x the straight line; else D* keeps driving (16 Nov)
+  approach_max_deg: 35          # ...and D*'s route (4 m out) heads within this of the goal (2 Dec: it walked into a wall D* was going round)
+  approach_stall_s: 6           # no closer for this long: a failed move towards the goal, D* drives (was 20 s, 2 Dec)
   verify_readings: 5            # consecutive close readings = arrived
   final_creep_dist: 20          # metres: pulse forward instead of holding
   creep_pulse_on: 0.8
@@ -370,9 +372,11 @@ vision:
     spin_rate_scale: 1.022      # 28 Nov 22:07, 19 loop closures: a ~366 deg key-time spin is really ~374
                                 #   (+7 to +9 each), so a long hold turns ~42.9 deg/s, not 42 (taps keep 42)
     step_mode: true             # Marc 28 Nov: look, then move. On a leash from the last scan: stop and scan
-    step_m: 8                   #   again after step_m, or when D*'s next edge_ahead_m runs into ground no
+    step_m: 16                  #   again after step_m, or when D*'s next edge_ahead_m runs into ground no
     edge_ahead_m: 4             #   scan has seen. Only still scans map (map_while_moving false): the
     map_while_moving: false     #   walking heading is the noisy visual turn.
+                                #   2 Dec: 8 -> 16. West-door run: 15 scans x ~16 s = half of 486 s; 6 of them on
+                                #   the first 63 m of open ground. The "edge" check still stops it at the end of seen ground.
     fresh_map: local            # Marc 28 Nov: a scan replaces what was seen within its view (refresh_radius_m),
                                 #   errors can't pile up; walls further back are kept (all: wipe everything)
     loop_closure: true          # 28 Nov 18:37: loops 10-28 deg out smeared walls into spokes. Match the

@@ -6,8 +6,11 @@ prices each move from that evidence every time it asks.
   * a failed move (stuck, bump) counts against that move: the cell entered, in that direction.
     Entering the same cell from another side is a different move (a doorway that is blocked at an
     angle but open head-on). Neighbouring directions (45 deg off) get half of it.
-  * a clean pass (the bot was read in one cell, then in the next) counts for the move, and a
-    little for entering that cell from any side: it is not a solid wall.
+  * a clean pass (the bot was read in one cell, then in the next) counts for the move, and half
+    for a move 45 deg off. Not for a move 90+ deg off (2 Dec run, west door: the bot slid north
+    and south along a wall face 30 times, inside the cell it kept failing to cross eastwards;
+    those sideways passes, at 0.25 each, outweighed the east fails 4.5 to 1. Walking along a
+    wall says nothing about walking through it).
   * nothing fades and nothing is deleted: every record counts forever, more evidence outweighs
     old evidence. Kept per planet in the nav database (table nav_moves).
   * the planner caps the price of any move (the ceiling), so no amount of failures ever makes a
@@ -80,7 +83,7 @@ class MoveEvidence:
 
     def tally(self, a, b) -> tuple[float, float]:
         """(fails, passes) that bear on the move a -> b, weighted by direction:
-        fails 1 / 0.5 / 0 for the same / 45 deg / wider direction; passes 1 / 0.5 / 0.25."""
+        fails 1 / 0.5 / 0 for the same / 45 deg / wider direction; passes the same."""
         recs = self.moves.get(tuple(b))
         d = move_dir(a, b)
         if not recs or d is None:
@@ -89,7 +92,7 @@ class MoveEvidence:
         for k, (f, p) in recs.items():
             s = dir_steps(k, d)
             fails += f * (1.0 if s == 0 else 0.5 if s == 1 else 0.0)
-            passes += p * (1.0 if s == 0 else 0.5 if s == 1 else 0.25)
+            passes += p * (1.0 if s == 0 else 0.5 if s == 1 else 0.0)
         return fails, passes
 
     def failed(self, node) -> bool:
@@ -110,6 +113,10 @@ class MoveEvidence:
                         n += 1
             self._near[key] = n
         return n
+
+    def lived_in(self, node) -> float:
+        """Passes into this cell from any side: the bot has stood in it."""
+        return sum(p for _f, p in self.moves.get(tuple(node), {}).values())
 
     def raw(self, b):
         return {k: tuple(v) for k, v in self.moves.get(tuple(b), {}).items()}
