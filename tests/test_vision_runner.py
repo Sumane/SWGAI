@@ -62,7 +62,8 @@ def test_vision_takes_the_hints_slot_and_maps_while_moving(tmp_path):
         r._vision_tick(frame, (0.0, float(z)))
     assert r.vision.frames == 4                              # z = 5, 6, 7, 8
     assert len(r.vision.layer) > 10
-    assert r.planner.hints.multiplier((0, 6)) < 1          # open floor ahead is cheap
+    res = r.planner.resolution                               # 12-14 m ahead, whatever the cell size
+    assert r.planner.hints.multiplier((0, int(12 // res))) < 1   # open floor ahead is cheap
 
 
 def test_vision_heading_needs_a_straight_track(tmp_path):

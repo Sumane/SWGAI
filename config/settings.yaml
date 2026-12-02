@@ -114,7 +114,7 @@ navigation:
   cross_explore_legs: false     # 16 Nov: the out-and-back legs at the start are off; seed + estimate on the way
   explore_leg_m: 20.0           # cross-exploration leg length
   explore_leg_secs: 4.0
-  cell_size: 2.0                # must match planner.resolution_m
+  cell_size: 1.0                # must match planner.resolution_m (2 Dec 19:32: 2 -> 1, see resolution_m)
   map_only_when_stuck: false    # 28 Nov (Marc): navmesh gone, so the bot keeps its own memory of where it's been:
                                 # every cell it walks through is recorded CLEAR (and slides mark the wall beside them).
                                 # A walked cell beats vision; vision only prices cells never walked or bumped.
@@ -231,7 +231,13 @@ planner:
   cost_prior_blocked: 500.0     # unexplored cell the navmesh says is mostly not walkable: a wall in all but name (was 30)
   cost_suspect: 15.0            # a cell bumped into once
   cost_slow_max: 8.0            # slow ground (hill): extra cost per cell = 1/speed ratio - 1, capped here
-  resolution_m: 2               # D* / map cell size (was 5: one bump walled off narrow stairs)
+  resolution_m: 1               # D* / map cell size (was 5: one bump walled off narrow stairs; 2 Dec 19:32,
+                                #   Marc: 2 -> 1. tools/res_compare.py: at 2 m the ~2 m block inside the
+                                #   Coronet west door fell between two walked cells and every plan cut
+                                #   through it; at 1 m (vision walls off) plans pass where the bot hit
+                                #   something half as much (109 m vs 220 m over 43 plans). Positions are
+                                #   whole metres, so 1 m is as fine as contact evidence can go.
+                                #   Evidence is per cell size: seed 1 m from the logs, tools/seed_evidence.py)
   search_radius_m: 150.0        # D* goal ("carrot") at most this far ahead (2 m cells: keep it small)
   bound_margin_m: 200.0         # D* searches the start-goal box plus this much round it (room to go round long walls)
   goal_reach_m: 8.0
@@ -244,14 +250,19 @@ planner:
   # retries the move rather than circling the building. Replaces bump_costs / unseal / BLOCKED.
   move_evidence:
     enabled: true
-    w_fail: 15.0                # cost units per failed try on this move (one fail ~ 30 m of walked ground)
-    w_pass: 30.0                # units taken off per clean pass (a pass outweighs two fails)
-    w_vision_wall: 8.0          # units per scan that saw wall there. 2 Dec 17:02 run: at 1.0 a wall
+    # 2 Dec 19:32: 1 m cells. Unit weights doubled so each still means the same METRES of walking
+    # as at 2 m (cost_clear 1.0 = one cell of walked ground = now 1 m).
+    w_fail: 30.0                # cost units per failed try on this move (one fail ~ 30 m of walked ground)
+    w_pass: 60.0                # units taken off per clean pass (a pass outweighs two fails)
+    w_vision_wall: 0.0          # 2 Dec 19:32 (Marc): OFF. Replay: the hall vision paints open floor as wall,
+                                #   and with walls on, plans went near real hits 30-50% MORE. Back on once the
+                                #   hall vision is fixed (was 8.0 at 2 m = 16.0 at 1 m). Clear votes still count.
+                                #   Old note: units per scan that saw wall there. 2 Dec 17:02 run: at 1.0 a wall
                                 #   seen by 4 scans cost +4 (two unexplored cells' worth) and D* walked
                                 #   into it 3 times; before evidence mode seen walls were x10-x150.
                                 #   Now 1 scan ~ half a failed try, 4 scans = the ceiling. Cells where
                                 #   a clear 1 m block fits (doorways, fit_m) carry no wall votes.
-    w_vision_clear: 1.0         # units taken off per scan that saw it clear (vision < contact)
+    w_vision_clear: 2.0         # units taken off per scan that saw it clear (vision < contact)
     per_unit: 1.0               # cost per unit (cost_clear 1.0 = one 2 m cell of walked ground)
     ceiling_m: 60               # most what the SCANS saw can add to one move, as metres of walked ground
                                 #   (= 30 here). Bumps add on top, never capped (2 Dec 18:03): every
@@ -260,10 +271,10 @@ planner:
     vision_clear_floor: 1.3     # ... down to this (a walked cell, 1.0, stays cheapest)
     legacy_blocked: 1.0         # BLOCKED marks from before 2 Dec count as this many fails from every side
     legacy_suspect: 0.3
-    near_fail: 10.0             # units on an unknown cell beside a failed one (walls are long: follow, don't poke)
+    near_fail: 20.0             # units on an unknown cell beside a failed one (walls are long: follow, don't poke)
     beyond_ceiling: 0.1         # past the ceiling, evidence still counts at this rate (never infinite)
-    region: 3.0                 # units per OTHER failed cell within region_r cells (uncapped): failures
-    region_r: 2                 #   nearby add up, so a long wall becomes worse than going round it, while
+    region: 6.0                 # units per OTHER failed cell within region_r cells (uncapped): failures
+    region_r: 4                 #   nearby add up, so a long wall becomes worse than going round it, while
                                 #   one misread spot stays cheap to retry. A cell walked through ignores it
 
 # Depth hints (21 Nov): Depth Anything V2 Small looks at the frame about once a second while the
