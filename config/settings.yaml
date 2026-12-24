@@ -140,8 +140,14 @@ navigation:
   steer_gain: 0.6               # turn tap = gain x (degrees off) / turn_rate_deg_s ...
   steer_max_tap_secs: 0.8       # ... capped at this
   steer_lookahead_cells: 3      # steer at a point this many cells along the D* path, not the next cell
+  cut_slack: 1.0                # 22 Dec: ...but only if the straight line there costs no more than the route + this
+  aim_cell_to_cell: true        # 22 Dec: 1 m cells: steer from cell to cell (was half a cell north-east)
+  turn_grace_s: 1.5             # 22 Dec: not a bump this soon after turning on the spot (64 of 127 on 2 Dec were)
+  turn_grace_every_s: 4.0       #   at most this often, so turning against a real wall is still caught
   turn_rate_deg_s: 100.0        # how fast LEFT/RIGHT turn (scan_turn_time 0.9 s x 4 steps ~ 360°)
   standing_turn_deg_s: 42      # turning on the spot is slower (16 Nov: 3.6 s of turning = ~150 deg)
+  turn_check: true              # 24 Dec (Marc): before a run, turn left 90 and the waypoint arrow must swing 90 right;
+                                #   if not, tap ALT (mouse-look makes LEFT/RIGHT sidestep) and check once more
   unstick_back_secs: 1.0        # stuck: reverse this long,
   unstick_forward_secs: 2.0     #   turn 45° (wider if it keeps happening), drive this long
   unstick_escape_secs: 2.0      #   then this long before D* steers again
