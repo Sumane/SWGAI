@@ -64,18 +64,31 @@ class MoveEvidence:
         for tx, tz, d, f, p in rows:
             self.moves.setdefault((int(tx), int(tz)), {})[int(d)] = [float(f), float(p)]
         self._before = {n: sum(p for _f, p in r.values()) for n, r in self.moves.items()}
+        # 24 Dec, night: every cell that anything he did can have a say in (ZONE cells round it). Outside it the
+        # price of a move is the same everywhere, and D* needn't work it out cell by cell.
+        self.zone: set[tuple[int, int]] = set()
+        for n in self.moves:
+            self._widen(n)
+
+    ZONE = 5                        # further than any of the prices look (region_r 4)
+
+    def _widen(self, n):
+        x, z, r = n[0], n[1], self.ZONE
+        self.zone.update((i, j) for i in range(x - r, x + r + 1) for j in range(z - r, z + r + 1))
 
     def _add(self, a, b, fails: float, passes: float) -> bool:
         d = move_dir(a, b)
         if d is None:
             return False
         before = self.failed(b)
+        if tuple(b) not in self.moves:
+            self._widen(tuple(b))
         rec = self.moves.setdefault(tuple(b), {}).setdefault(d, [0.0, 0.0])
         rec[0] += fails
         rec[1] += passes
         if self.failed(b) != before:
             self.flips.add(tuple(b))        # the prices of cells near it change too (evidence_changed)
-        self._near.clear()
+            self._near.clear()              # (only then: it was emptied at every step he took)
         with self.db._tx() as conn:
             conn.execute("INSERT INTO nav_moves (planet, res, tx, tz, dir, fails, passes, updated_at) "
                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(planet, res, tx, tz, dir) DO UPDATE SET "
@@ -166,6 +179,7 @@ class MoveEvidence:
         """What he knows from the same building in another city. What he has found out here himself wins."""
         self.twin = {n for n in walked if not self.failed(n)}
         self.twin_wall = {n for n in bumped if n not in self.moves}
+        self.zone |= self.twin | self.twin_wall
 
     def raw(self, b):
         return {k: tuple(v) for k, v in self.moves.get(tuple(b), {}).items()}

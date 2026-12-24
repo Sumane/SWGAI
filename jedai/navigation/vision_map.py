@@ -176,6 +176,7 @@ class VisionMapper:
         from .occupancy import TILE
         self.grid.tiles = {}
         self.layer._mult = {}
+        self.layer._votes = {}                     # 24 Dec: or the last planet's walls stand on this one
         path = Path(path)
         if not path.exists():
             return 0
@@ -183,11 +184,11 @@ class VisionMapper:
             for k in z.files:
                 ti, tj = (int(v) for v in k[1:].split("_"))
                 self.grid.tiles[(ti, tj)] = z[k].astype(np.float32).copy()
-        if self.grid.tiles:
-            span = TILE * self.grid.res
-            tis = [k[0] for k in self.grid.tiles]
-            tjs = [k[1] for k in self.grid.tiles]
-            self.layer.refresh(min(tis) * span, min(tjs) * span, (max(tis) + 1) * span, (max(tjs) + 1) * span)
+        # 24 Dec 22:10, Keren: one box round everything he ever saw on the planet. Naboo had Theed and, since
+        # that landing, Keren: 6 km apart, 9 million cells, and he stood still for minutes. Tile by tile.
+        span = TILE * self.grid.res
+        for ti, tj in list(self.grid.tiles):
+            self.layer.refresh(ti * span, tj * span, (ti + 1) * span, (tj + 1) * span)
         return len(self.grid.tiles)
 
     def begin_scan(self):

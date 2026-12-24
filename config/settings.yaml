@@ -149,6 +149,8 @@ navigation:
   running_turn_deg_s: 42       # on foot, turning while running. 24 Dec: 100 was assumed since October; the 2 Dec
                                 #   walk pictures (106 pairs) and HUD tracks (95% under 45) say ~42
   heading_dead_reckon: true     # 24 Dec: turn taps count at once, the track corrects them (was: the track only)
+  cut_beside: 2                 # 24 Dec: a track he walked once is one cell wide. A straight line may run this many cells
+                                #   beside it where he never bumped into anything (his Bela Vistal track, simulated: 310 -> 135 s)
   hop_mode: true                # 24 Dec, on foot: next point closer than hop_below_m = stop, turn to face it, run
   hop_below_m: 8                #   exactly that far, look again. Straight for longer than that = run, correcting
   run_turn_deg: 20              #   on the way up to this far off the nose (more: stop and turn)
@@ -211,7 +213,12 @@ navigation:
   estimate_dist_sigma_m: 3.0    # distance noise (integer metres + mounted coordinate lag)
   estimate_confident_m: 25.0    # D* follows the estimate once it's this sure (or 4% of the range)
   goal_move_m: 20.0             # move the D* goal when the estimate shifts more than this (or 2%)
+  estimate_known_m: 8.0         # 24 Dec: an estimate this good (missions: no coordinates) is treated like a known place:
+                                #   (at 8 it was 0.5-3 m off in 10 of 11 simulated missions, with ~100 m still to go)
+                                #   known ways first, the arrow holds his heading. Dropped when the panel disagrees. 0 = off
   dstar_horizon_m: 300.0        # far targets: D* plans to a point this far along the way
+  dstar_horizon_new_m: 80.0     # 24 Dec: ... and this far over ground he doesn't know (the badge walk in Bela Vistal: 20 s of
+                                #   planning for 181 m; simulated missions: 80 beats 120). A way he knows: to its end. 0 = off
   # Which way the RIGHT key turns the heading in X/Z coordinates.
   #  -1 = RIGHT turns clockwise (X = east, Z = north). MEASURED in-game 27 Oct 2026
   #       with scripts/check_turn_direction.py: 3/3 trials.
@@ -286,7 +293,9 @@ planner:
     # as at 2 m (cost_clear 1.0 = one cell of walked ground = now 1 m).
     w_fail: 30.0                # cost units per failed try on this move (one fail ~ 30 m of walked ground)
     w_pass: 60.0                # units taken off per clean pass (a pass outweighs two fails)
-    w_vision_wall: 0.0          # 2 Dec 19:32 (Marc): OFF. Replay: the hall vision paints open floor as wall,
+    w_vision_wall: 8.0          # 24 Dec, TRIAL (was 0): outdoors, 47-78% of what he bumped into he had seen as wall, against 16-22% of
+                                #   the ground he walked. A warning per look, about a quarter of a bump; never on walked ground. Before:
+                                #   2 Dec 19:32 (Marc): OFF. Replay: the hall vision paints open floor as wall,
                                 #   and with walls on, plans went near real hits 30-50% MORE. Back on once the
                                 #   hall vision is fixed (was 8.0 at 2 m = 16.0 at 1 m). Clear votes still count.
                                 #   Old note: units per scan that saw wall there. 2 Dec 17:02 run: at 1.0 a wall
@@ -422,7 +431,7 @@ vision:
     on_stuck: true              #   Heading: waypoint-arrow compass (bisect the 'N' sector), then the
     after_stucks: 0             #   visual turn between still frames. Stuck: scan once per spot, from
     step_deg: 18                #   the 1st stuck there (after_stucks 0, Marc 28 Nov: look round at every
-    stuck_gap_m: 1.5            #   obstacle), not within stuck_gap_m of a scan (start: min_gap_m). 1.5 (was 4):
+    stuck_gap_m: 12             #   obstacle), not within stuck_gap_m of a scan (start: min_gap_m). 1.5 (was 4):
                                 #   Marc 28 Nov, every bump is stop and rescan, unless it just looked there
                                 #   (24 -> 18 deg, 17:31 run: loop errors up to 23 deg; more overlap)
     settle_s: 0.2
@@ -432,7 +441,10 @@ vision:
     overshoot_deg: 4            #   (steps: the old way); stop this far past the start to close the loop
     spin_rate_scale: 1.022      # 28 Nov 22:07, 19 loop closures: a ~366 deg key-time spin is really ~374
                                 #   (+7 to +9 each), so a long hold turns ~42.9 deg/s, not 42 (taps keep 42)
-    step_mode: true             # Marc 28 Nov: look, then move. On a leash from the last scan: stop and scan
+    step_mode: false            # 24 Dec, TRIAL (was true): 59% of the badge walks went on looking round, 16 s every 12 m, and in
+                                #   the simulator he is 2x faster and arrives as often without. He still looks at the start and
+                                #   after a bump, and what he sees counts again (w_vision_wall). true = as below:
+                                #   Marc 28 Nov: look, then move. On a leash from the last scan: stop and scan
     step_m: 16                  #   again after step_m, or when D*'s next edge_ahead_m runs into ground no
     skip_walked_m: 12           # 24 Dec: no scan while the next 12 m of the route is ground he has walked (scans
                                 #   never price walked cells). 0 = off
@@ -495,6 +507,8 @@ harness:
   chatlog_trust_s: 120         # a new harness process trusts a check younger than this
   recover_from_death: true     # on death: clone (pre-designated facility) and walk the recorded route out
   clone_load_wait_s: 60        # longest wait for the loading screen after cloning
+  mission_walk_limit_m: 700     # 24 Dec: a mission target further off than this: fly to a port nearer to it (was 1500 m on
+                                #   foot: out of the city). Still further after the flight: the mission is dropped
   mission_prefer: short        # take_mission: short = lowest payout (likely this city), rich = highest
   mission_max_payment: null    # ignore missions paying more than this (payout rises with distance)
   mission_min_payment: 0

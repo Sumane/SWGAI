@@ -14,7 +14,7 @@ LEGS = ["Keren Starport@naboo", "Narmle Starport@rori"]
 
 
 def fake(answers, seen):
-    def go(leg, log, timeout_s):
+    def go(leg, log, timeout_s, quiet_s=0):
         seen.append((leg["to"], leg["ticket"]))
         return answers.pop(0)
     return go
@@ -239,3 +239,31 @@ def test_the_old_characters_badges_do_not_count(tmp_path, monkeypatch):
     assert ch.badge("badge_fountain", walk=True).reason == "badge_confirmed"
     assert ch.state.badges() == {"badge_fountain"}
     assert ch.badge("badge_fountain").reason == "already_have_it"
+
+
+def test_a_badge_that_will_not_come_does_not_end_the_trip(tmp_path):
+    seen = []
+    no = "[go] Result(status='failed', reason='no_badge_message', data={})\n"
+    legs = ["badge_bela_vistal_fountain@corellia", "Coronet Starport@corellia"]
+    args = ["--name", "b", "--dir", str(tmp_path), "--tries", "2", *legs]
+    assert T.main(args, go=fake([no, no, OK], seen)) == 0
+    assert [to for to, _ in seen] == ["badge_bela_vistal_fountain"] * 2 + ["Coronet Starport"]
+    trip = json.loads((tmp_path / "b.json").read_text())
+    assert [(x["done"], x.get("skipped", False)) for x in trip["legs"]] == [(False, True), (True, False)]
+    dead = "[go] Result(status='failed', reason='dead', data={})\n"
+    assert T.main(["--name", "c", "--dir", str(tmp_path), *legs], go=fake([dead], [])) == 2        # that does
+
+
+def test_a_try_that_hangs_is_stopped_and_says_where(tmp_path):
+    import sys
+    import time
+    leg = {"to": "Keren Starport", "planet": "naboo", "ticket": False}
+    hang = "import time\nprint('[depth] loaded')\ndef load_the_map():\n    time.sleep(60)\nload_the_map()\n"
+    t0 = time.time()
+    out = T.run_go(leg, tmp_path / "a.log", 50, quiet_s=1.5, cmd=[sys.executable, "-c", hang], every_s=0.2)
+    assert time.time() - t0 < 20
+    assert "silent for 2 s" in out and "load_the_map" in out and "KeyboardInterrupt" in out
+    # one that keeps talking is left alone, one that's done is done
+    talk = "import time\nfor i in range(8):\n    print(i, flush=True); time.sleep(0.4)\nprint('bye')\n"
+    out = T.run_go(leg, tmp_path / "b.log", 50, quiet_s=1.5, cmd=[sys.executable, "-c", talk], every_s=0.2)
+    assert out.rstrip().endswith("bye")

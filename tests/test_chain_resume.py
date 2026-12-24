@@ -207,3 +207,81 @@ def test_start_never_destroys_the_vehicle(tmp_path):
 
     chain.start()                                              # ...on every subsequent run
     assert "destroy_vehicle" not in [c[0] for c in calls]
+
+
+# -- several in a row (CAPABILITIES P8, 24 Dec) ----------------------------------------------
+
+def _paid(n):
+    return Result("ok", "completed", {"reward": n})
+
+
+def _loop_rig(tmp_path, queue, **kw):
+    import types
+    chain, calls, state = make_chain(tmp_path, npc_queue=queue, **kw)
+    chain.settings.path = types.MethodType(lambda self, name: tmp_path, chain.settings) \
+        if not isinstance(getattr(type(chain.settings), "path", None), property) else chain.settings.path
+    t = [0.0]
+
+    def clock():
+        t[0] += 60.0
+        return t[0]
+    chain.clock = clock
+    return chain, calls, state
+
+
+def test_three_deliveries_in_a_row_and_what_they_pay(tmp_path):
+    import json
+    chain, calls, state = _loop_rig(tmp_path, [Result("ok", ""), _paid(120), Result("ok", ""), _paid(300),
+                                               Result("ok", ""), _paid(80)])
+    res = chain.deliver_many(3)
+    assert res.ok and res.data["done"] == 3 and res.data["credits"] == 500 and res.data["credits_per_hour"] > 0
+    assert [c[0] for c in calls].count("take_mission") == 3
+    rows = [json.loads(ln) for ln in (tmp_path / "live" / "missions" / "deliveries.jsonl").read_text().splitlines()]
+    assert [r["paid"] for r in rows] == [120, 300, 80] and all(r["ok"] for r in rows)
+    assert state.get("missions_done") == 3 and state.get("mission_resume") is None
+
+
+def test_one_that_fails_is_picked_up_once_then_dropped(tmp_path):
+    held = "Inheritance Notification"
+    bad = Result("failed", "npc_not_talked")
+    chain, calls, state = _loop_rig(tmp_path, [bad, bad, Result("ok", ""), _paid(90)], held=(held,))
+    res = chain.deliver_many(1)
+    assert res.ok and res.data == {**res.data, "done": 1, "tries": 3, "credits": 90}
+    names = [c[0] for c in calls]
+    assert names.count("take_mission") == 2                      # the second try went on with the first mission
+    assert "abort_missions" in names                             # and then it was dropped
+
+
+def test_the_loop_stops_after_three_failures_and_when_time_is_up(tmp_path):
+    bad = Result("failed", "npc_not_talked")
+    chain, calls, _ = _loop_rig(tmp_path, [bad] * 9)
+    res = chain.deliver_many(10)
+    assert not res.ok and res.reason == "npc_not_talked" and res.data["tries"] == 3
+    chain, calls, _ = _loop_rig(tmp_path, [Result("ok", ""), _paid(50)] * 9)
+    res = chain.deliver_many(10, max_min=4)
+    assert res.ok and 1 <= res.data["done"] < 10
+
+
+def test_a_mission_never_takes_him_far_out_on_foot(tmp_path):
+    """24 Dec (Marc): "so as not to get the bot killed". 900 m: by shuttle, not across country."""
+    chain, calls, _ = make_chain(tmp_path, npc_queue=[Result("ok", "")])
+    chain.settings.raw = {"harness": {"mission_walk_limit_m": 700}}
+    chain.registry.get("mission_npc").panel_dist = lambda title, reads=3: 900
+    chain.port_for_mission = lambda *a: None
+    res = chain.deliver()
+    assert res.reason == "no_port_for_mission" and "follow_waypoint" not in [c[0] for c in calls]
+
+
+def test_a_row_of_his_own_that_will_not_go_does_not_end_the_run(tmp_path):
+    """24 Dec: with the monitor's close button no longer "deleting" rows, a waypoint whose datapad label can't
+    be read stays. One or two of his own: carry on. Somebody else's, or a list filling up: stop, as before."""
+    def rig(rows):
+        chain, calls, _ = make_chain(tmp_path, panel=rows)
+        chain.registry.get("abort_missions").fn = lambda s, **a: Result("ok", "", {"aborted": []})   # no mission's
+        return chain
+    chain = rig([('route "reni_island shuttle', 12)])
+    assert chain.start() is None
+    chain = rig([("Some player's house", 12)])
+    assert chain.start() is not None
+    chain = rig([("route_a", 12), ("route_b", 40), ("badge_c", 90)])
+    assert chain.start() is not None

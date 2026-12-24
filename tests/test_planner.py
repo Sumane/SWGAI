@@ -152,12 +152,14 @@ def test_hole_start_relieves_the_iteration_cap(db):
     hole as walkable — the bot stands on it — and the plan comes back at once.
     """
     pl = DStarLite(db, "corellia", resolution=2, prior=_coronet_holes, hole_relax_m=0.0)
+    pl.MAX_ITERATIONS = 200000                # (the cap of that day; since 24 Dec it is 1,000,000)
     pl.set_goal(-238.0, -4643.0)
     pl.set_start(-510.0, -4516.0)
     pl.initialise()
     assert not pl.has_path(), "pre-fix shape must still show the failure (iteration cap)"
 
     pl = DStarLite(db, "corellia", resolution=2, prior=_coronet_holes)   # hole_relax_m = 30 m
+    pl.MAX_ITERATIONS = 200000
     pl.set_goal(-238.0, -4643.0)
     pl.set_start(-510.0, -4516.0)
     pl.initialise()

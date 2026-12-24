@@ -412,16 +412,64 @@ class Navigator:
         horizon = float(self.cfg.get("dstar_horizon_m", 300.0))
         dx, dz = tx - pos[0], tz - pos[1]
         d = math.hypot(dx, dz)
+        # 24 Dec, night: on ground he has never seen D* looks everywhere: 13 s of standing still for 180 m, and
+        # at 260 m no route at all. There a nearer point does. A way he knows is planned to its end.
+        new = float(self.cfg.get("dstar_horizon_new_m", 0.0))
+        if 0 < new < min(d, horizon) and self._known_way_m(pos, (tx, tz)) is None:
+            horizon = new
+            part = self._known_part(pos, (tx, tz))
+            if part is not None:
+                self._horizon = 16.0                # (on from there once he's within half of this)
+                return part[0], part[1], True
+        self._horizon = horizon
         if d <= horizon or d == 0:
             return tx, tz, False
         return pos[0] + dx / d * horizon, pos[1] + dz / d * horizon, True
+
+    _horizon = None                 # how far ahead the present carrot was put
+
+    def _known_part(self, pos, goal):
+        """The far end of the ground he knows on the way there, if that helps (reach.known_part)."""
+        pl = self.r.planner
+        try:
+            from .reach import known_part
+            got = known_part(pl.evidence, self._node(*pos), self._node(*goal),
+                             unknown=float(pl.cost_unexplored) / float(pl.cost_clear))
+        except Exception:  # noqa: BLE001 - then the straight line
+            return None
+        if got is None:
+            return None
+        (cx, cz), way, left = got
+        res = float(getattr(pl, "resolution", 1.0))
+        print(f"\n[D*] he knows {way * res:.0f} m of the way, to ({cx * res:.0f},{cz * res:.0f}); "
+              f"then {left * res:.0f} m he doesn't")
+        return (cx + 0.5) * res, (cz + 0.5) * res
+
+    def _known_way_m(self, pos, goal):
+        """Metres of the way he knows from here to there (ground he has stood on), None if there isn't one."""
+        pl = self.r.planner
+        ev = getattr(pl, "evidence", None)
+        if ev is None or not hasattr(ev, "walked") or not hasattr(pl, "known_way"):
+            return None
+        try:
+            from .reach import known_way
+            ends = ev, self._node(*pos), self._node(*goal)
+            m = known_way(*ends, slack=0)
+            m = known_way(*ends, slack=1) if m is None else m
+        except Exception:  # noqa: BLE001 - then he plans less far, that's all
+            return None
+        return None if m is None else m * float(getattr(pl, "resolution", 1.0))
 
     def _advance_carrot(self, pos):
         """Move the carrot on once the bot is halfway to it."""
         if self._carrot is None or pos is None or self._goal_xy is None:
             return
-        horizon = float(self.cfg.get("dstar_horizon_m", 300.0))
+        horizon = self._horizon or float(self.cfg.get("dstar_horizon_m", 300.0))
         if math.hypot(self._carrot[0] - pos[0], self._carrot[1] - pos[1]) < horizon / 2:
+            if not self.mounted:
+                self.r.keys.key_up("FORWARD")       # planning takes a second or more: not while running blind
+                self.note_stopped()
+                self.r._hopping = True              # = FORWARD is up: the runner presses it again
             self._set_target(self._goal_xy[0], self._goal_xy[1], self._est_dist_at_last, pos)
 
     def _look_for_known_way(self, pos, goal):
@@ -514,6 +562,8 @@ class Navigator:
         """
         if pos is None or dist is None:
             return False
+        if self.known_target is not None and self.known_by_estimate:
+            self._check_known_estimate(pos, dist)
         if self.known_target is not None:
             # real coordinates given (wiki knowledge): no estimating needed
             if not self.r.planner_active or self._goal_xy != self.known_target:
@@ -528,6 +578,14 @@ class Navigator:
         if est is None:
             return False
         self.target_wx, self.target_wz = est
+        if self._estimate_is_known():
+            self.known_target, self.known_by_estimate, self._known_misses = (float(est[0]), float(est[1])), True, 0
+            self._set_target(est[0], est[1], dist, pos)
+            self._ev("target_known", pos=pos, est=est, sigma=self.estimator.sigma_m, dist=dist,
+                     readings=len(self.estimator.readings))
+            print(f"\n[EST] The target is at ({est[0]:.0f},{est[1]:.0f}) ±{self.estimator.sigma_m:.1f}m: "
+                  f"from here on like any known place")
+            return True
         # Once D* is running (even if it was started early because the bot got
         # stuck), keep its goal on the latest estimate. FIX: a goal set from an
         # early, poor estimate was never corrected unless the estimate became
@@ -548,6 +606,38 @@ class Navigator:
         print(f"\n[EST] Target {old_s} -> ({est[0]:.0f},{est[1]:.0f}) "
               f"±{self.estimator.sigma_m:.0f}m dist={dist}m readings={len(self.estimator.readings)}")
         return True
+
+    # 24 Dec, night: a mission's waypoint gives a distance and an arrow, no coordinates, so missions had none of
+    # what makes a trip work: known ways first, turning on the spot to the next leg, the arrow holding his
+    # heading, the row on the panel that fits. A few hundred metres of readings pin the target to a metre or
+    # two. Then it IS a known target, as long as the panel's distance keeps agreeing.
+    known_by_estimate = False
+    _known_misses = 0
+
+    def _estimate_is_known(self) -> bool:
+        lim, e = float(self.cfg.get("estimate_known_m", 0.0)), self.estimator
+        if lim <= 0 or e.sigma_m is None or e.rms is None or self.mounted:
+            return False
+        return (len(e.readings) >= int(self.cfg.get("estimate_known_readings", 8)) and e.sigma_m <= lim
+                and e.rms <= 2.0 and e.baseline() >= 30.0)
+
+    def _check_known_estimate(self, pos, dist):
+        """The panel still says how far it is. Three readings in a row that don't fit: it was not there after all."""
+        off = abs(math.hypot(self.known_target[0] - pos[0], self.known_target[1] - pos[1]) - dist)
+        if not self.estimator.add(pos, dist, None, None):
+            return
+        self._known_misses = self._known_misses + 1 if off > 5.0 + 0.02 * dist else 0
+        if self._known_misses >= 3:
+            self._ev("target_not_known", pos=pos, est=self.known_target, off=round(off, 1), dist=dist)
+            print(f"\n[EST] The target isn't at ({self.known_target[0]:.0f},{self.known_target[1]:.0f}) "
+                  f"({off:.0f} m off): estimating again")
+            self.known_target, self.known_by_estimate, self._known_misses = None, False, 0
+            self.estimator.readings = self.estimator.readings[-3:]
+            return
+        if off <= 5.0 + 0.02 * dist:
+            est = self.estimator.solve()            # it gets better on the way
+            if est is not None and 2.0 < math.dist(est, self.known_target) < 15.0:
+                self.known_target = (float(est[0]), float(est[1]))
 
     def _confident_sigma(self, dist):
         """How sure we must be before D* follows the estimate: 25 m, or 4% of the range far away."""
@@ -920,21 +1010,38 @@ class Navigator:
             return False
         route = route[:route.index(nb) + 1]
 
+        def walked(n):
+            return pl._state(n) == CLEAR or pl.evidence.lived_in(n) > 0
+        r = int(self.cfg.get("cut_beside", 0))
+        beside = {}
+
+        def near_track(n):
+            """24 Dec, night: a track he walked once is one cell wide, and zigzags. Held to it, he made 281 hops
+            of 1-2 m over 190 m (simulator, his own track in Bela Vistal: 310 s; with this 60). Up to cut_beside
+            cells off it is fine where nothing he ever ran into is any nearer than that."""
+            if n not in beside:
+                ev = pl.evidence
+                beside[n] = (r > 0 and pl._state(n) == UNEXPLORED and not ev.failed(n) and ev.near_failed(n, r) == 0
+                             and n not in getattr(ev, "twin_wall", ()) and n not in pl._slow
+                             and not (hasattr(ev, "between") and ev.between(n) > 0)
+                             and any(ev.lived_in((n[0] + i, n[1] + j)) > 0
+                                     for i in range(-r, r + 1) for j in range(-r, r + 1)))
+            return beside[n]
+
         def total(nodes):
-            return sum(pl._edge_cost(u, v) for u, v in zip(nodes, nodes[1:]))
+            return sum(pl.cost_clear * math.dist(u, v) if not walked(v) and near_track(v) else pl._edge_cost(u, v)
+                       for u, v in zip(nodes, nodes[1:]))
         k = max(abs(nb[0] - na[0]), abs(nb[1] - na[1]))
         line = [(round(na[0] + (nb[0] - na[0]) * i / k), round(na[1] + (nb[1] - na[1]) * i / k))
                 for i in range(k + 1)] if k else [na]
         if total(line) > total(route) + float(self.cfg.get("cut_slack", 1.0)):
             return False
 
-        def walked(n):
-            return pl._state(n) == CLEAR or pl.evidence.lived_in(n) > 0
         if all(walked(n) for n in route[1:]):
             m = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / (0.2 * pl.resolution)))
             touched = {self._node(a[0] + (b[0] - a[0]) * i / m, a[1] + (b[1] - a[1]) * i / m)
                        for i in range(m + 1)} - {na}
-            return all(walked(n) for n in touched)
+            return all(walked(n) or near_track(n) for n in touched)
         return True
 
     _behind_turn = 0

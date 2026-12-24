@@ -9,8 +9,10 @@ first step that fails and says which, so a person can step in and rerun.
 
 from __future__ import annotations
 
+import json
 import math
 import re
+import time
 
 from ..data import load_terminals, load_travel_ports, load_world_points
 from .skill import Result
@@ -24,6 +26,8 @@ def norm_city(s: str) -> str:
 
 
 class Chain:
+    clock = staticmethod(time.time)
+
     def __init__(self, registry, state, log, settings, read_position, say=print):
         self.registry, self.state, self.log, self.settings = registry, state, log, settings
         self.read_position, self.say = read_position, say
@@ -192,6 +196,12 @@ class Chain:
                 self.registry.get("clean_waypoints").runner.keys.tap("RIGHT", 90.0 / rate)
             except Exception as e:
                 self.say(f"[chain] couldn't turn for another try: {e}")
+        # 24 Dec: one or two rows of his own that won't go aren't worth a run: he knows where they point
+        # (runner.waypoints_out, _right_row). More than that and the panel does become unreadable.
+        left = (res.data or {}).get("left") if res is not None and res.reason == "panel_not_empty" else None
+        if left and len(left) <= 2 and all(re.match(r"\W*(route|bot|badge)", nm.lower()) for nm in left):
+            self.say(f"[chain] {left} won't go: carrying on with it on the panel")
+            return Result("ok", "some_left", {"left": left})
         # Marc, 16 Nov: left alone the waypoint list fills up and the panel becomes unreadable, so
         # this stops the run and is handed up to be fixed by hand (the VLM operator, or Marc).
         self.say(f"[chain] waypoints still not cleaned after {tries} tries: stopping and escalating")
@@ -361,7 +371,8 @@ class Chain:
             name = min(known, key=lambda n: math.hypot(known[n]["terminal"][0] - pos[0], known[n]["terminal"][1] - pos[1]))
         tx, tz = known[name]["terminal"]
         self.say(f"[chain] travel to {dst_say} from {name} (terminal at {tx}, {tz}; we're at {pos})")
-        label = "route_" + name.lower().replace(" ", "_").replace("'", "")
+        # (short: "route_vreni_island_shuttle" wraps over three lines in the datapad, and wasn't recognised)
+        label = "route_walk"
         # Already at this port (just arrived, or inside the starport)? Then the
         # travel skill walks to the terminal itself, along the recorded walk if
         # there is one: the outdoor navigator is no use inside a building.
@@ -522,12 +533,18 @@ class Chain:
         return self.travel(port["name"])
 
     # -- delivery missions (16 Nov) ----------------------------------------------------
-    def deliver(self, dry_run: bool = False, walk_limit_m: float = 1500.0, resume: dict | None = None) -> Result:
+    def _walk_limit(self) -> float:
+        """Furthest a mission may take him on foot. 24 Dec (Marc: "so as not to get the bot killed"): 1500 m is
+        out of the city and through whatever lives there; further than this he flies to a port nearer to it."""
+        return float(self.settings.raw.get("harness", {}).get("mission_walk_limit_m", 1500.0))
+
+    def deliver(self, dry_run: bool = False, walk_limit_m: float | None = None, resume: dict | None = None) -> Result:
         """Take a delivery mission and finish it: terminal -> pickup NPC -> (shuttle) -> destination NPC.
         resume (20 Nov, Marc: "continue from mid-way"): {"title", "leg"} from resume_of() — the
         previous run's mission is still held, so skip terminal+take and go straight to the leg
         the run died at. state.mission_resume records the leg while the mission is in flight
         (pickup -> destination), and is cleared when it completes."""
+        walk_limit_m = self._walk_limit() if walk_limit_m is None else walk_limit_m
         if resume is None:
             if not dry_run and "abort_missions" in self.registry.names():
                 # one mission at a time (16 Nov: a failed run left one, the next run took a second
@@ -564,6 +581,68 @@ class Chain:
         elif res.ok:
             return Result("failed", "not_completed", {**(res.data or {}), "mission": mission})
         return res
+
+    FAILS_IN_A_ROW = 3
+
+    def deliver_many(self, count: int, max_min: float | None = None, resume: dict | None = None,
+                     walk_limit_m: float | None = None) -> Result:
+        """Deliveries one after another, and what they pay (CAPABILITIES P8: "10 in a row unattended;
+        credits/hour logged"). One that fails is picked up once from where it was, then dropped for a new
+        one. Stops when dead, after FAILS_IN_A_ROW failures in a row, or when max_min is up (never half-way
+        through a mission). Every try is a line in data/live/missions/deliveries.jsonl."""
+        t0, paid, done, tries, row, last = self.clock(), 0, 0, 0, 0, None
+        path = self.settings.path("data_dir") / "live" / "missions" / "deliveries.jsonl"
+        resumed_before = False
+        while done < count:
+            if max_min is not None and self.clock() - t0 >= max_min * 60.0:
+                self.say(f"[chain] {max_min:.0f} minutes are up")
+                break
+            t1, tries = self.clock(), tries + 1
+            self.say(f"[chain] delivery {done + 1} of {count} (try {tries}, {paid} credits so far)")
+            res = self.deliver(resume=resume, walk_limit_m=walk_limit_m)
+            d = res.data or {}
+            ok = res.ok and res.reason == "completed"
+            secs = self.clock() - t1
+            if ok:
+                done, row, paid = done + 1, 0, paid + int(d.get("reward") or 0)
+            else:
+                row += 1
+            rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "planet": self.settings.planet, "pos": self._pos(),
+                   "ok": ok, "reason": res.reason, "paid": d.get("reward") if ok else None, "secs": round(secs),
+                   "resumed": bool(resume), "title": (d.get("mission") or {}).get("title") or d.get("title")}
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "a") as f:
+                    f.write(json.dumps(rec, default=str) + "\n")
+            except OSError as e:                         # (the disk is nearly full: the log isn't worth a run)
+                self.say(f"[chain] delivery log not written: {e}")
+            self.say(f"[chain] {'paid ' + str(rec['paid']) if ok else 'failed: ' + res.reason} after {secs:.0f} s")
+            last = res
+            if ok:
+                resume, resumed_before = None, False
+                continue
+            if self.is_dead() or res.reason == "dead":
+                self.state.set("dead", True)
+                break
+            if row >= self.FAILS_IN_A_ROW:
+                self.say(f"[chain] {row} failures in a row: stopping")
+                break
+            resume = None if resumed_before else self.resume_of()
+            resumed_before = resume is not None
+            if resume is None:
+                self.state.set("mission_resume", None)
+                blocked = self.start()                   # drops the mission and cleans up, as a new run does
+                if blocked is not None:
+                    last = blocked
+                    break
+        hours = max(1e-6, (self.clock() - t0) / 3600.0)
+        data = {"done": done, "of": count, "tries": tries, "credits": paid, "minutes": round(hours * 60, 1),
+                "credits_per_hour": round(paid / hours)}
+        self.say(f"[chain] {done} of {count} deliveries, {paid} credits in {hours * 60:.0f} min "
+                 f"({data['credits_per_hour']}/h)")
+        if done >= count or (done and row == 0):
+            return Result("ok", "", data)
+        return Result("failed", last.reason if last is not None else "no_time", data)
 
     def _mission_leg(self, title: str, mission: dict, leg: str, walk_limit_m: float, hopped: bool = False) -> Result:
         npc = self.registry.get("mission_npc")
@@ -615,7 +694,8 @@ class Chain:
         # level, its route round to his level is the quick way; otherwise, or if that walk fails,
         # D* to his exact spot, on foot, marking whatever it bumps, then talk again.
         lvl = None
-        if "level_route" in self.registry.names():
+        # (27 Nov, Marc: the navmesh is out, completely. This was the last thing still using it.)
+        if "level_route" in self.registry.names() and self.settings.raw.get("planner", {}).get("navmesh_prior", False):
             lvl = self.step("level_route", f"the {leg} NPC may be on another level: go round by the navmesh", goal=target)
             if lvl.ok:
                 again = self.step("mission_npc", f"talk to the {leg} NPC, from his level", title=title)

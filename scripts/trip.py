@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -53,28 +54,47 @@ def go_command(leg: dict) -> list[str]:
     return [*go, "travel", leg["to"], "--to-planet", leg["planet"], "--walk"] + (["--have-ticket"] if leg["ticket"] else [])
 
 
-def run_go(leg: dict, log: Path, timeout_s: float) -> str:
-    cmd = go_command(leg)
+def run_go(leg: dict, log: Path, timeout_s: float, quiet_s: float = 540.0, cmd=None, every_s: float = 5.0) -> str:
+    """One try. Stopped after timeout_s, or when it hasn't printed a word for quiet_s (24 Dec 22:10, Keren: it
+    hung before the first step, and only a 25 min limit was watching). He waits 7 min for a shuttle at most."""
+    cmd = cmd or go_command(leg)
     with open(log, "w") as f:
         f.write("$ " + " ".join(cmd) + "\n")
         f.flush()
-        p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
-        try:
-            p.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            p.terminate()                       # go.py lets go of the keys on its way out
+        p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                             # started from a background shell SIGINT is ignored, and so it was by the try
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        t0 = last = time.monotonic()
+        size, why = -1, None
+        while why is None:
             try:
-                p.wait(timeout=20)
+                p.wait(timeout=every_s)
+                break
             except subprocess.TimeoutExpired:
-                p.kill()
-            f.write(f"\n[trip] stopped after {timeout_s:.0f} s\n")
+                now, n = time.monotonic(), log.stat().st_size
+                if n != size:
+                    size, last = n, now
+                if now - t0 >= timeout_s:
+                    why = f"stopped after {timeout_s:.0f} s"
+                elif now - last >= quiet_s:
+                    why = f"stopped: silent for {quiet_s:.0f} s"
+        if why:
+            # SIGINT first: Python then says where it was hanging, and go.py lets go of the keys on its way out
+            for sig, wait in ((signal.SIGINT, 15), (signal.SIGTERM, 15), (signal.SIGKILL, 10)):
+                p.send_signal(sig)
+                try:
+                    p.wait(timeout=wait)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            f.write(f"\n[trip] {why}\n")
     return log.read_text(errors="replace")
 
 
 def show(trip: dict):
     for i, leg in enumerate(trip["legs"], 1):
         secs = sum(t["secs"] for t in leg["tries"])
-        mark = "done" if leg["done"] else "ticket held" if leg["ticket"] else "to do"
+        mark = "done" if leg["done"] else "skipped" if leg.get("skipped") else "ticket held" if leg["ticket"] else "to do"
         print(f"  {i}. {leg['to']} ({leg['planet']}): {mark}, {len(leg['tries'])} tries, {secs / 60:.1f} min")
 
 
@@ -84,6 +104,7 @@ def main(argv=None, go=run_go) -> int:
     ap.add_argument("--name", required=True)
     ap.add_argument("--tries", type=int, default=3)
     ap.add_argument("--max-min", type=float, default=25.0, help="longest one try may take")
+    ap.add_argument("--quiet-min", type=float, default=9.0, help="a try that prints nothing for this long is hanging")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--dir", default=str(ROOT / "data" / "live" / "trips"))
     a = ap.parse_args(argv)
@@ -107,7 +128,13 @@ def main(argv=None, go=run_go) -> int:
         return 0
     for i, leg in enumerate(trip["legs"], 1):
         tries = 0
-        while not leg["done"]:
+        while not leg["done"] and not leg.get("skipped"):
+            if tries >= a.tries and leg["to"].startswith("badge_"):
+                # one badge that won't come isn't worth the rest of the trip: the next leg starts from here
+                print(f"[trip] leg {i}: no {leg['to']} after {tries} tries, on to the next")
+                leg["skipped"] = True
+                save()
+                break
             if tries >= a.tries:
                 print(f"[trip] leg {i} failed {tries} times: stopping. Run the same command to try again.")
                 show(trip)
@@ -117,7 +144,7 @@ def main(argv=None, go=run_go) -> int:
                   f"{', ticket held' if leg['ticket'] else ''}", flush=True)
             t0 = time.time()
             log = folder / f"{path.stem}_leg{i}_{time.strftime('%H%M%S')}.log"
-            out = go(leg, log, a.max_min * 60.0)
+            out = go(leg, log, a.max_min * 60.0, a.quiet_min * 60.0)
             r = read_result(out)
             leg["done"] = r["ok"]
             leg["ticket"] = False if r["ok"] else (leg["ticket"] or r["ticket"])

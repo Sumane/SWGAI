@@ -186,7 +186,10 @@ class NavigateTo(Skill):
             self._anomaly("waypoint_not_set", **data)
             _sync_mount(self.runner, state)      # keep the state honest even on this path
             return Result("failed", "waypoint_not_set", data)
-        outcome, d = self._drive(state, x, z, label)
+        # 24 Dec 23:11, Vreni Island: the theatre stands in the middle of its own circle. He was 28 m from the
+        # middle, in a circle of 30, and went on looking for a way to the middle. Inside is enough: stop, look.
+        on_foot = not getattr(self.runner, "mounted", False)
+        outcome, d = self._drive(state, x, z, label, stop_dist=max(3.0, 0.85 * radius) if badge and on_foot else None)
         data = {"outcome": outcome, "confirmed_via": via}
         if getattr(self, "monitor_fix", None) is not None:
             data["waypoint_monitor"] = self.monitor_fix
@@ -220,6 +223,12 @@ class NavigateTo(Skill):
                 return Result("failed", "no_badge_message", data)
             if outcome == "arrived" and d is not None and d > radius + 3:
                 return Result("stuck", "outside_radius", data)
+        if verify and outcome not in ("arrived", "dead"):
+            # he didn't get where he was told to stop, but he may have crossed the edge of the circle
+            confirmed = self._badge_confirmed(baseline)
+            if confirmed:
+                data["badge_message"] = confirmed[-1]
+                return Result("ok", "badge_confirmed", data)
         if d is not None:
             data["dist_to_target"] = round(d, 1)
         if outcome == "arrived":

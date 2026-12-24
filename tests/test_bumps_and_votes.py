@@ -419,3 +419,40 @@ def test_settings_keep_memory():
     assert s.nav.get("area_layers") is False        # boxed in no longer wipes an area
     assert s.nav.get("prior_wall_cost") >= 1000     # remembered walls count
     assert s.raw["vision"].get("memory") is True
+
+
+def test_two_cities_far_apart_load_at_once(tmp_path):
+    """24 Dec 22:10, Keren: the saved map of Naboo held Theed and Keren, 6 km apart. Loading it went over
+    every square metre in between (9 million) while the character stood still."""
+    import time
+
+    import numpy as np
+
+    from jedai.navigation.occupancy import TILE
+    vm = _mapper()
+    vm.layer.track_votes = True
+    rng, span = np.random.default_rng(1), TILE * vm.grid.res
+    near = [(3, -2), (4, -2), (3, -1), (6, 1)]
+    for k in near:
+        vm.grid.tiles[k] = rng.choice([-2.0, 0.0, 0.0, 2.0], size=(TILE, TILE)).astype(np.float32)
+    f = tmp_path / "naboo.npz"
+    vm.save(f)
+    one = _mapper()
+    one.layer.track_votes = True
+    assert one.load(f) == 4
+    # the same as one box round all of them, as it was
+    box = _mapper()
+    box.layer.track_votes = True
+    box.grid.tiles = {k: v.copy() for k, v in one.grid.tiles.items()}
+    box.layer.refresh(3 * span, -2 * span, 7 * span, 2 * span)
+    assert one.layer._mult == box.layer._mult and one.layer._votes == box.layer._votes and one.layer._votes
+    # and now a second city
+    vm.grid.tiles[(3 + int(6000 / span), -2)] = vm.grid.tiles[(3, -2)].copy()
+    vm.grid.tiles[(3, -2 + int(1400 / span))] = vm.grid.tiles[(3, -2)].copy()
+    vm.save(f)
+    t0 = time.time()
+    assert one.load(f) == 6
+    assert time.time() - t0 < 10.0
+    # another planet: nothing of this one stays behind
+    one.load(tmp_path / "rori.npz")
+    assert not one.layer._mult and not one.layer._votes

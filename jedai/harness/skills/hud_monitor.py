@@ -78,6 +78,41 @@ def checkbox_point(label, frame_shape, fallback=(0.21, 0.125)):
     return (int(x1 - 1.2 * lh), (y1 + y2) // 2), "label"
 
 
+OPTION_TABS = ("graphics", "terrain", "sound", "combat", "chat", "chat color", "alarm", "afk", "interface",
+               "controls", "misc")
+
+
+def misc_tab(boxes, frame_shape):
+    """Where the Misc tab of the open Options window is, or None when Options isn't open. 24 Dec 23:38: the
+    tab read "hisc", and the monitor stayed off for two legs. It's the last tab, one step below Controls:
+    any two tabs that were read say where."""
+    from difflib import SequenceMatcher
+
+    from .datapad import find_text
+    b = find_text(boxes, "misc")
+    if b is not None:
+        return _centre(b)
+    seen = {}
+    for text, b in boxes:
+        t = text.strip().lower()
+        for i, tab in enumerate(OPTION_TABS):
+            if abs(len(t) - len(tab)) <= 1 and SequenceMatcher(None, t, tab).ratio() >= 0.7:
+                seen.setdefault(i, _centre(b))
+    # the tabs are one column: keep those within a tab's width of the median
+    if len(seen) >= 3:
+        xs = sorted(x for x, _y in seen.values())
+        mid = xs[len(xs) // 2]
+        col = {i: c for i, c in seen.items() if abs(c[0] - mid) <= 0.02 * frame_shape[1]}
+        if len(OPTION_TABS) - 1 in col:
+            return col[len(OPTION_TABS) - 1]
+        if len(col) >= 3:
+            (i0, a), (i1, z) = min(col.items()), max(col.items())
+            step = (z[1] - a[1]) / (i1 - i0)
+            if step > 0:
+                return mid, int(round(z[1] + step * (len(OPTION_TABS) - 1 - i1)))
+    return None
+
+
 class WaypointMonitor:
     def __init__(self, runner, settings, sleep=time.sleep):
         self.runner, self.settings, self.sleep = runner, settings, sleep
@@ -123,7 +158,7 @@ class WaypointMonitor:
         keys.combo(*self.h.get("options_keys", ["CTRL", "o"]))
         self.sleep(1.5)
         frame, boxes = self._look("options")
-        misc = find_text(boxes, "misc")
+        misc = misc_tab(boxes, frame.shape)
         if misc is None:
             print("[wp-monitor] Options didn't show a Misc tab")
             if boxes and find_text(boxes, "done", "options", "controls", "graphics"):
@@ -132,7 +167,7 @@ class WaypointMonitor:
                 keys.press("ESC")
                 self.sleep(0.8)
             return None
-        keys.click(*_centre(misc))
+        keys.click(*misc)
         self.sleep(1.0)
         frame, boxes = self._look("misc")
         label = monitor_label(boxes)

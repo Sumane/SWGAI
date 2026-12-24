@@ -1186,6 +1186,7 @@ class NavigationRunner:
             self.planner = self._make_planner(self.base_planet, prior=True)
         self.navigator.reset()
         self.navigator.known_target = tuple(target_xz) if target_xz is not None else None
+        self.navigator.known_by_estimate = False
         if target_xz is not None:
             self.borrow_map(self.player[::2] if self.player[0] is not None else None, tuple(target_xz))
         self._stop_override = stop_dist
@@ -2264,7 +2265,9 @@ class NavigationRunner:
                 # run 3,657 of 3,694 waypoint readings were rejected as misreads,
                 # so it never registered arriving and wandered off.
                 wp_dist, dist = dist, int(round(math.hypot(kt[0] - pos[0], kt[1] - pos[1])))
-                if wp_dist is not None and abs(wp_dist - dist) > 25 + 0.05 * dist:
+                if wp_dist is not None and self.navigator.known_by_estimate:
+                    dist = wp_dist                  # worked out from the panel: the panel has the last word
+                elif wp_dist is not None and abs(wp_dist - dist) > 25 + 0.05 * dist:
                     # two readings disagree: believe the one nearer the last good distance
                     last = self.last_valid_dist
                     if last is not None and abs(wp_dist - last) < abs(dist - last):

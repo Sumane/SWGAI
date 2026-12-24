@@ -117,3 +117,21 @@ def test_the_arrows_line_is_never_taken_for_the_monitor():
     assert hm.monitor_label(boxes) is None
     assert hm.monitor_label(boxes + [("onscreen waypoint monitor", (1, 1, 2, 2))]) == (1, 1, 2, 2)
 
+
+
+# what the OCR made of the tabs on 24 Dec 23:38 (2560x1440), Graphics open
+TABS_2338 = [("options", (399, 79, 459, 91)), ("show help", (921, 85, 977, 99)), ("graphics", (520, 106, 562, 114)),
+             ("grapnics_", (436, 114, 478, 122)), ("errain", (440, 142, 476, 150)), ("souno", (442, 170, 472, 178)),
+             ("combat", (438, 198, 478, 206)), ("chat", (445, 225, 475, 237)), ("chat color", (431, 251, 487, 265)),
+             ("alatt", (442, 282, 472, 290)), ("afk", (447, 309, 471, 321)), ("interface", (433, 337, 485, 349)),
+             ("conbols", (437, 365, 481, 377)), ("hisc", (446, 394, 470, 402)), ("cancel", (123, 475, 157, 487))]
+
+
+def test_the_misc_tab_is_found_when_it_reads_hisc():
+    shape = (1440, 2560, 3)
+    x, y = hm.misc_tab(TABS_2338, shape)
+    assert abs(x - 458) <= 3 and abs(y - 398) <= 3
+    x, y = hm.misc_tab([t for t in TABS_2338 if t[0] != "hisc"], shape)      # not read at all: below Controls
+    assert abs(x - 458) <= 4 and abs(y - 398) <= 5
+    assert hm.misc_tab([], shape) is None
+    assert hm.misc_tab([("chat", (445, 1225, 475, 1237)), ("combat", (900, 198, 950, 206))], shape) is None

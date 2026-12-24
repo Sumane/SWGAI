@@ -850,7 +850,9 @@ def test_clean_waypoints_removes_unreadable_panel_row_via_cross(tmp_path, monkey
         boxes = grid if label != "escape" else []
         return np.zeros((1440, 2560, 3), np.uint8), boxes
 
-    c = dp.CleanWaypoints(Runner, FakeSettings(), sleep=lambda _: None)
+    st = FakeSettings()
+    st.raw = {"harness": {**FakeSettings.raw["harness"], "panel_cross_deletes": True}}      # (off since 24 Dec)
+    c = dp.CleanWaypoints(Runner, st, sleep=lambda _: None)
     c._look = fake_look
     res = c.run(WorldState(":memory:"), extra=["New Waypoint"])
     assert res.ok, (res.status, res.reason)
@@ -892,7 +894,9 @@ def test_clean_waypoints_panel_cross_no_effect_is_an_anomaly(tmp_path, monkeypat
     def fake_look(label="look"):
         return np.zeros((1440, 2560, 3), np.uint8), (grid if label != "escape" else [])
 
-    c = dp.CleanWaypoints(Runner, FakeSettings(), sleep=lambda _: None)
+    st = FakeSettings()
+    st.raw = {"harness": {**FakeSettings.raw["harness"], "panel_cross_deletes": True}}      # (off since 24 Dec)
+    c = dp.CleanWaypoints(Runner, st, sleep=lambda _: None)
     c._look = fake_look
     res = c.run(WorldState(":memory:"), extra=["New Waypoint"])
     assert not res.ok and res.reason == "anomaly"
@@ -1614,7 +1618,7 @@ def test_chain_travel_strings_navigate_buy_and_clean(tmp_path):
     # no death check up front (Marc, 16 Nov): only a failed step asks
     assert [c[0] for c in calls] == ["mount", "navigate_to", "travel_to", "clean_waypoints"]
     nav = calls[1][1]
-    assert (nav["x"], nav["z"], nav["stop"]) == (-4991, 4072, 5.0) and nav["label"] == "route_theed_shuttle_b"
+    assert (nav["x"], nav["z"], nav["stop"]) == (-4991, 4072, 5.0) and nav["label"] == "route_walk"
     assert calls[2][1] == {"to": "Keren Starport"}
 
 
@@ -1760,7 +1764,7 @@ def test_chain_travel_interplanetary_approaches_the_nearest_starport(tmp_path):
     assert [c[0] for c in calls][:3] == ["mount", "navigate_to", "travel_to"]
     nav = calls[1][1]
     # indoor starport (20 Nov): in by its doorway, then the recorded walk to the terminal
-    assert (nav["x"], nav["z"], nav["stop"]) == (-4853, 4169, 4.0) and nav["label"] == "route_theed_spaceport_door"
+    assert (nav["x"], nav["z"], nav["stop"]) == (-4853, 4169, 4.0) and nav["label"] == "route_walk_door"
     assert calls[2][1] == {"to": "Coronet Starport", "to_planet": "corellia"}
 
 
@@ -2612,6 +2616,7 @@ def test_chain_goes_round_by_the_navmesh_when_the_npc_is_on_another_level(tmp_pa
     """17 Nov: beside the waypoint on the flat, the NPC 2 m up on a terrace: the talk fails,
     level_route walks round to his level, then the talk again."""
     chain, calls, s = _chain_rig(tmp_path, pos=(-5104, 4142))
+    chain.settings.raw = {**chain.settings.raw, "planner": {"navmesh_prior": True}}      # (off by default)
     from jedai.harness.skill import Result as R
     n = {"npc": 0}
     class Follow(Skill):
@@ -2640,10 +2645,12 @@ def test_chain_goes_round_by_the_navmesh_when_the_npc_is_on_another_level(tmp_pa
     assert calls[3][1]["goal"] == (-5620.0, 4710.0)
 
 
-def test_chain_falls_back_to_dstar_when_something_blocks_the_npc(tmp_path):
+@pytest.mark.parametrize("navmesh", [True, False])
+def test_chain_falls_back_to_dstar_when_something_blocks_the_npc(tmp_path, navmesh):
     """17 Nov (Marc): a wall between us and the NPC on the same level: the navmesh has no other
     level to go to, so D* to his spot, on foot, then talk again."""
     chain, calls, s = _chain_rig(tmp_path, pos=(-5104, 4142))
+    chain.settings.raw = {**chain.settings.raw, "planner": {"navmesh_prior": navmesh}}
     from jedai.harness.skill import Result as R
     n = {"npc": 0}
     class Follow(Skill):
@@ -2674,9 +2681,10 @@ def test_chain_falls_back_to_dstar_when_something_blocks_the_npc(tmp_path):
         chain.registry.register(k)
     res = chain._mission_leg("important policy speech", {}, "destination", 1500.0)
     assert res.ok, res
-    assert [c[0] for c in calls if c[0] != "clean_waypoints"] == ["follow_waypoint", "close_in", "mission_npc", "level_route", "navigate_to", "mission_npc"]
-    assert [c[0] for c in calls].index("clean_waypoints") == 5        # route_npc deleted before the talk
-    nav = calls[4][1]
+    assert [c[0] for c in calls if c[0] != "clean_waypoints"] == \
+        ["follow_waypoint", "close_in", "mission_npc", *(["level_route"] if navmesh else []), "navigate_to", "mission_npc"]
+    assert [c[0] for c in calls].index("clean_waypoints") == 4 + navmesh       # route_npc deleted before the talk
+    nav = calls[3 + navmesh][1]
     assert (nav["x"], nav["z"], nav["stop"]) == (-5620.0, 4710.0, 3.0)
 
 
@@ -2796,6 +2804,23 @@ def test_travel_tells_the_driver_that_within_reach_is_there(tmp_path):
     assert r.also_arrive is None                    # the next drive has its own
 
 
+def test_travel_one_misread_position_does_not_send_him_off_again(tmp_path):
+    """24 Dec 21:57, Coronet: arrived 18 m from the shuttle, read once as 41 m."""
+    import types
+    from jedai.harness.skills.travel import TravelTo
+    reads = [(-92.0, -4727.0), (-91.0, -4728.0), (-69.0, -4728.0), (-69.0, -4728.0)]
+    drives = []
+    r = types.SimpleNamespace(
+        keys=types.SimpleNamespace(chat=lambda s: None, release_all=lambda: None), also_arrive=None,
+        hud=types.SimpleNamespace(read_coords=lambda f: (lambda p: (p[0], 28.0, p[1]))(reads.pop(0) if len(reads) > 1 else reads[0])),
+        screen=types.SimpleNamespace(grab=lambda: None), should_stop=lambda: False,
+        navigate=lambda **kw: drives.append(kw) or "arrived_goal")
+    s = types.SimpleNamespace(raw={"harness": {"travel_drive": True, "waypoint_command": None}}, nav={})
+    t = TravelTo(r, s, sleep=lambda _: None, world_points={}, ports={})
+    _p, out = t._drive((-51.3, -4734.8), 23.0, "shuttle", stand=(-67.5, -4728.5))
+    assert out == "arrived" and len(drives) == 1
+
+
 def test_travel_aims_at_a_walked_spot_by_the_terminal(tmp_path):
     """2 Dec 21:20: aimed at the kiosk's own cell (ringed by bumps), D* took an unwalked way
     round through a wall; aimed at the nearest spot within reach that the bot has stood on, it
@@ -2835,3 +2860,23 @@ def test_travel_aims_at_a_walked_spot_by_the_terminal(tmp_path):
     pos, err = t._go_to(r.pos, (-95, -4710), None, "terminal", 5.0)
     assert err is None and r.calls == [((-98.5, -4712.5), 1.5)]
     assert t._standing_spot((-95, -4710), 3.0) is None       # nothing walked within 3 m: aim at the spot
+
+
+def test_badge_on_foot_stops_once_he_is_well_inside_the_circle():
+    """24 Dec 23:11, Vreni Island: 28 m from the middle of a 30 m circle, with a theatre standing in the middle."""
+    r, s = FakeRunner(pos=(300.0, 375.0)), WorldState(":memory:")
+    r.mounted, r.chats = False, [OLD, NEW]
+    s.set_position("naboo", 0.0, 0.0)
+    res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=300.0, z=400.0, label="b", radius=30)
+    assert res.reason == "badge_confirmed" and r.stop == pytest.approx(25.5)
+
+
+def test_badge_counts_though_he_never_got_to_the_middle():
+    r, s = FakeRunner(outcome="no_progress", pos=(300.0, 371.0)), WorldState(":memory:")
+    r.mounted, r.chats = False, [OLD, NEW]
+    s.set_position("naboo", 0.0, 0.0)
+    res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=300.0, z=400.0, label="b", radius=30)
+    assert res.reason == "badge_confirmed"
+    r.chats = [OLD, OLD]
+    res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=300.0, z=400.0, label="b", radius=30)
+    assert not res.ok

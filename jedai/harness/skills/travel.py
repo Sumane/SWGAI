@@ -223,6 +223,19 @@ class TravelTo(Skill):
         print(f"[travel] walk to {why}: {outcome} at {info.get('pos')}")
         return outcome, info
 
+    _monitor_checked = False
+
+    def _check_monitor(self):
+        """Once a run, with a waypoint just set: are there rows on the screen? 24 Dec 23:29: the monitor was
+        off, and he flew from Coronet to Talus without a compass; only the badge walk after it looked."""
+        if self._monitor_checked or not getattr(self.runner.hud, "waypoint_reader", None):
+            return
+        self._monitor_checked = True
+        from .hud_monitor import ensure_waypoint_monitor
+        fix = ensure_waypoint_monitor(self.runner, self.settings, self.sleep)
+        if fix.get("via") != "already":
+            print(f"[travel] waypoint monitor: {fix}")
+
     def _drive(self, spot, limit_m, why, legs=3, stand=None):
         """2 Dec 20:28 (Marc, watching the Coronet terminal walk hit walls): the walk to a
         terminal or pad used to be a blind replay of a recorded track (RouteFollower: no D*, no
@@ -256,6 +269,7 @@ class TravelTo(Skill):
                     self.runner.keys.chat(cmd.format(x=int(round(aim[0])), z=int(round(aim[1])), label="route_port"))
                     _noted(self.runner, aim)
                     self.sleep(float(h.get("waypoint_settle_s", 1.5)))
+                    self._check_monitor()
                 except Exception as e:  # noqa: BLE001
                     print(f"[travel] waypoint for the {why} drive not set: {e}")
             expect = math.hypot(aim[0] - pos[0], aim[1] - pos[1]) if pos else None
@@ -270,6 +284,14 @@ class TravelTo(Skill):
                 self.runner.keys.release_all()
             pos = self._raw_pos() or pos
             d = math.hypot(spot[0] - pos[0], spot[1] - pos[1]) if pos else None
+            if str(outcome).startswith("arrived") and d is not None and d > limit_m:
+                # 24 Dec 21:57, Coronet: he was there, one position was misread (41 m off), and he set off again
+                for _ in range(3):
+                    self.sleep(0.3)
+                    p = self._raw_pos()
+                    if p is not None and math.hypot(spot[0] - p[0], spot[1] - p[1]) <= limit_m:
+                        pos, d = p, math.hypot(spot[0] - p[0], spot[1] - p[1])
+                        break
             print(f"[travel] drive {leg + 1} to the {why}: {outcome}, {d if d is None else round(d, 1)} m left")
             if d is not None and d <= limit_m:
                 return pos, "arrived"

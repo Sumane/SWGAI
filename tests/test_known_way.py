@@ -144,3 +144,107 @@ def test_every_port_has_its_places():
             if p.get("terminals"):
                 assert p["terminal"] and p.get("transport") and (p.get("board") or p.get("near_pad"))
                 assert all(math.dist(q, p["transport"]) < 80 for q in p["terminals"]), (planet, name)
+
+
+def _slow_price(pl, a, b):
+    """The price worked out in full, as before 24 Dec's short cut for ground where nothing ever happened."""
+    zone, pl.evidence.zone = pl.evidence.zone, None
+    try:
+        return pl._edge_cost(a, b)
+    finally:
+        pl.evidence.zone = zone
+
+
+@pytest.mark.parametrize("known", [None, 40.0])
+def test_the_short_cut_for_untouched_ground_changes_no_price(tmp_path, known):
+    import random
+    pl = _planner(tmp_path, known_factor=5.0, region=6.0, region_r=4, clearance=0.7, between=6.0, twin_wall=45.0)
+    ev, r = pl.evidence, random.Random(4)
+    _track(ev, ROUND)
+    pl.known_way = known
+    pl.hints = NS(track_votes=True, _votes={(30, 5): (0.0, 2.0)}, multiplier=lambda n: 1.0)
+    pl._cell_states[(-15, 3)], pl._slow[(28, 8)] = 1, 4.0
+
+    def same():
+        for _ in range(4000):
+            a = (r.randint(-20, 40), r.randint(-15, 25))
+            b = (a[0] + r.choice((-1, 0, 1)), a[1] + r.choice((-1, 0, 1)))
+            if a != b:
+                assert pl._edge_cost(a, b) == pytest.approx(_slow_price(pl, a, b)), (a, b)
+    same()
+    assert (38, 20) not in ev.zone
+    for _ in range(2):
+        ev.add_fail((37, 20), (38, 20), sure=True)          # something new, out there
+    ev.lend({(-18, -12)}, {(-18, -14)})
+    same()
+
+
+def test_a_step_that_worked_does_not_empty_what_it_knows_of_the_walls(tmp_path):
+    ev = _planner(tmp_path).evidence
+    ev.add_fail((0, 0), (1, 0))
+    assert ev.near_failed((3, 0), 4) == 1 and ev._near
+    ev.add_pass((10, 0), (11, 0))
+    assert ev._near
+    ev.add_pass((0, 1), (1, 0))                             # and this one takes the wall away
+    ev.add_pass((0, 1), (1, 0))
+    assert ev.near_failed((3, 0), 4) == 0
+
+
+def test_new_ground_is_planned_a_bit_at_a_time_a_known_way_to_its_end(tmp_path):
+    """24 Dec, night: 180 m of new ground was 13 s of planning, 260 m gave no route at all."""
+    from jedai.navigation.navigator import Navigator
+    pl = _planner(tmp_path, known_factor=5.0)
+    _track(pl.evidence, [(x, 0) for x in range(0, 201)])
+    n = Navigator.__new__(Navigator)
+    n.cfg = {"dstar_horizon_m": 300.0, "dstar_horizon_new_m": 120.0}
+    n.r = NS(planner=pl)
+    n._node = lambda x, z: (int(x // 1), int(z // 1))
+    x, z, carrot = n._dstar_goal(0.5, 200.5, (0.5, 0.5))
+    assert carrot and z == pytest.approx(120.5) and n._horizon == 120.0
+    assert n._dstar_goal(200.5, 0.5, (0.5, 0.5)) == (200.5, 0.5, False)
+    assert n._dstar_goal(0.5, 100.5, (0.5, 0.5)) == (0.5, 100.5, False)
+    n.cfg["dstar_horizon_new_m"] = 0.0
+    assert n._dstar_goal(0.5, 200.5, (0.5, 0.5)) == (0.5, 200.5, False)
+
+
+def test_as_far_as_he_knows_the_way_then_explore(tmp_path):
+    """24 Dec 22:53, Bela Vistal: the ticket terminal was 10 m beside the track he had walked an hour before."""
+    from jedai.navigation.navigator import Navigator
+    from jedai.navigation.reach import known_part
+    pl = _planner(tmp_path, known_factor=5.0)
+    track = [(x, 0) for x in range(0, 41)] + [(40, z) for z in range(1, 41)] + [(x, 40) for x in range(41, 151)]
+    _track(pl.evidence, track)
+    cell, way, left = known_part(pl.evidence, (0, 0), (150, 52))
+    assert cell[1] == 40 and 140 <= cell[0] <= 150 and left < 13 and way > 150
+    assert known_part(pl.evidence, (0, 0), (-150, 0)) is None          # it leads the other way
+    assert known_part(pl.evidence, (0, 60), (150, 52)) is None         # too far off it
+    assert known_part(pl.evidence, (-6, 3), (150, 52))[0] == cell      # a few metres beside it is fine
+    n = Navigator.__new__(Navigator)
+    n.cfg = {"dstar_horizon_m": 300.0, "dstar_horizon_new_m": 80.0}
+    n.r = NS(planner=pl)
+    n._node = lambda x, z: (int(x // 1), int(z // 1))
+    goal = n._dstar_goal(150.5, 52.5, (0.5, 0.5))
+    assert goal == (cell[0] + 0.5, 40.5, True) and n._horizon == 16.0
+    n._look_for_known_way((0.5, 0.5), goal[:2])
+    assert pl.known_way == pytest.approx(way, rel=0.05)
+
+
+def test_a_straight_line_may_run_beside_his_track_but_not_near_a_bump(tmp_path):
+    """24 Dec 22:54, Bela Vistal: he copied every zigzag of the way there in hops of 1 m."""
+    from jedai.navigation.navigator import Navigator
+    pl = _planner(tmp_path, known_factor=5.0, clearance=0.7)
+    track = [(x, 1 if x % 7 == 3 else 0) for x in range(0, 13)]
+    _track(pl.evidence, track)
+    pl.known_way = 12.0
+    n = Navigator.__new__(Navigator)
+    n.r = NS(planner=pl)
+    n._node = lambda x, z: (int(x // 1), int(z // 1))
+    pl.get_planned_path = lambda max_steps=60: [(x + .5, z + .5) for x, z in track]
+    a, b = (0.5, 0.5), (12.5, 0.5)
+    n.cfg = {"cut_slack": 1.0, "cut_beside": 0}
+    assert n._line_as_good_as_route(a, b) is False
+    n.cfg["cut_beside"] = 2
+    assert n._line_as_good_as_route(a, b) is True
+    pl.evidence.add_fail((3, 1), (3, 0))                             # that's why he went round it
+    pl.evidence.add_fail((2, 0), (3, 0))
+    assert n._line_as_good_as_route(a, b) is False

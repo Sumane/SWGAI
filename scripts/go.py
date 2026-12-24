@@ -15,6 +15,7 @@ a step fails; if we're dead then, the clone is taken and the run stops.
     python scripts/go.py mission                                    # ...and take a delivery mission
     python scripts/go.py abort [--dry-run]                          # drop every mission we hold (datapad, Data tab)
     python scripts/go.py deliver                                    # take one and finish it: pickup, (shuttle), drop-off
+    python scripts/go.py deliver --count 10 --max-min 90            # ten in a row: what they pay, credits an hour
     python scripts/go.py boot                                       # start the game if needed, log in, enter the world
     python scripts/go.py waypoint-monitor                           # make sure the HUD waypoint monitor is on (Options > Misc)
     python scripts/go.py --boot deliver                             # boot first (if not in the world), then the goal
@@ -58,6 +59,8 @@ def main():
     m = sub.add_parser("mission"); m.add_argument("--dry-run", action="store_true")
     ab = sub.add_parser("abort"); ab.add_argument("--dry-run", action="store_true")
     dl = sub.add_parser("deliver"); dl.add_argument("--dry-run", action="store_true")
+    dl.add_argument("--count", type=int, default=1, help="this many deliveries in a row")
+    dl.add_argument("--max-min", type=float, default=None, help="don't start another one after this many minutes")
     a = ap.parse_args()
 
     from pathlib import Path
@@ -155,7 +158,8 @@ def main():
         elif a.goal == "abort":
             res = chain.step("abort_missions", "drop every mission we hold", dry_run=a.dry_run, probe=True)
         elif a.goal == "deliver":
-            res = chain.deliver(dry_run=a.dry_run, resume=resume)
+            res = chain.deliver_many(a.count, max_min=a.max_min, resume=resume) if a.count > 1 and not a.dry_run \
+                else chain.deliver(dry_run=a.dry_run, resume=resume)
         elif a.goal == "waypoint-monitor":
             # a bot_ waypoint where we stand (clean_waypoints removes bot_ rows next run), then the
             # check: rows showing = on; none = Options > Misc > checkbox, verified, else put back

@@ -435,7 +435,9 @@ class CleanWaypoints(Skill):
             # panel, which blocks the chain. The panel reader (a different model) finds
             # those rows reliably, and each row's right edge carries a ✕ delete button
             # (shown while the datapad is open). Wipe the remaining rows from the top.
-            if names and not dry_run and not self.anomalies:
+            # 24 Dec 23:29: that ✕ is the close button of the monitor window itself. It "removed" a row by
+            # switching the whole monitor off, and he did Coronet -> Talus and a badge without a compass.
+            if h.get("panel_cross_deletes", False) and names and not dry_run and not self.anomalies:
                 self._destroy_panel_rows(names)
         except Exception as e:
             self._anomaly("exception", error=f"{type(e).__name__}: {e}")

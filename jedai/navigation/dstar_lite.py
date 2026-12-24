@@ -353,6 +353,15 @@ class DStarLite:
         price: base + per_unit * units when units > 0, the added part capped at `ceiling`
                (in cost; the settings give it as metres of walked ground)."""
         e = self.ev
+        zone = getattr(self.evidence, "zone", None)
+        if (zone is not None and b not in zone and b not in self._cell_states and b not in self._slow
+                and e["region_r"] < self.evidence.ZONE
+                and not (self.hints is not None and b in getattr(self.hints, "_votes", ()))):
+            # 24 Dec, night: nothing has ever happened here or near here. (300 m of new ground took D* 30 s.)
+            cost = max(self.cost_clear, self.cost_unexplored)
+            if self.known_way:
+                cost *= max(1.0, e["known_factor"])
+            return cost * math.sqrt(2) if a[0] != b[0] and a[1] != b[1] else cost
         st = self._state(b)
         wall_v = clear_v = 0.0
         # 2 Dec 19:01 (Marc: "when it gets to where its going, it should have updated those
@@ -481,7 +490,10 @@ class DStarLite:
         if node != self._goal:
             best = float('inf')
             for nb in self._neighbours(node):
-                c = self._edge_cost(node, nb) + self._g_val(nb)
+                g = self._g_val(nb)
+                if g >= best:                   # not reached yet, or dearer already: its price can't matter
+                    continue
+                c = self._edge_cost(node, nb) + g
                 if c < best:
                     best = c
             self._rhs[node] = best
@@ -494,9 +506,11 @@ class DStarLite:
             heapq.heappush(self._open, (key, node))
             self._open_set.add(node)
 
+    MAX_ITERATIONS = 1000000        # safety cap (24 Dec: 200000 was reached at 260 m of new ground: no route at all)
+
     def _compute_shortest_path(self):
         iterations = 0
-        max_iterations = 200000  # safety cap
+        max_iterations = self.MAX_ITERATIONS
 
         while self._open and iterations < max_iterations:
             iterations += 1

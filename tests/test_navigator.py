@@ -454,3 +454,52 @@ def test_cell_walked_long_ago_blocks_on_first_bump(tmp_path):
         conn.execute("UPDATE nav_cells SET updated_at = updated_at - 3*86400")
     n._mark_in_front((1.0, 1.0))
     assert n.r.db.get_state("naboo", nxt[0], nxt[1]) == BLOCKED
+
+
+# -- a mission's target, worked out from the panel (24 Dec, night) ----------------------------
+
+def _walk_and_read(nav, target, path, wrong=0):
+    """He walks `path`; the panel shows the distance in whole metres (`wrong` m off)."""
+    for x, z in path:
+        nav.observe_target((float(x), float(z)), round(math.hypot(target[0] - x, target[1] - z)) + wrong)
+
+
+def _bent():
+    return [(6 * i, 0) for i in range(12)] + [(66 + 2 * i, 6 * i) for i in range(1, 25)]
+
+
+def test_a_good_estimate_becomes_a_known_target(nav):
+    nav.cfg = dict(nav.cfg, estimate_known_m=8.0)
+    nav.heading = (1.0, 0.0)
+    nav.estimator.add((-6.0, 0.0), 316, "N", (1.0, 0.0))         # (a first guess: roughly ahead)
+    _walk_and_read(nav, (300.0, 80.0), _bent())
+    assert nav.known_by_estimate and math.dist(nav.known_target, (300.0, 80.0)) < 4.0
+    # and it stays that way as long as the panel agrees
+    _walk_and_read(nav, (300.0, 80.0), [(120 + 6 * i, 140) for i in range(8)])
+    assert nav.known_target is not None
+
+
+def test_a_known_target_the_panel_does_not_agree_with_is_dropped(nav, capsys):
+    nav.cfg = dict(nav.cfg, estimate_known_m=8.0)
+    nav.heading = (1.0, 0.0)
+    nav.estimator.add((-6.0, 0.0), 316, "N", (1.0, 0.0))
+    _walk_and_read(nav, (300.0, 80.0), _bent())
+    assert nav.known_by_estimate
+    _walk_and_read(nav, (420.0, -60.0), [(120, 140), (126, 140)])   # the mission's waypoint has jumped (picked up)
+    assert nav.known_target is not None                           # two odd readings: could be the OCR
+    _walk_and_read(nav, (420.0, -60.0), [(132, 140), (138, 140)])
+    assert nav.known_target is None and not nav.known_by_estimate
+
+
+def test_real_coordinates_are_never_dropped_for_a_reading(nav):
+    nav.known_target = (300.0, 80.0)
+    _walk_and_read(nav, (420.0, -60.0), _bent())
+    assert nav.known_target == (300.0, 80.0)
+
+
+def test_no_estimate_is_known_when_switched_off(nav):
+    nav.heading = (1.0, 0.0)
+    nav.cfg = dict(nav.cfg, estimate_known_m=0.0)
+    nav.estimator.add((-6.0, 0.0), 316, "N", (1.0, 0.0))
+    _walk_and_read(nav, (300.0, 80.0), _bent())
+    assert nav.known_target is None
