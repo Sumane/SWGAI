@@ -1,0 +1,19 @@
+#!/bin/bash
+# F step 3: clean console shutdown of core3 (saves), no auto-restart.
+export TMUX=/tmp/tmuxdeb/root/usr/bin/tmux
+echo "== update restart policy"
+docker update --restart=no swgemu-core3
+echo "== send shutdown 0 to console (tmux session core3)"
+$TMUX send-keys -t core3 'shutdown 0' Enter
+date '+%H:%M:%S'
+for i in $(seq 1 90); do
+    st=$(docker inspect --format '{{.State.Status}}' swgemu-core3 2>/dev/null)
+    if [ "$st" = "exited" ]; then
+        echo "container exited after $((i*2))s"
+        break
+    fi
+    sleep 2
+done
+docker inspect --format 'status={{.State.Status}} exitcode={{.State.ExitCode}} finished={{.State.FinishedAt}} restart={{.HostConfig.RestartPolicy.Name}}' swgemu-core3
+echo "== server log tail"
+tail -12 /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log

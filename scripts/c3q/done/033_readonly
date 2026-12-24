@@ -1,0 +1,20 @@
+#!/bin/bash
+# READ ONLY (Claude 018 steps 1-2): BDB strings for character attributes,
+# current galaxy table, running processes, AutoReg default. No writes.
+C=swgemu-core3
+docker exec --user 0 $C bash -c '
+B=/home/swgemu/workspace/Core3/MMOCoreORB/bin
+echo "== strings databases.db (character attrs)"
+strings -a $B/databases.before_big_trip/databases.db | grep -i -m12 "sumane\|larif\|human\|male\|female"
+echo "== strings databases.db (template-ish)"
+strings -a $B/databases.before_big_trip/databases.db | grep -i -m6 "template\|object/mobile\|creature"
+echo "== live databases.db same search"
+strings -a $B/databases/databases.db 2>/dev/null | grep -i -m6 "sumane\|larif"
+echo "== galaxy table now"
+mysql -e "select * from swgemu.galaxy; select count(*) as tables from information_schema.tables where table_schema=\"swgemu\";"
+echo "== running"
+ps aux | grep -E "core3|mariadb|mysqld|screen|gdb" | grep -v grep
+echo "== AutoReg in conf"
+grep -rn "AutoReg" $B/conf/*.lua | head -5
+'
+date '+%H:%M:%S'

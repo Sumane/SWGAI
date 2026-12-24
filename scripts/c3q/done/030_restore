@@ -1,0 +1,22 @@
+#!/bin/bash
+# F recovery per Claude 20-min rule: restore old config, start core3 as before.
+# mysql is up again (job 028). core3 inferior is dead, gdb at prompt.
+export LD_LIBRARY_PATH=/tmp/tmuxdeb/root/usr/lib/x86_64-linux-gnu
+unset TMUX
+TM=/tmp/tmuxdeb/root/usr/bin/tmux
+C=swgemu-core3
+B=/home/swgemu/workspace/Core3/MMOCoreORB/bin
+echo "== restore config-local.lua"
+docker exec --user 0 $C bash -c "cp -a $B/conf.before_big_trip/config-local.lua $B/conf/config-local.lua && grep -n 'ZonesEnabled' $B/conf/config-local.lua"
+echo "== gdb run (core3 restart under same screen session)"
+$TM send-keys -t core3 'run' Enter
+sleep 50
+echo "== log tail"
+tail -12 /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log
+echo "== zones"
+grep -E "GroundZone|SpaceZone" /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log | tail -6
+echo "== free"
+free -h | head -2
+echo "== ports"
+ss -lun | grep -E ':44453|:44463' | head -4
+date '+%H:%M:%S'

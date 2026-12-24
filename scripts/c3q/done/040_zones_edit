@@ -1,0 +1,25 @@
+#!/bin/bash
+# Claude 021 step A prep: fresh dump before the change, then ZonesEnabled += naboo,rori,yavin4.
+# NEVER cat config-local.lua (it carries DBPass): only targeted greps here.
+set -u
+C=swgemu-core3
+CONF=/swgemu/core3/run/conf/config-local.lua
+OUT=/home/marc/dev/SWGAI/data/live/backups
+mkdir -p "$OUT"
+echo "== fresh pre-zones dump"
+docker exec --user 0 $C mysqldump --default-character-set=latin1 swgemu > "$OUT/swgemu_pre_zones_20261224.sql" 2>/dev/null
+echo "dump rc=$? size=$(stat -c%s "$OUT/swgemu_pre_zones_20261224.sql" 2>/dev/null)"
+echo "== conf path probe"
+docker exec --user 0 $C sh -c 'ls -la /swgemu/core3/run/conf/config-local.lua 2>&1 || find / -maxdepth 6 -name config-local.lua -not -path "*/proc/*" 2>/dev/null | head -3'
+echo "== backup of the file (copy, not delete)"
+docker exec --user 0 $C sh -c 'cp -n /swgemu/core3/run/conf/config-local.lua /swgemu/core3/run/conf/config-local.lua.bak_pre_zones 2>&1; ls -la /swgemu/core3/run/conf/config-local.lua*'
+echo "== before:"
+docker exec --user 0 $C grep -n "ZonesEnabled" /swgemu/core3/run/conf/config-local.lua
+echo "== sed edit"
+docker exec --user 0 $C sed -i 's/^ZonesEnabled = { "corellia", "tutorial" }$/ZonesEnabled = { "corellia", "tutorial", "naboo", "rori", "yavin4" }/' /swgemu/core3/run/conf/config-local.lua
+echo "sed rc=$?"
+echo "== after:"
+docker exec --user 0 $C grep -n "ZonesEnabled" /swgemu/core3/run/conf/config-local.lua
+echo "== free -h (host)"
+free -h | head -2
+date "+%H:%M:%S"

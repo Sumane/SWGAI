@@ -1,0 +1,17 @@
+#!/bin/bash
+# F step 4: rollback copies + zone config edit, done as root via ephemeral
+# container on the same bind mount (server tree is uid 44400, marc cannot write).
+docker run --rm --entrypoint bash -v /mnt/nvme/swg-home:/home/swgemu swgemu/core3-dev:latest -c '
+set -e
+B=/home/swgemu/workspace/Core3/MMOCoreORB/bin
+cp -a $B/databases $B/databases.before_big_trip
+cp -a $B/conf $B/conf.before_big_trip
+sed -i "s/ZonesEnabled = { \"corellia\", \"tutorial\" }/ZonesEnabled = { \"corellia\", \"tutorial\", \"naboo\", \"rori\", \"yavin4\" }/" $B/conf/config-local.lua
+echo "== zones line after edit"
+grep -n "ZonesEnabled" $B/conf/config-local.lua
+echo "== copies"
+ls -ld $B/databases.before_big_trip $B/conf.before_big_trip
+du -sh $B/databases.before_big_trip
+' 2>&1
+echo "rc=$?"
+date '+%H:%M:%S'

@@ -1,0 +1,23 @@
+#!/bin/bash
+# READ ONLY: labeled mysql schema/state dump for the rescue INSERT.
+C=swgemu-core3
+docker exec --user 0 $C bash -c '
+M="mysql -N"
+echo "== accounts schema"
+mysql -e "SHOW CREATE TABLE swgemu.accounts\G" 2>&1
+echo "== accounts rows"
+mysql -e "SELECT * FROM swgemu.accounts\G" 2>&1
+echo "== characters schema"
+mysql -e "SHOW CREATE TABLE swgemu.characters\G" 2>&1
+echo "== characters rows"
+mysql -e "SELECT * FROM swgemu.characters\G" 2>&1
+echo "== galaxy rows"
+mysql -e "SELECT * FROM swgemu.galaxy\G" 2>&1
+echo "== auto_increment"
+mysql -e "SELECT TABLE_NAME, AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA=\"swgemu\" AND TABLE_NAME IN (\"accounts\",\"characters\",\"galaxy\");" 2>&1
+echo "== db users"
+mysql -e "SELECT user, host FROM mysql.user;" 2>&1
+echo "== server db user test"
+mysql -e "SHOW GRANTS FOR \"swgemu\"@\"localhost\";" 2>&1 | head -3
+'
+date "+%H:%M:%S"

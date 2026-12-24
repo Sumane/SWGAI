@@ -1,0 +1,14 @@
+#!/bin/bash
+# F step 5: start server again via host tmux + run.sh (console restored).
+export LD_LIBRARY_PATH=/tmp/tmuxdeb/root/usr/lib/x86_64-linux-gnu
+unset TMUX
+TM=/tmp/tmuxdeb/root/usr/bin/tmux
+cd /mnt/nvme/Core3-src/docker || exit 1
+$TM kill-session -t core3 2>/dev/null
+date '+%H:%M:%S'
+$TM new -d -s core3 ./run.sh
+sleep 25
+docker inspect --format 'status={{.State.Status}} restart={{.HostConfig.RestartPolicy.Name}}' swgemu-core3
+echo "== log tail"
+tail -8 /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log
+date '+%H:%M:%S'

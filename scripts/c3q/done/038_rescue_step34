@@ -1,0 +1,28 @@
+#!/bin/bash
+# Rescue steps 3+4 (Claude 019 conditional GO; conditions (a)+(b) verified 15:14-15:17).
+# Step 3: dump swgemu DB to a host file OUTSIDE the container (unix-socket root, no password on cmdline).
+# Step 4: INSERT the one characters row; verify. No other DB edits.
+set -u
+C=swgemu-core3
+OUT=/home/marc/dev/SWGAI/data/live/backups
+mkdir -p "$OUT"
+DUMP="$OUT/swgemu_pre_rescue_20261224.sql"
+echo "== step 3: dump swgemu -> $DUMP"
+docker exec --user 0 $C mysqldump --default-character-set=latin1 swgemu > "$DUMP" 2>"$OUT/dump_err.txt"
+RC=$?
+SZ=$(stat -c%s "$DUMP" 2>/dev/null || echo 0)
+echo "dump rc=$RC size=$SZ"
+head -3 "$OUT/dump_err.txt"
+if [ "$RC" -ne 0 ] || [ "$SZ" -lt 100 ]; then
+  echo "DUMP FAILED - aborting before INSERT"
+  date "+%H:%M:%S"
+  exit 1
+fi
+echo "== step 4: INSERT characters row"
+docker exec --user 0 $C mysql swgemu -e "INSERT INTO characters (character_oid, account_id, galaxy_id, firstname, surname, race, gender, template, creation_date) VALUES (281474993514345, 1, 2, 'Sumane', 'Larif', 0, 0, 'object/creature/player/human_male.iff', '2026-12-24 11:54:26');" 2>&1
+echo "insert rc=$?"
+echo "== verify row"
+docker exec --user 0 $C mysql swgemu -e "SELECT character_oid, account_id, galaxy_id, firstname, surname, race, gender, template, creation_date FROM characters\G" 2>&1
+echo "== server health (core3 procs)"
+docker exec --user 0 $C pgrep -c core3 2>&1
+date "+%H:%M:%S"

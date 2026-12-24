@@ -1,0 +1,54 @@
+#!/bin/bash
+# READ ONLY: verify rescue condition (b): OID 281474993514345 really present in databases.
+# ASCII decimal grep + binary LE/BE scan (backup AND live dirs). Plus mysql read-only state.
+C=swgemu-core3
+docker exec --user 0 $C bash -c '
+B=/home/swgemu/workspace/Core3/MMOCoreORB/bin/databases.before_big_trip
+L=/home/swgemu/workspace/Core3/MMOCoreORB/bin/databases
+echo "== OID decimal ascii (backup)"
+grep -ra -l "281474993514345" $B 2>/dev/null
+echo "== OID decimal ascii (live)"
+grep -ra -l "281474993514345" $L 2>/dev/null
+echo "== OID 672961 ascii (backup)"
+grep -ra -l "281474993672961" $B 2>/dev/null
+echo "== tools"
+which python3 mysqldump mysql 2>/dev/null
+echo "== root my.cnf"
+ls -la /root/.my.cnf 2>/dev/null && echo HAS_RC || echo NO_RC
+echo "== mysql read-only"
+mysql -N -e "SHOW DATABASES;" 2>&1 | head -8
+mysql -N -e "SELECT COUNT(*) AS chars FROM swgemu.characters;" 2>&1
+mysql -N -e "SELECT * FROM swgemu.accounts LIMIT 5;" 2>&1
+mysql -N -e "SELECT * FROM swgemu.galaxy;" 2>&1
+echo "== binary OID scan (python3, backup+live)"
+python3 - <<PYEOF 2>&1 | head -30
+import glob, os
+le = bytes.fromhex("6967000100000100")
+be = bytes.fromhex("0001000001006769")
+dirs = ["/home/swgemu/workspace/Core3/MMOCoreORB/bin/databases.before_big_trip",
+        "/home/swgemu/workspace/Core3/MMOCoreORB/bin/databases"]
+for d in dirs:
+    for f in sorted(glob.glob(d + "/*")):
+        if not os.path.isfile(f):
+            continue
+        hits_le = hits_be = 0
+        try:
+            with open(f, "rb") as fh:
+                prev = b""
+                while True:
+                    chunk = fh.read(8 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    buf = prev + chunk
+                    hits_le += buf.count(le)
+                    hits_be += buf.count(be)
+                    prev = buf[-8:]
+        except Exception as e:
+            print(d.split("/")[-1], os.path.basename(f), "ERR", e)
+            continue
+        if hits_le or hits_be:
+            print(d.split("/")[-1], os.path.basename(f), "LE:", hits_le, "BE:", hits_be)
+print("scan done")
+PYEOF
+'
+date "+%H:%M:%S"

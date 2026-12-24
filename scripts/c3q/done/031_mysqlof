@@ -1,0 +1,23 @@
+#!/bin/bash
+# Recreate mysql user+schema that lived in the destroyed container layer,
+# then restart core3 under the existing gdb/screen session.
+C=swgemu-core3
+docker exec -i --user 0 $C bash <<'EOS'
+mysql -e "CREATE USER IF NOT EXISTS 'swgemu'@'localhost' IDENTIFIED BY '${DBPASS}'; CREATE USER IF NOT EXISTS 'swgemu'@'%' IDENTIFIED BY '${DBPASS}'; GRANT ALL ON \`${DBNAME}\`.* TO 'swgemu'@'localhost'; GRANT ALL ON \`${DBNAME}\`.* TO 'swgemu'@'%'; CREATE DATABASE IF NOT EXISTS \`${DBNAME}\`; FLUSH PRIVILEGES;" && echo USER-OK
+sed -e 's/^CREATE DATABASE.*/CREATE DATABASE IF NOT EXISTS `swgemu`;/' -e 's/^USE .*/USE `swgemu`;/' /home/swgemu/workspace/Core3/MMOCoreORB/sql/swgemu.sql | mysql && echo SCHEMA-OK
+mysql -e "update galaxy set address = '${GALAXY_ADDRESS}'; select address from galaxy;"
+mysql -N -e "show databases; select count(*) from swgemu.accounts;"
+EOS
+echo "== gdb restart core3"
+export LD_LIBRARY_PATH=/tmp/tmuxdeb/root/usr/lib/x86_64-linux-gnu
+unset TMUX
+TM=/tmp/tmuxdeb/root/usr/bin/tmux
+$TM send-keys -t core3 'run' Enter
+sleep 2
+$TM send-keys -t core3 'y' Enter
+sleep 55
+echo "== log tail"
+tail -6 /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log
+echo "== zones/ready"
+grep -E "GroundZone|SpaceZone|initialized|READY" /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log | tail -6
+date '+%H:%M:%S'

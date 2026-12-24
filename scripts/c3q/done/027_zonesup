@@ -1,0 +1,17 @@
+#!/bin/bash
+# F step 5 verify: wait for new zones (naboo/rori/yavin4) to come up.
+L=/mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log
+for i in $(seq 1 170); do
+    if grep -q "GroundZone rori" $L 2>/dev/null; then
+        echo "rori zone line seen after $((i*2))s"
+        break
+    fi
+    sleep 2
+done
+echo "== zone lines since restart"
+awk '/14:42:/,0' $L | grep -E "GroundZone|SpaceZone|ZonesEnabled|error|Error|ERROR" | head -30
+echo "== free"
+free -h | head -2
+echo "== ports"
+ss -lun | grep -E ':44453|:44463' | head -4
+date '+%H:%M:%S'

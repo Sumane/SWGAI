@@ -1,0 +1,15 @@
+#!/bin/bash
+# Step 5 (Claude 019): post-login verification + the missing backup dump. Read-only + dump only.
+set -u
+C=swgemu-core3
+echo "== accounts (AutoReg row; expect account_id=1, admin_level=0)"
+docker exec --user 0 $C mysql swgemu -e "SELECT account_id, username, created, active, admin_level FROM accounts\G" 2>&1
+echo "== characters"
+docker exec --user 0 $C mysql swgemu -e "SELECT character_oid, account_id, galaxy_id, firstname, surname, template FROM characters\G" 2>&1
+OUT=/home/marc/dev/SWGAI/data/live/backups
+mkdir -p "$OUT"
+DUMP="$OUT/swgemu_post_rescue_20261224.sql"
+echo "== post-rescue dump -> $DUMP"
+docker exec --user 0 $C mysqldump --default-character-set=latin1 swgemu > "$DUMP" 2>/dev/null
+echo "dump rc=$? size=$(stat -c%s "$DUMP" 2>/dev/null)"
+date "+%H:%M:%S"

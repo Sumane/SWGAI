@@ -1,0 +1,7 @@
+#!/bin/bash
+echo "== BEFORE =="; df -k / | tail -1; df -k /mnt/nvme | tail -1
+docker system df 2>&1
+echo "== PULL =="; docker pull debian:bookworm 2>&1 | tail -3
+echo "== AFTER =="; df -k / | tail -1; df -k /mnt/nvme | tail -1
+docker system df 2>&1
+docker images debian:bookworm --format '{{.Repository}}:{{.Tag}} {{.Size}}'

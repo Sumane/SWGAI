@@ -1,0 +1,17 @@
+#!/bin/bash
+# READ ONLY retry (Claude 018 step 1): BDB names may be UTF-16; strings -el.
+C=swgemu-core3
+docker exec --user 0 $C bash -c '
+B=/home/swgemu/workspace/Core3/MMOCoreORB/bin/databases.before_big_trip
+for f in $B/*.db; do
+  hits=$(strings -el "$f" 2>/dev/null | grep -i -m3 "sumane\|larif")
+  [ -n "$hits" ] && echo "== $f" && echo "$hits"
+done
+echo "== strings.db ascii"
+strings -a $B/strings.db 2>/dev/null | grep -i -m5 "sumane\|larif"
+echo "== databases.db utf16 attrs"
+strings -el $B/databases.db 2>/dev/null | grep -i -m8 "human\|male\|female\|template"
+echo "== databases.db ascii attrs"
+strings -a $B/databases.db 2>/dev/null | grep -i -m8 "human\|template"
+'
+date '+%H:%M:%S'

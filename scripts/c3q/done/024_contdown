@@ -1,0 +1,18 @@
+#!/bin/bash
+# F step 3b: container supervisor still up after core3 clean exit.
+# Stop inner stack politely (screen session, then mariadb), then docker stop.
+C=swgemu-core3
+echo "== quit inner screen session (gdb+core3 remnants)"
+docker exec --user swgemu $C bash -lc 'screen -S swgemu-server -X quit' 2>&1
+sleep 2
+echo "== mariadb clean shutdown"
+docker exec $C bash -c 'mysqladmin -uroot shutdown' 2>&1
+sleep 3
+docker exec $C bash -c 'pgrep -a mariadbd' 2>&1
+echo "== docker stop"
+date '+%H:%M:%S'
+docker stop -t 20 $C 2>&1
+docker inspect --format 'status={{.State.Status}} exitcode={{.State.ExitCode}} finished={{.State.FinishedAt}}' $C
+echo "== leftover container procs"
+docker top $C 2>&1 | head -8
+date '+%H:%M:%S'

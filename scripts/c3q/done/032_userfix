@@ -1,0 +1,24 @@
+#!/bin/bash
+# Align mysql user swgemu with the password in config-local.lua (read in-container,
+# never printed), grant privileges, restart core3.
+C=swgemu-core3
+docker exec -i --user 0 $C bash <<'EOS'
+B=/home/swgemu/workspace/Core3/MMOCoreORB/bin
+PASS=$(grep -m1 "^DBPass" $B/conf/config-local.lua | sed -E "s/^DBPass = '(.*)'$/\1/")
+[ -n "$PASS" ] && echo "pass-len=${#PASS}" || echo "PASS-EMPTY"
+mysql -e "ALTER USER 'swgemu'@'localhost' IDENTIFIED BY '${PASS}'; CREATE USER IF NOT EXISTS 'swgemu'@'%' IDENTIFIED BY '${PASS}'; GRANT ALL ON \`swgemu\`.* TO 'swgemu'@'localhost'; GRANT ALL ON \`swgemu\`.* TO 'swgemu'@'%'; FLUSH PRIVILEGES;" && echo USER-FIX-OK
+MYSQL_PWD="${PASS}" mysql -u swgemu -h 127.0.0.1 -e "select count(*) as chars from swgemu.characters;" && echo AUTH-OK
+EOS
+echo "== gdb restart core3"
+export LD_LIBRARY_PATH=/tmp/tmuxdeb/root/usr/lib/x86_64-linux-gnu
+unset TMUX
+TM=/tmp/tmuxdeb/root/usr/bin/tmux
+$TM send-keys -t core3 'run' Enter
+sleep 2
+$TM send-keys -t core3 'y' Enter
+sleep 60
+echo "== log tail"
+tail -4 /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log
+echo "== zones"
+grep -E "GroundZone|SpaceZone" /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log | tail -5
+date '+%H:%M:%S'

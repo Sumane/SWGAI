@@ -1,0 +1,11 @@
+#!/bin/bash
+C=swgemu-core3
+echo "== live container full datadir"
+docker exec --user 0 $C bash -c 'ls /var/lib/mysql'
+echo "== swgemu dir"
+docker exec --user 0 $C bash -c 'ls /var/lib/mysql/swgemu 2>&1 | head -10'
+echo "== databases in mysql"
+docker exec --user 0 $C bash -lc 'mysql -N -e "show databases;" 2>&1'
+echo "== image datadir full"
+docker run --rm --entrypoint bash swgemu/core3-dev:latest -c 'ls /var/lib/mysql; echo ---; ls /var/lib/mysql/swgemu 2>&1 | head -5'
+date '+%H:%M:%S'

@@ -1,0 +1,30 @@
+#!/bin/bash
+# Build monitor: every 10 min for up to 8 h.
+# Flags and exits on: LOW-RAM (sends C-c to core3), KILLED, BUILD-DONE.
+export LD_LIBRARY_PATH=/tmp/tmuxdeb/root/usr/lib/x86_64-linux-gnu
+TM=/tmp/tmuxdeb/root/usr/bin/tmux
+seen_compile=0
+for i in $(seq 1 48); do
+    echo "=== tick $i $(date '+%F %T') ==="
+    free -g | sed -n '1,2p'
+    docker stats --no-stream 2>&1
+    df -h / | tail -1
+    echo "vmstat: $(vmstat 1 2 | tail -1 | awk '{print "si="$7" so="$8" wa="$15}')"
+    echo "basalt: $(ps -o stat=,pcpu= -p 3960 2>/dev/null || echo GONE)"
+    OUT=$($TM capture-pane -p -t core3 -S -30 2>/dev/null | grep -iv password)
+    if echo "$OUT" | grep -qE 'ninja:|\[[0-9]+/1543\]|Building'; then seen_compile=1; fi
+    if echo "$OUT" | grep -qE '^Killed|signal 9|ninja: build stopped'; then
+        echo "FLAG KILLED"; echo "$OUT" | tail -10; exit 0
+    fi
+    if [ "$seen_compile" = 1 ] && echo "$OUT" | grep -qE '^swgemu@[^ ]*:[^$]*\$[ ]*$'; then
+        echo "FLAG BUILD-DONE"; echo "$OUT" | tail -6; exit 0
+    fi
+    AVAIL=$(free -g | awk '/^Mem:/{print $7}')
+    if [ "$AVAIL" -lt 1 ]; then
+        echo "FLAG LOW-RAM avail=${AVAIL}G - sending C-c"
+        $TM send-keys -t core3 C-c
+        echo "C-c sent"; exit 0
+    fi
+    [ "$i" = 48 ] && echo "FLAG TIMEOUT-8H"
+    sleep 600
+done

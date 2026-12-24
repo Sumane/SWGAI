@@ -1,0 +1,8 @@
+#!/bin/bash
+# F step 3 diagnose: why container still running after core3 clean shutdown.
+echo "== inspect"
+docker inspect --format 'pid1={{.State.Pid}} status={{.State.Status}} entrypoint={{.Config.Entrypoint}} cmd={{.Config.Cmd}}' swgemu-core3
+echo "== top"
+docker top swgemu-core3
+echo "== host procs in container cgroup"
+docker inspect --format '{{.State.Pid}}' swgemu-core3 | xargs -I{} ps -o pid,ppid,user,args -p {}

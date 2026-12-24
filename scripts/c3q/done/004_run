@@ -1,0 +1,8 @@
+#!/bin/bash
+export LD_LIBRARY_PATH=/tmp/tmuxdeb/root/usr/lib/x86_64-linux-gnu
+TMUX=/tmp/tmuxdeb/root/usr/bin/tmux
+cd /mnt/nvme/Core3-src/docker || exit 1
+$TMUX kill-session -t core3 2>/dev/null
+$TMUX new -d -s core3 ./run.sh
+echo "tmux rc=$?"
+$TMUX ls

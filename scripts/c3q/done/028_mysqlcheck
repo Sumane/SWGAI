@@ -1,0 +1,21 @@
+#!/bin/bash
+# F recovery: container was recreated at 14:42 (run.sh does docker container rm).
+# Check whether the mysql datadir survived (image-baked?) and start mariadb again.
+C=swgemu-core3
+echo "== image created"
+docker image inspect swgemu/core3-dev:latest --format '{{.Created}}'
+echo "== image datadir"
+docker run --rm --entrypoint bash swgemu/core3-dev:latest -c 'ls /var/lib/mysql 2>/dev/null | head -8; echo ---; ls /var/lib/mysql/swgemu 2>/dev/null | head -5'
+echo "== start mysqld_safe in container"
+docker exec -d --user 0 $C bash -lc 'mysqld_safe >/tmp/mysqld_safe.log 2>&1'
+for i in $(seq 1 30); do
+    docker exec --user 0 $C mysqladmin ping >/dev/null 2>&1 && { echo "mysql alive after $((i*2))s"; break; }
+    sleep 2
+done
+echo "== running mariadbd datadir"
+docker exec --user 0 $C bash -c 'ps -o args= -C mariadbd | head -2'
+echo "== data counts"
+docker exec --user 0 $C bash -lc 'mysql -N -e "select count(*) from swgemu.characters; select count(*) from swgemu.accounts; select count(*) from swgemu.galaxy;" 2>&1'
+echo "== live container datadir"
+docker exec --user 0 $C bash -c 'ls /var/lib/mysql | head -8'
+date '+%H:%M:%S'

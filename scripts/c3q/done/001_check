@@ -1,0 +1,7 @@
+#!/bin/bash
+echo "== id =="; id
+echo "== groups =="; groups
+echo "== docker info =="; docker info 2>&1 | grep -E "Root Dir|Storage Driver|Server Version|Cgroup"
+echo "== swap =="; free -g | grep -i swap
+echo "== nvme dirs =="; ls -ld /mnt/nvme/docker /mnt/nvme/containerd 2>&1
+echo "== df =="; df -h / /mnt/nvme | tail -2

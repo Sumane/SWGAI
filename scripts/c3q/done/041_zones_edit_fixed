@@ -1,0 +1,18 @@
+#!/bin/bash
+# Claude 021 step A: ZonesEnabled += naboo,rori,yavin4 in config-local.lua.
+# Correct container path (docker run -v /mnt/nvme/swg-home:/home/swgemu).
+# Dump already done by job 040 (15:33, swgemu_pre_zones_20261224.sql). NEVER cat the file (DBPass).
+set -u
+C=swgemu-core3
+CONF=/home/swgemu/workspace/Core3/MMOCoreORB/bin/conf/config-local.lua
+echo "== backup (copy, not delete)"
+docker exec --user 0 $C cp -n "$CONF" "$CONF.bak_pre_zones" 2>&1
+docker exec --user 0 $C ls -la "$CONF" "$CONF.bak_pre_zones" 2>&1 | head -4
+echo "== before:"
+docker exec --user 0 $C grep -n "ZonesEnabled" "$CONF"
+echo "== sed edit"
+docker exec --user 0 $C sed -i 's/^ZonesEnabled = { "corellia", "tutorial" }$/ZonesEnabled = { "corellia", "tutorial", "naboo", "rori", "yavin4" }/' "$CONF"
+echo "sed rc=$?"
+echo "== after:"
+docker exec --user 0 $C grep -n "ZonesEnabled" "$CONF"
+date "+%H:%M:%S"

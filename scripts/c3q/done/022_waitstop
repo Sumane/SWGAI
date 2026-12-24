@@ -1,0 +1,15 @@
+#!/bin/bash
+# F step 3 verify: wait for core3 container to exit after console shutdown.
+for i in $(seq 1 90); do
+    st=$(docker inspect --format '{{.State.Status}}' swgemu-core3 2>/dev/null)
+    if [ "$st" = "exited" ]; then
+        echo "container exited after $((i*2))s"
+        break
+    fi
+    sleep 2
+done
+docker inspect --format 'status={{.State.Status}} exitcode={{.State.ExitCode}} finished={{.State.FinishedAt}} restart={{.HostConfig.RestartPolicy.Name}}' swgemu-core3
+echo "== server log tail"
+tail -20 /mnt/nvme/swg-home/workspace/Core3/MMOCoreORB/bin/log/core3.log
+echo "== free"
+free -h | head -2

@@ -1,0 +1,26 @@
+#!/bin/bash
+# READ ONLY: why no strings hits? list files/sizes, peek content, sweep all files.
+C=swgemu-core3
+docker exec --user 0 $C bash -c '
+B=/home/swgemu/workspace/Core3/MMOCoreORB/bin/databases.before_big_trip
+L=/home/swgemu/workspace/Core3/MMOCoreORB/bin/databases
+echo "== backup dir"
+ls -la $B
+echo "== live dir"
+ls -la $L
+echo "== head of backup databases.db"
+xxd $B/databases.db 2>/dev/null | head -6
+echo "== head of live databases.db"
+xxd $L/databases.db 2>/dev/null | head -6
+echo "== grep Sumane all backup files (ascii)"
+grep -ra -l "Sumane" $B 2>/dev/null
+echo "== grep Sumane all live files (ascii)"
+grep -ra -l "Sumane" $L 2>/dev/null
+echo "== strings -el sweep all backup files"
+for f in $B/*; do
+  hits=$(strings -el "$f" 2>/dev/null | grep -i -m2 "sumane\|larif\|human")
+  [ -n "$hits" ] && echo "$f: $hits"
+done
+echo done
+'
+date '+%H:%M:%S'

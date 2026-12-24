@@ -1,0 +1,6 @@
+#!/bin/bash
+cd /mnt/nvme/Core3-src/docker || exit 1
+./build.sh
+rc=$?
+echo "BUILD_RC=$rc"
+exit $rc
