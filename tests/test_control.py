@@ -58,7 +58,10 @@ def test_navigator_and_controller_end_to_end(tmp_path):
     kc.key_down("FORWARD")
     kc.stop_movement()
     t.join(3)
-    assert inp.events[:3] == [("press", "numlock"), ("down", "up"), ("press", "numlock")]
+    # 24 Dec: it starts by letting go of the movement keys (an earlier one may have died holding one)
+    start = next(i for i, (what, _k) in enumerate(inp.events) if what != "up")
+    assert ("up", "up") in inp.events[:start] and ("up", "numlock") not in inp.events[:start]
+    assert inp.events[start:start + 3] == [("press", "numlock"), ("down", "up"), ("press", "numlock")]
     assert ("up", "up") in inp.events
 
 
@@ -81,3 +84,56 @@ def test_dismount_key_method(tmp_path):
     kc.send = lambda payload, wait_for_idle=True, timeout=None: sent.append(payload)
     kc.dismount("key", key="9")
     assert sent[-1] == {"cmd": "PRESS", "key": "9"}
+
+
+class PickyInput(FakeInput):
+    """Like XTest: an unknown key name raises."""
+
+    def keyDown(self, k):
+        if k == "numpad3":
+            raise ValueError("No keycode for key 'numpad3' on this X display")
+        super().keyDown(k)
+
+
+def test_a_bad_key_name_is_reported_and_the_controller_lives(tmp_path, capsys):
+    """24 Dec 13:20: hold:NUMPAD3 killed the controller, and the test looked like it had worked."""
+    path = tmp_path / "c.json"
+    inp = PickyInput()
+    mc = MasterController(CommandChannel(path), KEYS, "f8", inp, StopAfter(1.5))
+    t = threading.Thread(target=mc.run, daemon=True)
+    t.start()
+    kc = KeyClient(CommandChannel(path), ack_timeout=1.0)
+    kc.tap("NUMPAD3", 0.01)
+    assert kc.unanswered == 0 and "numpad3" in kc.channel.last_error
+    assert "couldn't do TAP" in capsys.readouterr().out
+    kc.key_down("FORWARD")                       # still there
+    assert ("down", "up") in inp.events and kc.channel.last_error is None
+    t.join(3)
+
+
+def test_unanswered_commands_are_counted(tmp_path):
+    kc = KeyClient(CommandChannel(tmp_path / "c.json"), ack_timeout=0.02)
+    kc.press("x"), kc.press("x")
+    assert kc.unanswered == 2
+
+
+def test_turn_keys_follow_the_characters_bindings(tmp_path):
+    """LEFT / RIGHT mean whatever key turns this character; everything else is untouched."""
+    from jedai.control.keys import load_turn_keys, save_turn_keys
+    inp = FakeInput()
+    mc = MasterController(CommandChannel(tmp_path / "c.json"), KEYS, "f8", inp, StopAfter(0))
+    kc = KeyClient(CommandChannel(tmp_path / "c.json"))
+    kc.channel = type("C", (), {"write": lambda s, p: bool(mc.execute(p)) or True,
+                                "wait_for_idle": lambda s, t: True, "last_error": None})()
+    kc.tap("LEFT", 0.0)
+    kc.set_turn_keys("num1", "num3")
+    kc.tap("LEFT", 0.0), kc.key_down("RIGHT"), kc.key_down("FORWARD"), kc.combo("CTRL", "RIGHT", duration=0.0)
+    downs = [k for what, k in inp.events if what == "down"]
+    assert downs == ["left", "num1", "num3", "up", "ctrl", "num3"]
+    inp.events.clear()
+    mc.execute({"cmd": "RELEASE_ALL"})           # lets go of num3 too, though it isn't in the key map
+    assert ("up", "num3") in inp.events
+    s = type("S", (), {"path": lambda self, k: tmp_path / "h"})()
+    assert load_turn_keys(s) == {}
+    save_turn_keys(s, kc.turn_keys)
+    assert load_turn_keys(s) == {"LEFT": "num1", "RIGHT": "num3"}

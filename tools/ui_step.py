@@ -13,7 +13,8 @@ Hand-driven UI steps on the game's display, for screens the bot has no skill for
 
 `run` does a whole sequence in one go (Marc: script it, stepping by hand is too slow). Steps:
 text:WORDS (find them on screen by OCR and click them), click:X,Y  double:X,Y  key:K  type:T
-hold:KEY,SECONDS (e.g. hold:RIGHT,2)  combo:KEY,KEY (together, e.g. combo:CTRL,o)
+hold:KEY,SECONDS (e.g. hold:RIGHT,2: the bot's turn-right key. Real keys in lower case: hold:right,2 = the
+arrow, hold:num3,2 = number pad 3)  combo:KEY,KEY (together, e.g. combo:CTRL,o)
 wait:SECONDS. It stops at the first text that isn't found. Afterwards it prints every word on
 screen with its picture position, so there is usually no need to open the picture. Each step
 that worked is appended to data/live/ui_step/steps.txt: the recipe for a proper skill.
@@ -116,7 +117,7 @@ def main(argv=None):
 
     from jedai.config import REPO_ROOT, settings
     from jedai.control.channel import CommandChannel
-    from jedai.control.keys import KeyClient
+    from jedai.control.keys import KeyClient, load_turn_keys
     from jedai.perception.screen import Screen
 
     screen = Screen.from_settings(settings)
@@ -135,7 +136,7 @@ def main(argv=None):
             sys.exit("a bot run is active: one at a time")
         if not running("run_controller.py"):
             sys.exit("the key controller isn't running: start scripts/run_controller.py")
-        keys = KeyClient(CommandChannel(settings.path("command_file")))
+        keys = KeyClient(CommandChannel(settings.path("command_file")), turn_keys=load_turn_keys(settings))
         h, w = screen.grab().shape[:2]
         if any(k in ("click", "double") and not (0 <= v[0] < WIDTH and 0 <= v[1] < h * WIDTH / w)
                for k, v in steps):
@@ -167,6 +168,9 @@ def main(argv=None):
     path = out / f"{time.strftime('%Y%m%d_%H%M%S')}_{a.do}.jpg"
     cv2.imwrite(str(path), cv2.resize(img, (WIDTH, round(h * WIDTH / w)), interpolation=cv2.INTER_AREA))
     print(path)
+    from jedai.perception.mouse_mode import pointer_mode
+    if pointer_mode(img) is False:
+        print("NOTE: the client is in mouse-look mode (no pointer): clicks on icons do nothing. Tap key:ALT")
     if a.do in ("run", "text"):
         for t, b in read_words(img):
             print(f"{(b[0] + b[2]) * WIDTH // (2 * w):5d},{(b[1] + b[3]) * WIDTH // (2 * w):<5d} {t}")

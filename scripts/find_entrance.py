@@ -118,7 +118,7 @@ def main():
         return res, pos, d
 
     def stopped(res):
-        return res in ("stopped", "turn_keys_dead") or runner.should_stop() or time.time() > t_end
+        return res in ("stopped", "turn_keys_dead", "controller_dead") or runner.should_stop() or time.time() > t_end
 
     print("Switch to the game: starting in 5 s")
     time.sleep(5)

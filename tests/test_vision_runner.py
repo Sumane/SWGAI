@@ -476,18 +476,23 @@ def test_scan_notices_that_the_turn_keys_do_not_turn(tmp_path):
     assert "turn_keys_dead" in [k for k, _ in r.rec.events]
 
 
-class LookModeKeys(SimKeys):
-    """The client: ALT toggles mouse-look, and in it LEFT/RIGHT sidestep instead of turning."""
+class Client(SimKeys):
+    """The game's side of the turn keys: which pair turns him, whether ALT (mouse-look) makes
+    every pair sidestep, and which way round that starts."""
 
-    def __init__(self, world, looking, broken=False):
+    def __init__(self, world, turning_pair=("left", "right"), looking=False):
         super().__init__(world)
-        self.looking, self.broken, self.alts = looking, broken, 0
+        self.pair, self.looking, self.alts, self.turn_keys = turning_pair, looking, 0, {}
+
+    def set_turn_keys(self, left, right):
+        self.turn_keys = {"LEFT": left, "RIGHT": right}
 
     def tap(self, k, duration=0.0):
-        if self.looking or self.broken:
-            self.w.pos = (self.w.pos[0] + 2.5 * duration, self.w.pos[1])
-        else:
+        name = self.turn_keys.get(k, k.lower())
+        if name in self.pair and not self.looking:
             super().tap(k, duration)
+        else:                                      # sidestep, 4.5 m/s
+            self.w.pos = (self.w.pos[0] + (4.5 if k == "RIGHT" else -4.5) * duration, self.w.pos[1])
 
     def press(self, k, state=None):
         if k == "ALT":
@@ -495,31 +500,46 @@ class LookModeKeys(SimKeys):
             self.looking = not self.looking
 
 
-@pytest.mark.parametrize("facing", [0.0, 20.0, 100.0, 205.0, 340.0])
-@pytest.mark.parametrize("looking,broken,ok,alts", [(False, False, True, 0), (True, False, True, 1),
-                                                    (False, True, False, 2)])
-def test_turn_check(tmp_path, monkeypatch, facing, looking, broken, ok, alts):
-    """Marc, 24 Dec: left 90 must swing the waypoint arrow 90 to the right, from any facing."""
+def _turn_runner(tmp_path, monkeypatch, facing, **client):
     monkeypatch.setattr("jedai.navigation.runner.time.sleep", lambda s: None)
-    world = SimWorld(heading_deg=facing, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=42.0)
+    world = SimWorld(heading_deg=facing, wp_xz=(0.0, 400.0), pos=(0.0, 0.0), rate_deg_s=42.0)
     r = _scan_runner(tmp_path, world, 42.0)
-    r.keys = LookModeKeys(world, looking, broken)
-    r.target_status = lambda frame: (world.arrow(), 50, (0, 0))
+    r.s.raw["paths"]["harness_dir"] = str(tmp_path / "harness")
+    r.keys = Client(world, **client)
+    r.target_status = lambda frame: (world.arrow(), 400, (0, 0))
     r.cfg["standing_turn_deg_s"] = 42.0
     r.mounted = False
-    assert r.turn_check() is ok
-    assert r.keys.alts == alts
-    assert r.keys.looking is False                # left in pointer mode, or as it was found
-    if ok:
-        world.pos = (99.0, 99.0)
-        assert r.turn_check() is True and r.keys.alts == alts     # once per process
+    return r, world
+
+
+@pytest.mark.parametrize("facing", [0.0, 20.0, 100.0, 205.0, 340.0])
+@pytest.mark.parametrize("pair,looking,alts", [
+    (("left", "right"), False, 0),                 # the old character
+    (("num1", "num3"), False, 0),                  # 24 Dec: a new one, arrows sidestep
+    (("left", "right"), True, 1),                  # mouse-look
+    (("num1", "num3"), True, 1)])                  # both
+def test_turn_check_finds_the_keys_that_turn_him(tmp_path, monkeypatch, facing, pair, looking, alts):
+    """Marc, 24 Dec: left 90 must swing the waypoint arrow 90 to the right, from any facing."""
+    from jedai.control.keys import load_turn_keys
+    r, world = _turn_runner(tmp_path, monkeypatch, facing, turning_pair=pair, looking=looking)
+    assert r.turn_check() is True
+    assert r.keys.alts == alts and r.keys.looking is False
+    assert abs(world.pos[0]) < 0.01                # every sidestep was walked back
+    if pair == ("num1", "num3"):
+        assert load_turn_keys(r.s) == {"LEFT": "num1", "RIGHT": "num3"}    # for the other skills
+    before = world.h
+    assert r.turn_check() is True and world.h == before                    # once per process
+
+
+def test_turn_check_gives_up_and_leaves_things_as_they_were(tmp_path, monkeypatch):
+    from jedai.control.keys import load_turn_keys
+    r, _world = _turn_runner(tmp_path, monkeypatch, 0.0, turning_pair=("q", "e"))
+    assert r.turn_check() is False
+    assert r.keys.alts == 2 and r.keys.looking is False and r.keys.turn_keys == {}
+    assert load_turn_keys(r.s) == {}
 
 
 def test_turn_check_without_an_arrow_does_not_block_the_run(tmp_path, monkeypatch):
-    monkeypatch.setattr("jedai.navigation.runner.time.sleep", lambda s: None)
-    world = SimWorld(heading_deg=0.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=42.0)
-    r = _scan_runner(tmp_path, world, 42.0)
-    r.keys = LookModeKeys(world, False)
+    r, _world = _turn_runner(tmp_path, monkeypatch, 0.0)
     r.target_status = lambda frame: (None, None, None)
-    r.mounted = False
-    assert r.turn_check() is None and r.keys.alts == 0
+    assert r.turn_check() is None and r.keys.alts == 0 and r.keys.turn_keys == {}

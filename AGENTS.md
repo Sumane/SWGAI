@@ -5,6 +5,11 @@ player does: it looks at the screen and presses keys. The goal is a character th
 nothing to Jedi on Marc's own Core3 server. You run on Marc's PC (`marc-Agentic`, Ubuntu)
 through the DeepSeek harness, with a shell. Repo: `~/dev/SWGAI`.
 
+**Reporting to Marc (28 Nov): he reads on a phone.** End every report with one code block (```)
+holding the summary: at most ~15 short lines, no line over ~60 characters, key numbers and
+paths only (run folder, PASS/FAIL, distances, times, counts). Detail goes in the journal, not the
+reply. Put any question for Marc as the last line inside the block.
+
 Read this file fully before doing anything. Then read, in this order:
 
 000. `docs/VISION_NAV_PLAN.md`: **the current top priority (Marc, 27 Nov)**: the bot builds its

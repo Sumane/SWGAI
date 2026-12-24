@@ -28,6 +28,7 @@ class MasterController:
         self.input = input_backend
         self.key_state = key_state
         self.autorun_on = False
+        self._held = set()          # physical keys we pressed down and haven't let go
         self.channel.write({"cmd": "IDLE"})
 
     def _key(self, logical: str | None) -> str | None:
@@ -53,11 +54,13 @@ class MasterController:
             physical = self._key(instruction.get("key"))
             if physical:
                 self.input.keyDown(physical)
+                self._held.add(physical)
 
         elif cmd == "KEY_UP":
             physical = self._key(instruction.get("key"))
             if physical:
                 self.input.keyUp(physical)
+                self._held.discard(physical)
 
         elif cmd == "TAP":
             physical = self._key(instruction.get("key"))
@@ -105,6 +108,21 @@ class MasterController:
             print(f"[MC] Unknown command: {instruction}")
         return True
 
+    def handle(self, instruction: dict) -> bool:
+        """Run one command and acknowledge it. 24 Dec 13:20: an unknown key name ("numpad3") raised
+        out of here and killed the controller without a word; a run that loses its controller
+        carries on with whatever key was down. A command that fails is now reported back in the
+        acknowledgement, and the controller lives on."""
+        error = None
+        try:
+            if not self.execute(instruction):
+                return False
+        except Exception as e:  # noqa: BLE001 - whatever it was, keep serving
+            error = f"{type(e).__name__}: {e}"
+            print(f"[MC] {instruction.get('cmd')} {instruction.get('key') or instruction.get('keys') or ''} failed: {error}")
+        self.channel.write({"cmd": "IDLE", **({"error": error} if error else {})})   # acknowledge
+        return True
+
     def _type_secret(self, field: str):
         """Type username or password from jedai/control/secrets.py. Error messages
         name the field, never the value (the input backend's own errors can quote the
@@ -126,20 +144,27 @@ class MasterController:
             del value
 
     def release_all(self):
-        for physical in self.keymap.values():
+        for physical in [*self.keymap.values(), *sorted(self._held - set(self.keymap.values()))]:
             self.input.keyUp(physical)
+        self._held.clear()
         if self.autorun_on:
             self.input.press(self.keymap["AUTORUN"])
             self.autorun_on = False
 
     def run(self):
         print("=== Master Controller Online ===")
+        # An earlier controller may have died with a movement key held down. AUTORUN is a toggle
+        # (NumLock): never touched here.
+        for name in ("LEFT", "RIGHT", "FORWARD", "BACK", "num1", "num3", "num4", "num6"):
+            try:
+                self.input.keyUp(self._key(name))
+            except Exception as e:  # noqa: BLE001
+                print(f"[MC] couldn't release {name} at the start: {e}")
         print(f"Watching: {self.channel.path}")
         print(f"Press {self.kill_key.upper()} to stop.\n")
         while not self.key_state.is_pressed(self.kill_key):
             instruction = self.channel.read()
-            if instruction and self.execute(instruction):
-                self.channel.write({"cmd": "IDLE"})   # acknowledge
+            if instruction and self.handle(instruction):
                 time.sleep(0.005)
             else:
                 time.sleep(0.01)

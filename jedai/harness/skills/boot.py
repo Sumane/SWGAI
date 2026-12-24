@@ -307,8 +307,17 @@ class BootToGame(CleanWaypoints):
                     if entered:
                         print(f"[boot] the chat says 'You have entered {entered}'")
                     print("[boot] in the world")
+                    # 24 Dec: a new character starts in mouse-look, where menu clicks only swing
+                    # the camera round. Every menu skill needs the pointer.
+                    from ...perception.mouse_mode import ensure_pointer_mode
+                    try:
+                        pointer = ensure_pointer_mode(self.runner.screen, self.runner.keys, self.sleep)
+                    except Exception as e:  # noqa: BLE001 - never lose a good boot over this
+                        print(f"[boot] mouse mode not checked: {type(e).__name__}: {e}")
+                        pointer = None
                     return Result("ok", "", {"seen": seen, "seconds": round(self.clock() - t0, 1),
                                              "entered_city": entered,
+                                             "pointer_mode": pointer,
                                              "hud_cpu_fallbacks": cpu_fallbacks()})
                 self.sleep(1.5 if screen == "other" else 2.0)
                 continue

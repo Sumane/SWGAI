@@ -12,7 +12,7 @@ import sys
 import time
 
 from ..control.channel import CommandChannel
-from ..control.keys import KeyClient, kill_pressed
+from ..control.keys import KeyClient, kill_pressed, load_turn_keys, save_turn_keys
 from ..perception.depth_columns import column_rays
 from ..perception.depth_model import DepthModel
 from ..perception.screen import Screen
@@ -39,7 +39,7 @@ class NavigationRunner:
             hud = HudReader.from_settings(settings)
         self.hud = hud
         self.screen = screen or Screen.from_settings(settings)
-        self.keys = keys or KeyClient(CommandChannel(settings.path("command_file")))
+        self.keys = keys or KeyClient(CommandChannel(settings.path("command_file")), turn_keys=load_turn_keys(settings))
 
         self.vehicle_speeds = settings.load_vehicles()
         print(f"   Loaded speed config for: {list(self.vehicle_speeds)}")
@@ -738,13 +738,17 @@ class NavigationRunner:
     def turn_check(self):
         """Marc, 24 Dec: turn left 90 deg and the waypoint arrow must swing 90 deg to the right
         (straight ahead -> east). It is read as a change, so he needn't face the waypoint first.
-        No swing: the client is probably in mouse-look mode, where LEFT/RIGHT sidestep (24 Dec: two
-        runs, 16 min, 18 false bumps). Left ALT toggles that: tap it once and check again; still
-        no swing: tap it back and report. True = turns, False = doesn't, None = couldn't tell."""
+
+        Which keys turn depends on the character: a new one has the arrows on sidestep and turning
+        on number pad 1 / 3, and in mouse-look mode turn keys can sidestep too (24 Dec: two runs,
+        16 min, 18 false bumps). So try the keys in use, then the other pair, then both again with
+        mouse-look toggled (left ALT). The pair that turns him is kept and saved for every skill.
+        True = turns, False = nothing turns him, None = couldn't tell (no arrow)."""
         from .compass import ARROW_DEG
         if self._turn_ok or not self.cfg.get("turn_check", True) or self.navigator.mounted:
             return True
         rate = float(self.cfg.get("standing_turn_deg_s", 42.0))
+        secs = 90.0 / rate
 
         def arrow():
             seen = []
@@ -757,33 +761,63 @@ class NavigationRunner:
                 time.sleep(0.05)
             return None
 
-        def turned():
+        def turned(names):
             p0, a0 = self.read_position(), arrow()
-            self.keys.tap("LEFT", 90.0 / rate)
+            self.keys.tap("LEFT", secs)
             time.sleep(0.3)
             a1, p1 = arrow(), self.read_position()
             moved = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) if p0 and p1 else None
             swing = None if a0 is None or a1 is None else (ARROW_DEG[a1] - ARROW_DEG[a0]) % 360
-            self.rec.event("turn_check", before=a0, after=a1, swing_deg=swing, moved=moved)
-            print(f"   [turn check] left 90: arrow {a0} -> {a1}, moved {moved if moved is None else round(moved, 1)} m")
+            self.rec.event("turn_check", before=a0, after=a1, swing_deg=swing, moved=moved, keys=names)
+            print(f"   [turn check] left 90 with {names[0]}: arrow {a0} -> {a1}, "
+                  f"moved {moved if moved is None else round(moved, 1)} m")
             if swing is None:
                 return None
             # 8 sectors: a true 90 reads 90, or 45/135 when the arrow sits near a sector edge
-            return 45 <= swing <= 135 and (moved is None or moved <= 2.0)
+            ok = 45 <= swing <= 135 and (moved is None or moved <= 2.0)
+            if not ok and moved is not None and moved > 2.0:
+                self.keys.tap("RIGHT", secs)        # that was a sidestep: go back where he was
+                time.sleep(0.3)
+            return ok
 
         self.keys.stop_movement()
         self.keys.key_up("FORWARD")
         time.sleep(0.3)
-        ok = turned()
-        if ok is False:
-            print("   [turn check] he doesn't turn: leaving mouse-look (ALT) and checking again")
-            self.keys.press("ALT")
-            time.sleep(0.5)
-            ok = turned()
-            if ok is not True:
+        can_switch = hasattr(self.keys, "set_turn_keys")
+        base = dict(getattr(self.keys, "turn_keys", None) or {})
+        now = (base.get("LEFT", str(self.s.keys.get("LEFT", "left"))),
+               base.get("RIGHT", str(self.s.keys.get("RIGHT", "right"))))
+        pairs = [now]
+        if can_switch:
+            # num4 / num6 turn the camera, which is what the old character's arrows did: he runs
+            # where the camera points. num1 / num3 turn the character (needs Chase Camera on).
+            pairs += [p for p in (("num4", "num6"), ("num1", "num3"), ("left", "right")) if p != now]
+        ok, look = None, False
+        for look in (False, True):
+            if look:
+                print("   [turn check] nothing turns him: toggling mouse-look (ALT) and trying again")
+                self.keys.press("ALT")
+                time.sleep(0.5)
+            for pair in pairs:
+                if can_switch:
+                    self.keys.set_turn_keys(*pair)
+                ok = turned(pair)
+                if ok is not False:
+                    break
+            if ok is not False:
+                break
+        if ok is True:
+            self._turn_ok = True
+            if can_switch and pair != now:
+                print(f"   [turn check] {pair[0]} / {pair[1]} turn this character: using them from now on")
+                save_turn_keys(self.s, {"LEFT": pair[0], "RIGHT": pair[1]})
+        else:
+            if look:
                 self.keys.press("ALT")              # it wasn't that: put the mode back
-                ok = False
-        self._turn_ok = ok is True
+            if can_switch:
+                self.keys.turn_keys = base
+        if getattr(self, "_yaw", None) is not None:
+            self._yaw._pending = 0.0                # those taps were tests, and some didn't turn him
         return ok
 
     def hard_align(self, direction="N", timeout=10.0):
@@ -1969,6 +2003,13 @@ class NavigationRunner:
                     self._end_reason = "arrived_goal"
                     k.key_up("FORWARD")
                     return False
+            if getattr(self.keys, "unanswered", 0) >= 5:
+                # 24 Dec: the controller can die mid-run; "No acknowledgement" was printed and the
+                # run carried on for minutes with nobody pressing keys, filing bumps
+                print("\n[NAV] The key controller has stopped answering: ending the run")
+                self.rec.event("controller_dead", frame=frame, pos=pos)
+                self._end_reason = "controller_dead"
+                return False
             if self._turn_dead:
                 self._end_reason = "turn_keys_dead"
                 k.key_up("FORWARD")

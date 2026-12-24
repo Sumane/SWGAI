@@ -63,11 +63,14 @@ class CommandChannel:
         except (OSError, json.JSONDecodeError):
             return None
 
+    last_error = None               # what the controller said about the last command, if it failed
+
     def wait_for_idle(self, timeout: float = 2.0, poll: float = 0.005) -> bool:
         deadline = time.time() + timeout
         while time.time() < deadline:
             state = self.read()
             if state and state.get("cmd") == "IDLE":
+                self.last_error = state.get("error")
                 return True
             time.sleep(poll)
         return False

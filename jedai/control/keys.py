@@ -5,6 +5,7 @@ through the command channel; the master controller turns them into key presses.
 
 from __future__ import annotations
 
+import json
 import time
 
 from .channel import CommandChannel
@@ -24,19 +25,65 @@ def kill_pressed(kill_key: str, settings=None) -> bool:
     return _key_state.is_pressed(kill_key)
 
 
+def _turn_keys_file(settings):
+    return settings.path("harness_dir") / "turn_keys.json"
+
+
+def load_turn_keys(settings) -> dict:
+    """{"LEFT": name, "RIGHT": name} that the turn check last found to turn the character, or {}
+    (= whatever settings `keys` says). Per machine, not in git."""
+    try:
+        data = json.loads(_turn_keys_file(settings).read_text())
+        return {k: str(data[k]) for k in ("LEFT", "RIGHT")}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def save_turn_keys(settings, keys: dict):
+    try:
+        f = _turn_keys_file(settings)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(keys))
+    except OSError as e:
+        print(f"[keys] turn keys not saved: {e}")
+
+
 class KeyClient:
-    def __init__(self, channel: CommandChannel, ack_timeout: float = 2.0):
+    def __init__(self, channel: CommandChannel, ack_timeout: float = 2.0, turn_keys: dict | None = None):
         self.channel = channel
         self.ack_timeout = ack_timeout
         self.autorun_active = False
+        # 24 Dec: which keys LEFT / RIGHT mean depends on the character's key bindings (a new one
+        # has the arrows on sidestep and turning on the number pad). Every skill keeps saying
+        # LEFT / RIGHT; the name sent to the controller is looked up here.
+        self.turn_keys = dict(turn_keys or {})
+        self.unanswered = 0             # commands in a row the controller didn't acknowledge
+
+    def set_turn_keys(self, left: str, right: str):
+        self.turn_keys = {"LEFT": left, "RIGHT": right}
+
+    def _name(self, key):
+        return self.turn_keys.get(key, key)
 
     def send(self, payload: dict, wait_for_idle: bool = True, timeout: float | None = None):
+        if "key" in payload:
+            payload = {**payload, "key": self._name(payload["key"])}
+        if "keys" in payload:
+            payload = {**payload, "keys": [self._name(k) for k in payload["keys"]]}
         if not self.channel.write(payload):
             return
         timeout = self.ack_timeout if timeout is None else timeout
-        if wait_for_idle and not self.channel.wait_for_idle(timeout):
+        if not wait_for_idle:
+            return
+        if not self.channel.wait_for_idle(timeout):
+            self.unanswered += 1
             print(f"\n[keys] No acknowledgement for {payload.get('cmd')} "
                   f"within {timeout:.1f}s. Is the controller running?")
+            return
+        self.unanswered = 0
+        if self.channel.last_error:
+            print(f"\n[keys] the controller couldn't do {payload.get('cmd')} "
+                  f"{payload.get('key') or payload.get('keys') or ''}: {self.channel.last_error}")
 
     def press(self, key: str, state=None):
         payload = {"cmd": "PRESS", "key": key}

@@ -21,6 +21,7 @@ def ui(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(Screen, "grab", lambda self: np.zeros((1440, 2560, 3), np.uint8))
     monkeypatch.setattr(KeyClient, "send", lambda self, payload, **k: m.sent.append(payload))
+    monkeypatch.setattr("jedai.perception.mouse_mode.pointer_mode", lambda f: True)
     monkeypatch.setattr(m, "running", lambda p: any(x in p for x in m.procs))
     monkeypatch.setattr(m.time, "sleep", lambda s: None)
     return m

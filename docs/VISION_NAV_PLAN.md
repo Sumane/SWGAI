@@ -210,9 +210,9 @@ To do (agent, on agent/vision-nav, one commit per item, full pytest after each):
    over the raw navmesh dumps: remove it too, and anything that calls it (grep `level_route`,
    `navmesh`).
 3. DONE (Marc, 28 Nov: "keep a clear path so the bot can build up a memory of where it's been"):
-   `navigation.map_only_when_stuck: false`. Every walked cell is recorded CLEAR again, and slides
-   along a wall mark the cells beside them BLOCKED. Contact marks beat vision. Watch the first runs
-   for walls wrongly cleared (`scripts/clear_marks.py` undoes marks; journal it).
+   `navigation.map_only_when_stuck: false`. Every walked cell is recorded CLEAR again. Slides along
+   a wall mark the cells beside them SUSPECT (28 Nov fix, see Status). Contact marks beat vision.
+   `scripts/clear_marks.py` undoes marks; journal it.
 4. Keep the hand-made indoor workarounds (recorded walks, `entrance` points) until vision handles
    that building; retire them one by one with evidence.
 
@@ -225,3 +225,51 @@ To do (agent, on agent/vision-nav, one commit per item, full pytest after each):
 - 1 m D* cells near buildings.
 - The 27B only gets involved after repeated look-around failures. Stuck recovery is a reflex:
   plain scripts, no LLM.
+
+## Status 28 Nov (Coronet city run, legs stopped)
+
+Runs: 085313, 091459 (terminal), 101701, 102254 (north door). Videos: `scripts/run_video.py <run folder>`
+writes `run.mp4` (screenshots + live top-down map + event log) — Marc reviews these.
+
+Fixed (on disk, tests pass):
+- **Slide guesses sealed the bot in** (085313: 29 of 114 blocked marks were cells it had stood in,
+  incl. the way in; D* path_cost=inf, bot ended 120 m off). Now a head-on stop makes no slide
+  marks, slide marks never touch walked/known cells, and they are SUSPECT, not BLOCKED
+  (`grind_slide_s`, `grind_slide_min_m`, `grind_marks`).
+- **Marc's rule: a recently walked cell isn't a wall on one bump.** Walked within
+  `walked_trust_hours` (48) → first bump SUSPECT, second bump BLOCKED (covers a dropped house).
+  Event `walked_suspect`. Commit f859fc7.
+
+Learned (layout — stop guessing it):
+- The "partition wall" at (-118,-4693) and the "west door" at (-127,-4701) were wrong: the bot was
+  outside (Marc: mission terminals stand only outdoors). There is a way in on the south-west side
+  (~(-125,-4730)); run 102254 started inside (benches, NPCs) and came within 6 m of the terminal.
+  The east door points (-51,-4674), (-47,-4718) are unverified.
+
+The blocker now: **vision does not mark walls.** Outdoors it maps open floor; indoors the map is
+almost all unseen with a few wall specks, and ~40% of frames are dropped near walls (no floor to fit).
+So the bot finds every wall by bumping, one 2 m cell at a time. The earlier bake-off approach slope
+for `da2_rel_ground` was -1.24 (wrong sign) and was never followed up.
+
+Next (in order):
+1. Wall approach captures (`vision_capture.py bump`, ~8 m out, square-on): one indoor starport
+   wall, one outdoor wall near (-99,-4680). Bake-off with `--contact`. Find whether the depth is
+   wrong on walls or the wall points are lost between depth and grid; fix that.
+2. Marc, 28 Nov: "once the bot can see it has multiple exit points, it can estimate those points on
+   the plan map, and have D* pick which is the best route." Gaps vision sees in a wall line become
+   open, cheap cells; D* chooses among them. Same layer, no new planner.
+3. Only then resume the Coronet legs.
+
+## Status 28 Nov evening: first arrival
+
+18:14, `find_entrance.py -95 -4710 --stop 6`, vision on: ARRIVED in 2 legs / ~2 min (probe stopped at
+25.6 m, the first ring leg reached 5.4 m from the terminal). What made it work, in order:
+- camera tilt: `vision.pitch` holds CAM_DOWN 4 s to the lower limit, then CAM_UP 2.6 s (~15 deg down);
+  the tilt persists between zooms, so it must start from the limit every time;
+- joint calibration: FOV 63.8 deg, eye 1.742 m, pitch 15.47 deg fitted together (the spin FOV solver
+  assumes a level camera); `yaw_scale` 1.0; walk calibration needs CLAHE at night;
+- look-first 360 scan + waypoint-arrow compass (bisect the N sector); the compass picks the panel row
+  by distance, and find_entrance sets a waypoint on the goal;
+- find_entrance stops on any leg that passes within --stop of the goal (`runner.also_arrive`).
+Open: scan loop error still ~+23 deg (likely real over-rotation from tap timing, not a heading error:
+check by a second compass reading after the scan); repeat from other starts and other buildings.
