@@ -13,7 +13,8 @@ Hand-driven UI steps on the game's display, for screens the bot has no skill for
 
 `run` does a whole sequence in one go (Marc: script it, stepping by hand is too slow). Steps:
 text:WORDS (find them on screen by OCR and click them), click:X,Y  double:X,Y  key:K  type:T
-hold:KEY,SECONDS (e.g. hold:RIGHT,2)  wait:SECONDS. It stops at the first text that isn't found. Afterwards it prints every word on
+hold:KEY,SECONDS (e.g. hold:RIGHT,2)  combo:KEY,KEY (together, e.g. combo:CTRL,o)
+wait:SECONDS. It stops at the first text that isn't found. Afterwards it prints every word on
 screen with its picture position, so there is usually no need to open the picture. Each step
 that worked is appended to data/live/ui_step/steps.txt: the recipe for a proper skill.
 
@@ -61,6 +62,8 @@ def parse_step(step):
     if kind in ("click", "double"):
         x, y = arg.split(",")
         return kind, (int(x), int(y))
+    if kind == "combo":
+        return kind, tuple(arg.split(","))
     if kind == "hold":
         k, secs = arg.rsplit(",", 1)
         if not 0 < float(secs) <= 10:
@@ -147,6 +150,8 @@ def main(argv=None):
             elif kind in ("click", "double"):
                 for _ in range(2 if kind == "double" else 1):
                     keys.click(*to_screen(*v, w))
+            elif kind == "combo":
+                keys.combo(*v)
             elif kind == "hold":
                 keys.tap(*v)
             elif kind == "key":

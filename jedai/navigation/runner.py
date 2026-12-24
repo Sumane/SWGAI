@@ -733,6 +733,59 @@ class NavigationRunner:
     # =========================================================================
     # Alignment / exploration
     # =========================================================================
+    _turn_ok = False                # turn_check passed on this runner (once per process is enough)
+
+    def turn_check(self):
+        """Marc, 24 Dec: turn left 90 deg and the waypoint arrow must swing 90 deg to the right
+        (straight ahead -> east). It is read as a change, so he needn't face the waypoint first.
+        No swing: the client is probably in mouse-look mode, where LEFT/RIGHT sidestep (24 Dec: two
+        runs, 16 min, 18 false bumps). Left ALT toggles that: tap it once and check again; still
+        no swing: tap it back and report. True = turns, False = doesn't, None = couldn't tell."""
+        from .compass import ARROW_DEG
+        if self._turn_ok or not self.cfg.get("turn_check", True) or self.navigator.mounted:
+            return True
+        rate = float(self.cfg.get("standing_turn_deg_s", 42.0))
+
+        def arrow():
+            seen = []
+            for _ in range(6):                      # two readings the same, or nothing
+                a, _d, _c = self.target_status(self.screen.grab())
+                if a in ARROW_DEG:
+                    if a in seen:
+                        return a
+                    seen.append(a)
+                time.sleep(0.05)
+            return None
+
+        def turned():
+            p0, a0 = self.read_position(), arrow()
+            self.keys.tap("LEFT", 90.0 / rate)
+            time.sleep(0.3)
+            a1, p1 = arrow(), self.read_position()
+            moved = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) if p0 and p1 else None
+            swing = None if a0 is None or a1 is None else (ARROW_DEG[a1] - ARROW_DEG[a0]) % 360
+            self.rec.event("turn_check", before=a0, after=a1, swing_deg=swing, moved=moved)
+            print(f"   [turn check] left 90: arrow {a0} -> {a1}, moved {moved if moved is None else round(moved, 1)} m")
+            if swing is None:
+                return None
+            # 8 sectors: a true 90 reads 90, or 45/135 when the arrow sits near a sector edge
+            return 45 <= swing <= 135 and (moved is None or moved <= 2.0)
+
+        self.keys.stop_movement()
+        self.keys.key_up("FORWARD")
+        time.sleep(0.3)
+        ok = turned()
+        if ok is False:
+            print("   [turn check] he doesn't turn: leaving mouse-look (ALT) and checking again")
+            self.keys.press("ALT")
+            time.sleep(0.5)
+            ok = turned()
+            if ok is not True:
+                self.keys.press("ALT")              # it wasn't that: put the mode back
+                ok = False
+        self._turn_ok = ok is True
+        return ok
+
     def hard_align(self, direction="N", timeout=10.0):
         """Turn right until the waypoint arrow reads `direction`."""
         print(f"   🔄 Realigning to {direction}...")
@@ -955,6 +1008,13 @@ class NavigationRunner:
 
         print(f"⏳  Resuming in {c['tab_in_pause']}s...")
         time.sleep(c["tab_in_pause"])
+        if self.turn_check() is False:
+            self._end_reason = "turn_keys_dead"
+            print("\n[NAV] LEFT/RIGHT don't turn the character: not starting the run")
+            self.rec.event("turn_keys_dead", self.screen.grab(), why="turn_check")
+            self.shutdown()
+            self.rec.close("turn_keys_dead", *self._cells_for_report())
+            return "turn_keys_dead"
         print("🧭  Aligning to target...")
         self.keys.stop_movement()
         time.sleep(0.3)

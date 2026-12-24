@@ -79,3 +79,9 @@ def test_hold_keeps_a_key_down(ui, monkeypatch):
     assert (ui.sent[0]["cmd"], ui.sent[0]["key"], ui.sent[0]["duration"]) == ("TAP", "RIGHT", 2.0)
     with pytest.raises(SystemExit):
         ui.main(["run", "hold:RIGHT,60"])
+
+
+def test_combo_holds_the_keys_together(ui, monkeypatch):
+    monkeypatch.setattr(ui, "read_words", lambda img: WORDS)
+    ui.main(["run", "combo:CTRL,o"])
+    assert (ui.sent[0]["cmd"], ui.sent[0]["keys"]) == ("TAP_MULTI", ["CTRL", "o"])
