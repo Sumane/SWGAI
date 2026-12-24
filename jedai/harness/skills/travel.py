@@ -742,6 +742,12 @@ class TravelTo(Skill):
             new, err = self._board(pos, dest, wait_s)
         else:
             t0 = self.clock()
+            if port.get("near_pad"):
+                # 24 Dec: we know where its Ticket Collector stands (worked out, not walked): go
+                # there first. Not getting there is no failure, the ways below still work.
+                pos, err = self._go_to(pos, port["near_pad"], None, "pad", 10.0)
+                if err:
+                    print(f"[travel] couldn't get to the pad's spot ({err}): boarding from here")
             new, err = self._board_once(dest, pos, "board_try1")
             if err not in (None, "no_ticket", "riding_on_a_pet", "arrived_elsewhere"):
                 new, err = self._board_unmapped(dest, new or pos,

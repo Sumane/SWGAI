@@ -1,0 +1,132 @@
+"""
+Several flights in a row, one command, and it can pick up where it stopped.
+
+    python scripts/trip.py --name big_trip "Keren Starport@naboo" "Narmle Starport@rori" \\
+        "Keren Starport@naboo" "Coronet Starport@corellia" "Yavin IV Mining Outpost@yavin4"
+    python scripts/trip.py --name big_trip                  # carry on with the legs not done yet
+    python scripts/trip.py --name big_trip --status         # just show where it is
+
+Each leg is one `go.py travel <port> --to-planet <planet> --walk` in its own process (a crash in one
+doesn't take the rest down), up to --tries times. If a try bought the ticket and then failed, the next
+one uses it instead of buying another. Progress is saved after every try in data/live/trips/<name>.json,
+every try's full output next to it. Stops at once when there's no money, he's dead, or F8 was pressed.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+STOP = ("not enough money", "short_funds", "unknown_destination", "port_not_interplanetary", "'dead'", "kill key",
+        "stopped_by_user", "turn_keys_dead")
+
+
+def parse_leg(text: str) -> dict:
+    to, sep, planet = text.partition("@")
+    if not sep or not to.strip() or not planet.strip():
+        raise SystemExit(f"a leg is <port>@<planet>, not {text!r}")
+    return {"to": to.strip(), "planet": planet.strip().lower(), "done": False, "ticket": False, "tries": []}
+
+
+def read_result(out: str) -> dict:
+    """What go.py said: {"ok", "line", "ticket"}. The last '[go] Result(...)' line counts."""
+    lines = re.findall(r"^\[go\] (Result\(.*)$", out, re.M)
+    line = lines[-1] if lines else ""
+    ok = line.startswith("Result(status='ok'")
+    ticket = bool(re.search(r"'ticket_bought': True", line)) or \
+        (not ok and "Ticket purchase complete" in out)
+    return {"ok": ok, "line": line[:600], "ticket": ticket and not ok}
+
+
+def run_go(leg: dict, log: Path, timeout_s: float) -> str:
+    cmd = [sys.executable, str(ROOT / "scripts" / "go.py"), "travel", leg["to"], "--to-planet", leg["planet"], "--walk"]
+    if leg["ticket"]:
+        cmd.append("--have-ticket")
+    with open(log, "w") as f:
+        f.write("$ " + " ".join(cmd) + "\n")
+        f.flush()
+        p = subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        try:
+            p.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            p.terminate()                       # go.py lets go of the keys on its way out
+            try:
+                p.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            f.write(f"\n[trip] stopped after {timeout_s:.0f} s\n")
+    return log.read_text(errors="replace")
+
+
+def show(trip: dict):
+    for i, leg in enumerate(trip["legs"], 1):
+        secs = sum(t["secs"] for t in leg["tries"])
+        mark = "done" if leg["done"] else "ticket held" if leg["ticket"] else "to do"
+        print(f"  {i}. {leg['to']} ({leg['planet']}): {mark}, {len(leg['tries'])} tries, {secs / 60:.1f} min")
+
+
+def main(argv=None, go=run_go) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("legs", nargs="*")
+    ap.add_argument("--name", required=True)
+    ap.add_argument("--tries", type=int, default=3)
+    ap.add_argument("--max-min", type=float, default=25.0, help="longest one try may take")
+    ap.add_argument("--status", action="store_true")
+    ap.add_argument("--dir", default=str(ROOT / "data" / "live" / "trips"))
+    a = ap.parse_args(argv)
+    folder = Path(a.dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{re.sub(r'[^A-Za-z0-9_-]', '_', a.name)}.json"
+    trip = json.loads(path.read_text()) if path.exists() else None
+    if trip is None:
+        if not a.legs:
+            raise SystemExit(f"no trip called {a.name} yet: give its legs")
+        trip = {"name": a.name, "started": time.time(), "legs": [parse_leg(x) for x in a.legs]}
+    elif a.legs and [(x["to"], x["planet"]) for x in map(parse_leg, a.legs)] != \
+            [(x["to"], x["planet"]) for x in trip["legs"]]:
+        raise SystemExit(f"{a.name} exists with other legs: use another --name")
+
+    def save():
+        path.write_text(json.dumps(trip, indent=1))
+    save()
+    if a.status:
+        show(trip)
+        return 0
+    for i, leg in enumerate(trip["legs"], 1):
+        tries = 0
+        while not leg["done"]:
+            if tries >= a.tries:
+                print(f"[trip] leg {i} failed {tries} times: stopping. Run the same command to try again.")
+                show(trip)
+                return 1
+            tries += 1
+            print(f"[trip] leg {i}/{len(trip['legs'])}: {leg['to']} ({leg['planet']}), try {tries}"
+                  f"{', ticket held' if leg['ticket'] else ''}", flush=True)
+            t0 = time.time()
+            log = folder / f"{path.stem}_leg{i}_{time.strftime('%H%M%S')}.log"
+            out = go(leg, log, a.max_min * 60.0)
+            r = read_result(out)
+            leg["done"] = r["ok"]
+            leg["ticket"] = False if r["ok"] else (leg["ticket"] or r["ticket"])
+            leg["tries"].append({"at": t0, "secs": round(time.time() - t0, 1), "result": r["line"], "log": log.name})
+            save()
+            print(f"[trip]   {'arrived' if r['ok'] else 'failed'} after {time.time() - t0:.0f} s: {r['line'][:200]}",
+                  flush=True)
+            if not r["ok"] and any(s in r["line"] for s in STOP):
+                print("[trip] trying again won't help with that: stopping")
+                show(trip)
+                return 2
+    trip["finished"] = time.time()
+    save()
+    print(f"[trip] {a.name} finished: {len(trip['legs'])} flights in "
+          f"{(trip['finished'] - trip['started']) / 60:.0f} min")
+    show(trip)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -851,7 +851,12 @@
    "entrance": [
     -47,
     -4718
-   ]
+   ],
+   "near_pad": [
+    -40,
+    -4726
+   ],
+   "near_pad_note": "2026-12-24: where the Ticket Collector stands, worked out like Rori's and Yavin's ports. Walk here first, then board as at an unrecorded pad. Not walked yet."
   },
   "Coronet Shuttle B": {
    "terminal": [
@@ -863,6 +868,65 @@
     -4638
    ],
    "recorded": "2026-11-29 19:53: ticket bought here by tools/probe_purchase.py (try 5; 'too far' at -321,-4650 / -325,-4652 / -329,-4650 / -328,-4646 / -324,-4643). 6.6 m from the travel point, so also in boarding range (25 m)."
+  }
+ },
+ "rori": {
+  "Rebel Outpost": {
+   "terminal": [
+    3675,
+    -6404
+   ],
+   "board": [
+    3671,
+    -6411
+   ],
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+  },
+  "Narmle Starport": {
+   "terminal": [
+    -5340,
+    -2196
+   ],
+   "board": [
+    -5387,
+    -2160
+   ],
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+  },
+  "Restuss Starport": {
+   "terminal": [
+    5362,
+    5704
+   ],
+   "board": [
+    5354,
+    5762
+   ],
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+  }
+ },
+ "yavin4": {
+  "Yavin IV Labor Outpost": {
+   "terminal": [
+    -6922,
+    -5709
+   ],
+   "board": [
+    -6929,
+    -5705
+   ],
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+  },
+  "Yavin IV Mining Outpost": {
+   "terminal": [
+    -285,
+    4896
+   ],
+   "board": [
+    -289,
+    4888
+   ],
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
   }
  }
 }
