@@ -94,7 +94,7 @@ too slowly up a hill, D* marking the slow cells blocked" is only visible in the 
    The 3060's memory is tight: don't load extra GPU models.
 7. **Git.** Work on a branch (`agent/<topic>`), never on `master` directly. Never force-push,
    never rewrite history, never change the authorship of old commits. All tests must pass
-   before a commit: `python -m pytest -q` (~2 min). Marc merges.
+   before a commit: `python -m pytest -q` (~10 min; simulated drives dominate, Claude 24 Dec). Marc merges.
 8. **Hard rules can't be relaxed by you.** If a rule blocks the goal, write a proposal for Marc.
 9. **No full-size screenshots into the LLM while a `go.py` run is active.** The 3060's VRAM is
    shared between the game's YOLO/EasyOCR and `llama-server` (you). A full 2560 px frame pushed
