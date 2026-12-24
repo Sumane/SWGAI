@@ -459,3 +459,18 @@ def test_look_then_move_leash(tmp_path):
     assert r._look_then_move((22.0, 0.0)) is False           # ... isn't retried until 3 m on
     r.vision_cfg["scan"]["step_mode"] = False
     assert r._look_then_move((40.0, 0.0)) is False
+
+
+def test_scan_notices_that_the_turn_keys_do_not_turn(tmp_path):
+    """24 Dec: default key bindings, RIGHT was a sidestep. The view never moved."""
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r.vision_cfg = dict(r.vision_cfg, scan={"mode": "spin"})
+    vy = r._yaw.yaw
+    vy.step, vy.reset = (lambda frame: 0.0), (lambda: None)
+    vy._prep, vy.yaw_between = (lambda f: f), (lambda a, b: 0.0)
+    mapped = []
+    r.vision.tick = lambda *a, **k: (mapped.append(1), set())[1]
+    assert r._scan("start") is False
+    assert r._turn_dead and not mapped
+    assert "turn_keys_dead" in [k for k, _ in r.rec.events]

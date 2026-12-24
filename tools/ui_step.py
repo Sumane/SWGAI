@@ -1,13 +1,21 @@
 #!/usr/bin/env python3
 """
-One hand-driven UI step on the game's display, for screens the bot has no skill for
-(24 Dec: character creation on the new local server). Look, do ONE thing, look again.
+Hand-driven UI steps on the game's display, for screens the bot has no skill for
+(24 Dec: character creation on the new local server). Single steps, or a whole sequence with `run`.
 
     python tools/ui_step.py shot
     python tools/ui_step.py click 640 360        # pixel in the last saved picture
     python tools/ui_step.py double 640 360
     python tools/ui_step.py key ENTER
     python tools/ui_step.py type "Some Name"
+    python tools/ui_step.py text                 # just list the words on screen
+    python tools/ui_step.py run "text:next" "wait:3" "text:artisan" "text:next"
+
+`run` does a whole sequence in one go (Marc: script it, stepping by hand is too slow). Steps:
+text:WORDS (find them on screen by OCR and click them), click:X,Y  double:X,Y  key:K  type:T
+hold:KEY,SECONDS (e.g. hold:RIGHT,2)  wait:SECONDS. It stops at the first text that isn't found. Afterwards it prints every word on
+screen with its picture position, so there is usually no need to open the picture. Each step
+that worked is appended to data/live/ui_step/steps.txt: the recipe for a proper skill.
 
 Every step saves a picture (1280 px wide) to data/live/ui_step/ and prints its path. Click
 positions are pixels in THAT picture; they are scaled to the real screen here.
@@ -35,8 +43,55 @@ def to_screen(x, y, screen_w):
     return int(round(x * k)), int(round(y * k))
 
 
+def find_words(boxes, want):
+    """Centre of the text box that best matches `want` (exact, then containing it), or None."""
+    want = want.strip().lower()
+    for test in (lambda t: t.strip(" .[]|") == want, lambda t: want in t):
+        for t, b in boxes:
+            if test(t.lower()):
+                return (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+    return None
+
+
+def parse_step(step):
+    """'click:640,360' -> ('click', (640, 360)). Raises ValueError on anything unknown."""
+    kind, _, arg = step.partition(":")
+    if not arg:
+        raise ValueError(step)
+    if kind in ("click", "double"):
+        x, y = arg.split(",")
+        return kind, (int(x), int(y))
+    if kind == "hold":
+        k, secs = arg.rsplit(",", 1)
+        if not 0 < float(secs) <= 10:
+            raise ValueError(step)
+        return kind, (k, float(secs))
+    if kind == "wait":
+        return kind, float(arg)
+    if kind in ("text", "key", "type"):
+        return kind, arg
+    raise ValueError(step)
+
+
 def running(pattern):
     return subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode == 0
+
+
+_reader = None
+
+
+def read_words(img):
+    """[(text, (x0, y0, x1, y1))] in screen pixels."""
+    global _reader
+    from jedai.harness.skills.datapad import ocr_boxes
+    if _reader is None:
+        import easyocr
+        try:
+            _reader = easyocr.Reader(["en"], gpu=True, verbose=False)
+            return ocr_boxes(_reader, img)
+        except Exception:                      # the 3060 is shared: fall back to the CPU
+            _reader = easyocr.Reader(["en"], gpu=False, verbose=False)
+    return ocr_boxes(_reader, img)
 
 
 def main(argv=None):
@@ -44,12 +99,14 @@ def main(argv=None):
     ap.add_argument("--wait", type=float, default=1.5, help="seconds before the picture")
     sub = ap.add_subparsers(dest="do", required=True)
     sub.add_parser("shot")
+    sub.add_parser("text")
     for name in ("click", "double"):
         p = sub.add_parser(name)
         p.add_argument("x", type=int)
         p.add_argument("y", type=int)
     sub.add_parser("key").add_argument("key")
     sub.add_parser("type").add_argument("text")
+    sub.add_parser("run").add_argument("steps", nargs="+")
     a = ap.parse_args(argv)
 
     import cv2
@@ -60,31 +117,56 @@ def main(argv=None):
     from jedai.perception.screen import Screen
 
     screen = Screen.from_settings(settings)
-    if a.do != "shot":
+    out = REPO_ROOT / "data" / "live" / "ui_step"
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        steps = {"shot": lambda: [], "text": lambda: [],
+                 "click": lambda: [("click", (a.x, a.y))], "double": lambda: [("double", (a.x, a.y))],
+                 "key": lambda: [("key", a.key)], "type": lambda: [("type", a.text)],
+                 "run": lambda: [parse_step(x) for x in a.steps]}[a.do]()
+    except ValueError as e:
+        sys.exit(f"bad step: {e}")
+    failed = None
+    if steps:
         if running(r"python[0-9.]* .*scripts/(go|find_entrance)\.py"):
             sys.exit("a bot run is active: one at a time")
         if not running("run_controller.py"):
             sys.exit("the key controller isn't running: start scripts/run_controller.py")
         keys = KeyClient(CommandChannel(settings.path("command_file")))
-        if a.do in ("click", "double"):
-            h, w = screen.grab().shape[:2]
-            if not (0 <= a.x < WIDTH and 0 <= a.y < h * WIDTH / w):
-                sys.exit(f"({a.x}, {a.y}) is outside the {WIDTH} px wide picture")
-            for _ in range(2 if a.do == "double" else 1):
-                keys.click(*to_screen(a.x, a.y, w))
-        elif a.do == "key":
-            keys.press(a.key)
-        else:
-            keys.type_text(a.text)
-        time.sleep(a.wait)
+        h, w = screen.grab().shape[:2]
+        if any(k in ("click", "double") and not (0 <= v[0] < WIDTH and 0 <= v[1] < h * WIDTH / w)
+               for k, v in steps):
+            sys.exit(f"a click is outside the {WIDTH} px wide picture")
+        for kind, v in steps:
+            if kind == "text":
+                at = find_words(read_words(screen.grab()), v)      # screen pixels
+                if at is None:
+                    failed = v
+                    break
+                keys.click(*at)
+            elif kind in ("click", "double"):
+                for _ in range(2 if kind == "double" else 1):
+                    keys.click(*to_screen(*v, w))
+            elif kind == "hold":
+                keys.tap(*v)
+            elif kind == "key":
+                keys.press(v)
+            elif kind == "type":
+                keys.type_text(v)
+            time.sleep(v if kind == "wait" else a.wait)
+            with open(out / "steps.txt", "a") as f:
+                f.write(f"{kind}:{','.join(map(str, v)) if isinstance(v, tuple) else v}\n")
 
     img = screen.grab()
     h, w = img.shape[:2]
-    out = REPO_ROOT / "data" / "live" / "ui_step"
-    out.mkdir(parents=True, exist_ok=True)
     path = out / f"{time.strftime('%Y%m%d_%H%M%S')}_{a.do}.jpg"
     cv2.imwrite(str(path), cv2.resize(img, (WIDTH, round(h * WIDTH / w)), interpolation=cv2.INTER_AREA))
     print(path)
+    if a.do in ("run", "text"):
+        for t, b in read_words(img):
+            print(f"{(b[0] + b[2]) * WIDTH // (2 * w):5d},{(b[1] + b[3]) * WIDTH // (2 * w):<5d} {t}")
+    if failed is not None:
+        sys.exit(f"STOPPED: '{failed}' is not on the screen; the steps after it were not done")
 
 
 if __name__ == "__main__":

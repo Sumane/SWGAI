@@ -929,6 +929,7 @@ class NavigationRunner:
         self.planner_active = False
         # per-run fields: the harness calls navigate() many times on one runner
         self._end_reason = "stopped"
+        self._turn_dead = False
         self._approaching = False
         self._approach_best, self._approach_t, self._approach_off_until = 1e9, 0.0, 0.0
         self.min_dist_seen = self.last_valid_dist = target["distance"]
@@ -999,6 +1000,7 @@ class NavigationRunner:
         return result
 
     _end_reason = "stopped"
+    _turn_dead = False              # a scan found that the turn keys don't turn the view
     _stop_override = None
     _dismount_spot = None
     _dismount_dist = 0.0
@@ -1250,6 +1252,19 @@ class NavigationRunner:
                 shots, turned, h, frame, completed = self._scan_spin(ty, h, step)
             else:
                 shots, turned, h, frame, completed = self._scan_steps(ty, h, step, n, secs, settle)
+            # 24 Dec (new character, default key bindings): RIGHT was a sidestep, the view never
+            # moved, and two runs spent 16 min "turning" and filing bumps from a wrong heading.
+            # A full circle of key time with no turn in the picture: stop the run and say so.
+            if (self._spin_turned is not None and self._spin_visual is not None
+                    and abs(math.degrees(self._spin_turned)) >= 300.0
+                    and abs(math.degrees(self._spin_visual)) < float(c.get("min_visual_turn_deg", 60.0))):
+                self._turn_dead = True
+                print(f"\n[scan] {why}: held the turn key for a full circle and the view didn't turn. "
+                      f"Check the character's key bindings (Options > Keymap): LEFT/RIGHT must turn")
+                self.rec.event("turn_keys_dead", frame, why=why, pos=p,
+                               key_turn_deg=round(math.degrees(self._spin_turned), 1),
+                               visual_turn_deg=round(math.degrees(self._spin_visual), 1))
+                return False
             closure = math.degrees(angle_between(start_h, h)) if h is not None else None
             # 28 Nov 18:37 run: loop errors 10-28 deg (one 44) smeared every wall round the scan
             # spot, and 41 scans stacked into a map of black spokes. Close the loop before mapping:
@@ -1894,6 +1909,10 @@ class NavigationRunner:
                     self._end_reason = "arrived_goal"
                     k.key_up("FORWARD")
                     return False
+            if self._turn_dead:
+                self._end_reason = "turn_keys_dead"
+                k.key_up("FORWARD")
+                return False
             # 20 Nov (Keren): 34 minutes and 143 stucks within ~40 m of a terminal that sat in a
             # hole in the navmesh, and nothing stopped it. No real progress for no_progress_s
             # (much less if the goal is inside a building on the navmesh): stop, say why, and
