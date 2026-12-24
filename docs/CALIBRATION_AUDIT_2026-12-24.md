@@ -50,7 +50,7 @@ It has not yet been done in one go without a fix in between.
 | A18 | Navmesh decides if he is inside a port | It said "outside" just after landing in Keren, and he was sent out to the street door. It also broke the no-navmesh rule | Gone. Near the recorded walk he drives from where he is, with that walk in his map |
 | A19 | "At the shuttle" = within 1.5 m of a walked spot | 2 minutes of hopping round it, when 12 m is enough | Stops as soon as he is surely in range |
 | A20 | With a ticket he goes to the terminal first anyway | 100 m the wrong way, past the shuttle | Straight to the shuttle |
-| A21 | Slow by the clock = slow ground | Marc's hill again, the other way round: hop, stop, look, turn, hop reads as 10 to 30% speed. 96 cells of flat port floor were saved as slow ground today, and in Coronet he started the hillside zig-zag in the hall (12 m off his route) | Only the time he runs counts. The 96 records come out with `tools/forget_slow.py`. Found after the trip: tested in the simulator, not live yet |
+| A21 | Slow by the clock = slow ground | Marc's hill again, the other way round: hop, stop, look, turn, hop reads as 10 to 30% speed. 167 records of flat floor were saved as slow ground today, and in Coronet he started the hillside zig-zag in the hall (12 m off his route) | Only the time he runs counts. They were taken out with `tools/forget_slow.py`. Found after the trip: tested in the simulator, not live yet |
 
 ## B. Will break if something changes (read, not tested)
 
@@ -111,3 +111,6 @@ the two with dead turn keys, 155700, and 180224, 172242 and 173616 (A11, A12).
 3. Section C, one start-of-run check: turn (done), moves the way he faces, speed, waypoint distance, panels, horizon.
 4. Better exploring on unseen ground.
 5. The HUD-reading models.
+
+Where the time goes, six walks of 146 to 213 s: running 20 to 35 s, starting up 22 to 39 s, turning 22 to 49 s,
+scanning 0 to 97 s, the rest mostly waiting for a steady position after each hop.
