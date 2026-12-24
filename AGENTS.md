@@ -113,6 +113,11 @@ too slowly up a hill, D* marking the slow cells blocked" is only visible in the 
     landspeeder, a spare Marc kept - the swoop had already gone at 19:55, per his OK).
     A capability that performs such an action (the DestroyVehicle skill, unwired from the
     chain since then) comes back only on Marc's explicit OK.
+11. **Server container: dump MySQL to the host before anything that stops, removes or
+    recreates it; never use `run.sh` on an existing container** (Claude, 24 Dec 2026, after
+    job 026's `run.sh` did `docker container rm` and destroyed the container layer = the only
+    copy of /var/lib/mysql). `bin/databases` is a bind mount and survives; MySQL does not.
+    Dump first (`mysqldump swgemu` streamed to a host file via `docker exec`), then act.
 
 ## 4. What to work on
 
