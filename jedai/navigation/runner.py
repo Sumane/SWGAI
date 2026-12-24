@@ -230,6 +230,41 @@ class NavigationRunner:
                 planner.hints.track_votes = True
         return planner
 
+    def borrow_map(self, *spots) -> int:
+        """
+        24 Dec (Marc: "seems silly doing slow exploration when it previously navigated there"): 15 of 16
+        starports are one building. Near a port, what he learned in the same building elsewhere counts
+        as ground he knows (twins.py), until he finds out otherwise here. Returns how many cells.
+        """
+        ev = getattr(self.planner, "evidence", None)
+        spots = [p for p in spots if p is not None]
+        if ev is None or not spots or not hasattr(ev, "lend") or float(self.planner.ev.get("twin_wall", 0.0)) <= 0.0:
+            return 0
+        from ..data import load_travel_ports
+        from .twins import _spots, borrowed
+        try:
+            ports, near = load_travel_ports(), []
+            for name, e in ports.get(self.base_planet, {}).items():
+                at = _spots(e)
+                if at is not None and min(math.dist(at[1], p) for p in spots) <= 120.0:
+                    near.append((name, e))
+            key = (self.base_planet, *sorted(n for n, _e in near))
+            if key == getattr(self, "_borrowed", None):
+                return len(ev.twin)
+            walked, bumped, names = set(), set(), []
+            for _name, e in near:
+                w, b, n = borrowed(self.db, self.base_planet, e, ports, float(self.db.res))
+                walked, bumped, names = walked | w, bumped | b, names + n
+            ev.lend(walked, bumped - walked)
+            self._borrowed = key
+            if names:
+                print(f"[map] {', '.join(key[1:])} is the same building as {', '.join(dict.fromkeys(names))}: "
+                      f"{len(ev.twin)} cells he knows from there")
+            return len(ev.twin)
+        except Exception as e:  # noqa: BLE001 - then he explores it, as before
+            print(f"[map] no map from another port ({type(e).__name__}: {e})")
+            return 0
+
     # -- problem areas: "stuck in a box" ------------------------------------
     # Marc, 7 Nov: when the bot believes it's boxed in, flag it, and instead
     # of stopping carry on with a separate D* layer that maps that area from
@@ -779,14 +814,31 @@ class NavigationRunner:
         place's distance; if another row could be it too and points elsewhere, there's no arrow.
         """
         goal = self.navigator.known_target
-        if goal is None or len(rows) < 2 or self.player[0] is None:
+        if goal is None or self.player[0] is None:
             return best.arrow, best
-        want = math.hypot(goal[0] - self.player[0], goal[1] - self.player[2])
+        here = (self.player[0], self.player[2])
+        want = math.dist(goal, here)
+        # 24 Dec 21:14, Coronet, on the way to the shuttle: for a moment only the terminal's row was read,
+        # 15 m for the 10 he had to go, and as the only row it was believed. It pointed behind him, so
+        # he turned round, five times. The waypoints set before this one are still up, and he knows where.
+        others = [math.dist(p, here) for p in self.waypoints_out if math.dist(p, goal) > 4.0]
         rows = [w for w in rows if w.distance is not None]
         fit = sorted((w for w in rows if abs(w.distance - want) <= 3.0 + 0.03 * want), key=lambda w: abs(w.distance - want))
         if not fit:
-            return (None if len({w.arrow for w in rows}) > 1 else best.arrow), best
-        return (fit[0].arrow if len({w.arrow for w in fit if w.arrow}) <= 1 else None), fit[0]
+            return (None if others or len({w.arrow for w in rows}) > 1 else best.arrow), best
+        w = fit[0]
+        if len({f.arrow for f in fit if f.arrow}) > 1:
+            return None, w
+        if len(fit) < 2 and any(abs(w.distance - o) <= abs(w.distance - want) + 1.0 for o in others):
+            return None, w                              # it fits the other waypoint just as well
+        return w.arrow, w
+
+    waypoints_out = ()              # (x, z) of the waypoints the bot has set and not deleted yet (note_waypoint)
+
+    def note_waypoint(self, x, z):
+        """The bot has put a waypoint there: its row stays on the panel until the datapad is cleaned."""
+        if not any(math.dist(p, (x, z)) < 1.0 for p in self.waypoints_out):
+            self.waypoints_out = [*self.waypoints_out, (float(x), float(z))]
 
     def read_target_distance(self):
         _, d, _ = self.target_status(self.screen.grab())
@@ -1134,6 +1186,8 @@ class NavigationRunner:
             self.planner = self._make_planner(self.base_planet, prior=True)
         self.navigator.reset()
         self.navigator.known_target = tuple(target_xz) if target_xz is not None else None
+        if target_xz is not None:
+            self.borrow_map(self.player[::2] if self.player[0] is not None else None, tuple(target_xz))
         self._stop_override = stop_dist
         self._dismount_spot = None
         self._remounts = 0
@@ -1168,8 +1222,10 @@ class NavigationRunner:
                        vehicle=self.current_vehicle, pos=self.player[::2])
         result = "stopped"
 
-        print(f"⏳  Resuming in {c['tab_in_pause']}s...")
-        time.sleep(c["tab_in_pause"])
+        if not getattr(self, "_tabbed_in", False):              # time to switch to the game: once a run is enough
+            print(f"⏳  Resuming in {c['tab_in_pause']}s...")
+            time.sleep(c["tab_in_pause"])
+        self._tabbed_in = True
         if self.turn_check() is False:
             self._end_reason = "turn_keys_dead"
             print("\n[NAV] LEFT/RIGHT don't turn the character: not starting the run")
@@ -1199,19 +1255,26 @@ class NavigationRunner:
                 self.planner.hints = None
             else:
                 self._vision_remember()             # 29 Nov: start from what it saw last time
-                self._vision_first_person(True)
+                # 24 Dec: 12 s of zooming and tilting before every walk, also where he never looked round
+                # because he knew the ground. The camera goes first person when there's something to scan.
+                if self.vision_cfg.get("first_person_always", False):
+                    self._vision_first_person(True)
                 p0 = self.read_position()
                 gap = float(self._scan_cfg().get("min_gap_m", 8.0))
                 if self._scan_cfg().get("at_start", True) and not (
                         p0 is not None and any(math.hypot(p0[0] - q[0], p0[1] - q[1]) < gap for q in self._scans)):
-                    if self._route_walked(p0, start=True) and self._heading_by_edge():
+                    if self._route_walked(p0, start=True) and self._which_way():
                         print("[vision] the route starts on ground he has walked: no scan needed")
                         self._scans.append((float(p0[0]), float(p0[1])))
                     else:
                         self._scan("start")
         if self.navigator.heading is None:
             self._heading_by_edge()
-        self.keys.key_down("FORWARD")
+        if (target_xz is not None and self.navigator.heading is not None and not self.mounted
+                and self.cfg.get("hop_mode", True)):
+            self._hopping = True        # 24 Dec: he knows which way he faces and which way to go, so turn first.
+        else:                           # (Coronet: 4 m the wrong way before every walk)
+            self.keys.key_down("FORWARD")
 
         try:
             arrived = self._main_loop(run_id)
@@ -1223,7 +1286,8 @@ class NavigationRunner:
             print("\n\n🧹  Shutting down...")
             self.shutdown()
             if self.vision is not None:
-                self._vision_first_person(False)
+                if self._fp:
+                    self._vision_first_person(False)
                 self._vision_save_map()
             self.rec.close(result, *self._cells_for_report())
         if arrived:
@@ -1321,8 +1385,11 @@ class NavigationRunner:
                 self.planner.hints = None
 
     # -- vision map (27 Nov) ------------------------------------------------------
+    _fp = False                     # the camera is in first person, as the vision map needs it
+
     def _vision_first_person(self, on: bool):
         """The vision map needs the first-person camera (its calibration is first person)."""
+        self._fp = on
         h = self.s.raw.get("harness", {}) or {}
         try:
             if on:
@@ -1388,24 +1455,28 @@ class NavigationRunner:
                 for dv in readings(d):
                     if want >= 3.0 and abs(dv - want) <= 5.0 + 0.1 * want:
                         if pick is None or abs(dv - want) < pick[2]:
-                            pick = (c, float(d), abs(dv - want))
+                            pick = (c, dv, abs(dv - want))
         if pick is None:
             return None, "no waypoint row matches a known position"
         wp, wp_d, _ = pick
+        tol = 4.0 + 0.05 * wp_d
         near = {w.arrow for w in seen if getattr(w, "arrow", None) and getattr(w, "distance", None) is not None
-                and abs(float(w.distance) - wp_d) <= 4.0 + 0.05 * wp_d}
+                and abs(float(w.distance) - wp_d) <= tol}
         if len(near) > 1:                                       # two waypoints about as far, elsewhere
             return None, "two waypoints at that distance"
         self._wp_xz = wp
 
         def arrow():
-            best = None
-            for w in rows():
-                d = getattr(w, "distance", None)
-                if d is not None and abs(float(d) - wp_d) <= 4.0 + 0.05 * wp_d and getattr(w, "arrow", None):
-                    if best is None or abs(float(d) - wp_d) < best[1]:
-                        best = (w.arrow, abs(float(d) - wp_d))
-            return best[0] if best else None
+            # 24 Dec, live, Yavin 4: the first look read 77 for 7 m, and then every row with the true 7
+            # was "another waypoint": 14 s of turning, no compass. The repaired distance counts, and a
+            # row whose distance only fits with a digit dropped, when there's one of those.
+            got = [(w.arrow, float(w.distance)) for w in rows()
+                   if getattr(w, "arrow", None) and getattr(w, "distance", None) is not None]
+            true = [(abs(d - wp_d), a) for a, d in got if abs(d - wp_d) <= tol]
+            if true:
+                return min(true)[1]
+            odd = {a for a, d in got if any(abs(v - wp_d) <= tol for v in readings(d))}
+            return odd.pop() if len(odd) == 1 else None
 
         k = self.keys
         k.stop_movement()
@@ -1424,6 +1495,7 @@ class NavigationRunner:
             time.sleep(0.1)
         k.key_down("RIGHT")
         t0, t_in, t_out, prev, left = time.time(), None, None, None, None
+        max_s = min(max_s, math.radians(450.0) / rate)         # once round and a bit: N has gone by
         try:
             while time.time() - t0 < max_s:
                 if self.should_stop():
@@ -1498,6 +1570,9 @@ class NavigationRunner:
             pos = self.read_position() or pos
             if pos is None:
                 return False
+            if not self._fp:
+                self._vision_first_person(True)
+                ty.heading = None                       # nothing has followed his turns until now
             h, info = self._compass()
             if h is None:
                 if ty.heading is None or ty.dead_reckoned:
@@ -1807,7 +1882,11 @@ class NavigationRunner:
             if not self.planner_active:
                 return False
             path = self.planner.get_planned_path(max_steps=int(m / float(self.db.res)) + 1)[1:]
-            return len(path) >= 1 and all(ev.lived_in(nav._node(*q)) > 0 for q in path)
+            # 24 Dec, evening: 13 of the last 13 scans were on ground he had walked, 97 s in one walk of
+            # 210: one cell he had passed a metre beside was enough. Within a metre counts.
+            near = [(0, 0)] + [(dx, dz) for dx in (-1, 0, 1) for dz in (-1, 0, 1) if dx or dz]
+            return len(path) >= 1 and all(any(ev.lived_in((n[0] + dx, n[1] + dz)) > 0 for dx, dz in near)
+                                          for n in (nav._node(*q) for q in path))
         except Exception as e:  # noqa: BLE001 - then he just looks
             print(f"[vision] route check failed ({type(e).__name__}: {e})")
             return False
@@ -1845,6 +1924,22 @@ class NavigationRunner:
                 self.rec.event("heading_by_edge", pos=pos, arrow=b, heading=nav.heading)
                 return True
         return False
+
+    def _which_way(self, compass: bool = True) -> bool:
+        """His heading without a scan: the arrow's edge (2 s), once more if that was misread, and then the
+        compass turn (10 s). 24 Dec 21:46, Mos Eisley: one misread arrow on ground he knew cost a
+        whole look round."""
+        if self._heading_by_edge() or self._heading_by_edge():
+            return True
+        if not compass:
+            return False
+        h, _info = self._compass()
+        pos = self.read_position()
+        if h is None or pos is None:
+            return False
+        self.navigator._seed_heading(h)
+        self.navigator._anchor(pos)
+        return True
 
     def _look_then_move(self, pos) -> bool:
         """
@@ -1892,7 +1987,8 @@ class NavigationRunner:
         self.keys.key_up("FORWARD")
         ok = self._scan(why, p)
         self._leash_try = None if ok else p
-        self.keys.key_down("FORWARD")
+        if not self._hopping:                           # (the next hop turns him first)
+            self.keys.key_down("FORWARD")
         return bool(ok)
 
     def _maybe_scan_on_stuck(self, pos):
@@ -1903,6 +1999,11 @@ class NavigationRunner:
         if not c.get("on_stuck", True) or self.vision is None or self._yaw is None or pos is None:
             return
         if self.navigator._recal_cycles < int(c.get("after_stucks", 1)):
+            return
+        if self._route_walked(pos):
+            # on ground he knows a scan can't show anything new. What's wrong there is most often
+            # which way he thinks he faces: 2 s instead of 15 to 20
+            self._which_way(compass=False)
             return
         gap = float(c.get("stuck_gap_m", c.get("min_gap_m", 8.0)))
         if any(math.hypot(pos[0] - q[0], pos[1] - q[1]) < gap for q in self._scans):
@@ -1936,6 +2037,8 @@ class NavigationRunner:
         speed and heading. tools/label_walk_frames.py labels them afterwards from what happened
         next: a stuck within ~1.5 s = blocked ahead, a few metres of free walking = clear.
         Never raises; capped per run."""
+        if not self._fp:
+            return                                      # these are for the first-person view
         c = dict(self.s.raw.get("walk_frames", {}) or {})
         if not c.get("enabled", False) or frame is None or pos is None or self.mounted:
             return
@@ -1987,7 +2090,7 @@ class NavigationRunner:
         without the tracker, from the track alone. Never raises; an error turns the vision map
         off for the rest of the run and is logged."""
         vm = self.vision
-        if vm is None or pos is None or frame is None:
+        if vm is None or pos is None or frame is None or not self._fp:
             return
         nav = self.navigator
         try:
@@ -2470,8 +2573,9 @@ class NavigationRunner:
                 # settle and decide from where he really is.
                 k.key_up("FORWARD")
                 nav.cancel_hop()
+                nav.note_stopped()
                 self._hopping = True
-                nav.note_idle(self._settle_position())
+                self._settle_position()
                 continue
             elif steer == "PIVOT":
                 nav.pivot(nav.pivot_side)

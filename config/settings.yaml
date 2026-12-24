@@ -307,9 +307,14 @@ planner:
     beyond_ceiling: 0.1         # past the ceiling, evidence still counts at this rate (never infinite)
     w_now: 60.0                 # 24 Dec: extra units per failure of exactly this step in this run, until it works
                                 #   again (not saved): as much as one old pass is worth, so he stops pressing it
+    known_factor: 5.0           # 24 Dec (Marc: use a known path 99% of the time): when ground he has walked joins start
+                                #   and goal, a cell he never stood in costs this many times as much (3 -> 15 m of walking)
     between: 6.0                # 24 Dec: units on a cell he never crossed, per time he had walked past it on both
     between_max: 10.0           #   sides (this many at most, so 60 = two failed tries): the thin walls in Coronet's
                                 #   hall were tried cell by cell, with 20 passes along them and none across
+    twin_cost: 1.5              # 24 Dec: 15 of 16 starports are one building, and so are the outposts. Ground he walked
+    twin_wall: 45.0             #   in the same building elsewhere costs this many times walked ground here, and what he
+                                #   bumped into there this many units (navigation/twins.py). 0 = every port from scratch
     clearance: 0.7              # 24 Dec: per bumped cell right beside this one (3 at most), walked ground too:
                                 #   he keeps to the middle of a door instead of brushing its frame
     region: 6.0                 # units per OTHER failed cell within region_r cells (uncapped): failures
@@ -501,6 +506,8 @@ harness:
   clean_waypoints_every: 1                       # badge trips between datapad clean-ups; 0 = off
   verify_badges: true      # only count a badge when a new "badge" line shows in chat
   badge_message_wait_s: 2.5
+  badges_since: "2026-12-24 12:00"   # this character (Sumane Larif) was made then: the badges on record from
+                                     #   before are the old one's. Change it with a new character
   force_mounted: null      # null = trust the remembered state; true/false = override it every start
                            # one-off fix instead: write true/false into data/live/SET_MOUNTED
   # harness_live: named full-resolution crops saved next to the tiles, as

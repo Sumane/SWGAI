@@ -156,11 +156,13 @@ class DStarLite:
         # priced from what happened on it (fails / passes, by direction) plus vision's votes, and
         # capped at the ceiling; nothing is ever impassable. See _evidence_cost.
         self.evidence = None
+        self.known_way = None             # metres of a way to the goal over ground he has walked, or None
         self.ev = dict(w_fail=15.0, w_pass=30.0, w_vision_wall=8.0, w_vision_clear=1.0,
                        per_unit=1.0, ceiling=30.0, vision_clear_step=0.6, vision_clear_floor=1.3,
                        legacy_blocked=1.0, legacy_suspect=0.3, near_fail=10.0, beyond_ceiling=0.1,
                        region=3.0, region_r=2, clearance=0.0, w_now=0.0,
-                       between=0.0, between_max=10.0)     # = config/settings.yaml planner.move_evidence
+                       between=0.0, between_max=10.0, known_factor=1.0,
+                       twin_cost=1.5, twin_wall=0.0)     # = config/settings.yaml planner.move_evidence
 
 
     # ------------------------------------------------------------------
@@ -370,11 +372,15 @@ class DStarLite:
                 wall_v = 0.0
         if st == CLEAR:
             base = self.cost_clear
+        elif walked and b in getattr(self.evidence, "twin", ()):
+            base = e["twin_cost"] * self.cost_clear      # walked in the same building in another city
         else:
             base = self.cost_unexplored
             if clear_v > 0:
                 base = max(e["vision_clear_floor"], base - e["vision_clear_step"] * clear_v)
             base = max(self.cost_clear, base)
+            if self.known_way and not walked:
+                base *= max(1.0, e["known_factor"])     # there is a way he knows: new ground is dear
         fails, passes = self.evidence.tally(a, b)
         if st == BLOCKED:
             fails += e["legacy_blocked"]
@@ -405,6 +411,8 @@ class DStarLite:
         # of wall that has failed again and again becomes worse than walking round it
         if e["region"] > 0 and passes < 1.0 and not walked:
             extra += e["region"] * self.evidence.near_failed(b, int(e["region_r"]))
+        if e["twin_wall"] > 0 and passes < 1.0 and not walked and b in getattr(self.evidence, "twin_wall", ()):
+            extra += e["twin_wall"]                      # he bumped into it in the same building elsewhere
         # never crossed, though he often walked past on both sides: probably not by chance
         if e["between"] > 0 and passes < 1.0 and not walked and hasattr(self.evidence, "between"):
             extra += e["between"] * min(e["between_max"], self.evidence.between(b))

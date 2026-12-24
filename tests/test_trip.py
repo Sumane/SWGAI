@@ -159,3 +159,83 @@ def test_the_first_position_is_not_taken_from_one_misread(monkeypatch):
     r = _reader([good] * 4 + [(11376.0, 12.0, 2745.0)] * 20)
     r.read_position()
     assert [r.read_position() for _ in range(6)] == [(1376.0, 2745.0)] * 6
+
+
+# -- badges inside a city (24 Dec, Marc: "only do ones within city limits so as not to get the bot killed") --
+
+def _badger(tmp_path, monkeypatch, pos=(6550.0, -5600.0), city=True, result=("ok", "badge_confirmed")):
+    from types import SimpleNamespace as NS
+
+    import jedai.harness.chain as C
+    from jedai.harness.skill import Result
+    from jedai.harness.state import WorldState
+    monkeypatch.setattr(C, "load_world_points", lambda: {"corellia": {"travel": [], "badges": [
+        {"key": "badge_fountain", "badge_id": 81, "x": 6767.0, "z": -5617.0, "radius": 30.0, "city": city}]}})
+    ch = C.Chain.__new__(C.Chain)
+    ch.settings, ch.state = NS(planet="corellia", raw={"harness": {}}), WorldState(tmp_path / "w.db")
+    ch._pos = lambda: pos
+    ch._died = lambda res: False
+    ch.calls = []
+    ch.step = lambda skill, why, **kw: ch.calls.append((skill, kw)) or Result(*result, {})
+    return ch
+
+
+def test_a_badge_in_the_city(tmp_path, monkeypatch):
+    ch = _badger(tmp_path, monkeypatch)
+    r = ch.badge("badge_fountain", planet="corellia", walk=True)
+    assert r.ok and r.data["badge"] == "badge_fountain"
+    assert ch.calls == [("navigate_to", {"x": 6767.0, "z": -5617.0, "label": "badge_fountain", "radius": 30.0})]
+    assert ch.badge("badge_fountain").reason == "already_have_it" and len(ch.calls) == 1
+
+
+def test_no_message_no_badge(tmp_path, monkeypatch):
+    ch = _badger(tmp_path, monkeypatch, result=("failed", "no_badge_message"))
+    assert not ch.badge("badge_fountain", walk=True).ok
+    assert not ch.state.has_badge("badge_fountain")
+
+
+@pytest.mark.parametrize("kw,args,why", [
+    ({"city": False}, {}, "badge_outside_city"),
+    ({"pos": (-66.0, -4711.0)}, {}, "badge_too_far"),
+    ({}, {"planet": "naboo"}, "wrong_planet"),
+])
+def test_he_does_not_leave_the_city_for_a_badge(tmp_path, monkeypatch, kw, args, why):
+    ch = _badger(tmp_path, monkeypatch, **kw)
+    r = ch.badge("badge_fountain", **args)
+    assert (r.ok, r.reason, ch.calls) == (False, why, [])
+    assert why in T.STOP                                    # and a trip doesn't keep trying
+
+
+def test_a_badge_leg_in_a_trip(tmp_path):
+    leg = T.parse_leg("badge_bela_vistal_fountain@corellia")
+    assert T.go_command(leg)[-5:] == ["badge", "badge_bela_vistal_fountain", "--planet", "corellia", "--walk"]
+    leg = {**T.parse_leg("Keren Starport@naboo"), "ticket": True}
+    assert T.go_command(leg)[-6:] == ["travel", "Keren Starport", "--to-planet", "naboo", "--walk", "--have-ticket"]
+
+
+def test_the_city_badges_are_near_their_port():
+    """Marked from Core3's <planet>_regions.lua: inside a region flagged CITY, where nothing spawns."""
+    import math
+
+    from jedai.data import load_world_points
+    from jedai.harness.chain import Chain
+    found = {}
+    for planet, w in load_world_points().items():
+        for b in w["badges"]:
+            if b.get("port"):
+                t = next(t for t in w["travel"] if t["name"] == b["port"])
+                found[planet, b["key"]] = math.hypot(b["x"] - t["x"], b["z"] - t["z"])
+                assert b["city"]
+    assert len(found) == 6 and max(found.values()) < Chain.BADGE_MAX_M / 3
+
+
+def test_the_old_characters_badges_do_not_count(tmp_path, monkeypatch):
+    """Theed Falls and Dee'ja Falls were earned in November by another character."""
+    ch = _badger(tmp_path, monkeypatch)
+    ch.state.clock = lambda: 1000.0
+    ch.state.add_badge("badge_fountain")
+    ch.state.clock, ch.state.badges_since = (lambda: 3000.0), 2000.0
+    assert ch.state.badges() == set()
+    assert ch.badge("badge_fountain", walk=True).reason == "badge_confirmed"
+    assert ch.state.badges() == {"badge_fountain"}
+    assert ch.badge("badge_fountain").reason == "already_have_it"

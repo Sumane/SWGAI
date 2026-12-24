@@ -119,7 +119,9 @@
     "badge_id": 81,
     "x": 6767.0,
     "z": -5617.0,
-    "radius": 30.0
+    "radius": 30.0,
+    "city": "Bela Vistal",
+    "port": "Bela Vistal Shuttleport B"
    },
    {
     "key": "badge_rebel_hideout",
@@ -140,7 +142,9 @@
     "badge_id": 80,
     "x": -5418.0,
     "z": -6248.0,
-    "radius": 30.0
+    "radius": 30.0,
+    "city": "Vreni Island",
+    "port": "Vreni Island Shuttle"
    }
   ]
  },
@@ -348,7 +352,8 @@
     "badge_id": 98,
     "x": -1814.0,
     "z": -3086.0,
-    "radius": 10.0
+    "radius": 10.0,
+    "city": "Lok Imperial Outpost"
    },
    {
     "key": "badge_kimogila_skeleton",
@@ -494,7 +499,9 @@
     "badge_id": 76,
     "x": 5161.0,
     "z": -1627.0,
-    "radius": 10.0
+    "radius": 10.0,
+    "city": "Dee'ja Peak",
+    "port": "Dee'ja Peak Shuttleport"
    },
    {
     "key": "badge_gungan_sacred_place",
@@ -508,7 +515,9 @@
     "badge_id": 75,
     "x": -4614.0,
     "z": 4261.0,
-    "radius": 10.0
+    "radius": 10.0,
+    "city": "Theed",
+    "port": "Theed Spaceport"
    }
   ]
  },
@@ -582,7 +591,9 @@
     "badge_id": 95,
     "x": 3664.0,
     "z": -6501.0,
-    "radius": 10.0
+    "radius": 10.0,
+    "city": "Rebel Outpost",
+    "port": "Rebel Outpost"
    }
   ]
  },
@@ -649,7 +660,9 @@
     "badge_id": 91,
     "x": -2185.0,
     "z": 2383.0,
-    "radius": 30.0
+    "radius": 30.0,
+    "city": "Talus Imperial Outpost",
+    "port": "Talus Imperial Outpost"
    },
    {
     "key": "badge_imp_vs_reb_battle",

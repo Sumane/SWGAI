@@ -2768,6 +2768,34 @@ def test_travel_drives_to_the_terminal_with_the_navigator(tmp_path):
     assert walked and walked[0][0] == (-140, -4719)
 
 
+def test_travel_tells_the_driver_that_within_reach_is_there(tmp_path):
+    """24 Dec, Yavin 4: 4 min of hopping round the chosen metre, 5.7 m from the terminal."""
+    import types
+    from jedai.harness.skills.travel import TravelTo
+    pos, seen = [(-6920.0, -5728.0)], []
+
+    class R:
+        keys = types.SimpleNamespace(chat=lambda s: None, release_all=lambda: None)
+        hud = types.SimpleNamespace(read_coords=lambda f: (pos[0][0], 73.0, pos[0][1]))
+        screen = types.SimpleNamespace(grab=lambda: None)
+        also_arrive = None
+
+        def navigate(self, target_name=None, expect_dist=None, target_xz=None, stop_dist=None):
+            seen.append((target_xz, self.also_arrive))
+            pos[0] = (-6926.0, -5714.0)
+            return "arrived_goal"
+
+        def should_stop(self):
+            return False
+
+    r = R()
+    s = types.SimpleNamespace(raw={"harness": {"travel_drive": True, "waypoint_command": None}}, nav={})
+    t = TravelTo(r, s, sleep=lambda _: None, world_points={}, ports={})
+    _p, out = t._drive((-6922.0, -5709.0), 7.0, "terminal", stand=(-6923.5, -5714.5))
+    assert out == "arrived" and seen == [((-6923.5, -5714.5), ((-6922.0, -5709.0), 7.0))]
+    assert r.also_arrive is None                    # the next drive has its own
+
+
 def test_travel_aims_at_a_walked_spot_by_the_terminal(tmp_path):
     """2 Dec 21:20: aimed at the kiosk's own cell (ringed by bumps), D* took an unwalked way
     round through a wall; aimed at the nearest spot within reach that the bot has stood on, it

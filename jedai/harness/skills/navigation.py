@@ -126,6 +126,8 @@ class NavigateTo(Skill):
         self.monitor_fix = None
         for attempt in (1, 2):
             self.runner.keys.chat(h["waypoint_command"].format(x=x, z=z, label=label))
+            if hasattr(self.runner, "note_waypoint"):
+                self.runner.note_waypoint(x, z)
             for _ in range(polls):
                 self.sleep(1.0)
                 if self._panel_rows():

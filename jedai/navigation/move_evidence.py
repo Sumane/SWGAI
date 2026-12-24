@@ -55,6 +55,8 @@ class MoveEvidence:
         self.now: dict[tuple[tuple[int, int], int], float] = {}
         self.flips: set[tuple[int, int]] = set()     # cells that just turned into failed ones, or back
         self._between: dict = {}                     # between() cache
+        self.twin: set[tuple[int, int]] = set()      # cells he has walked in the same building elsewhere,
+        self.twin_wall: set[tuple[int, int]] = set() # or bumped into there (twins.py). Not his own, not saved
         with db._tx() as conn:
             conn.execute(self.SCHEMA)
             rows = conn.execute("SELECT tx, tz, dir, fails, passes FROM nav_moves WHERE planet = ? AND res = ?",
@@ -152,8 +154,18 @@ class MoveEvidence:
         return n
 
     def lived_in(self, node) -> float:
-        """Passes into this cell from any side: the bot has stood in it."""
-        return sum(p for _f, p in self.moves.get(tuple(node), {}).values())
+        """Passes into this cell from any side: the bot has stood in it. (A quarter of one: in its twin.)"""
+        own = sum(p for _f, p in self.moves.get(tuple(node), {}).values())
+        return own if own > 0 or tuple(node) not in self.twin else 0.25
+
+    def walked(self) -> set:
+        """Every cell he has stood in, here or in the same building elsewhere."""
+        return self.twin | {n for n, r in self.moves.items() if any(p > 0 for _f, p in r.values())}
+
+    def lend(self, walked, bumped):
+        """What he knows from the same building in another city. What he has found out here himself wins."""
+        self.twin = {n for n in walked if not self.failed(n)}
+        self.twin_wall = {n for n in bumped if n not in self.moves}
 
     def raw(self, b):
         return {k: tuple(v) for k, v in self.moves.get(tuple(b), {}).items()}

@@ -11,7 +11,17 @@
     4072
    ],
    "recorded": "2026-11-16 shuttle capture",
-   "verified": "2026-11-16: bot bought and boarded here (to Keren Starport)"
+   "verified": "2026-11-16: bot bought and boarded here (to Keren Starport)",
+   "terminals": [
+    [
+     -4990.4,
+     4074.6
+    ]
+   ],
+   "transport": [
+    -4989.6,
+    4090.9
+   ]
   },
   "The Lake Retreat": {
    "arrive": [
@@ -26,7 +36,17 @@
     -5488,
     -30
    ],
-   "recorded": "2026-11-16 shuttle capture"
+   "recorded": "2026-11-16 shuttle capture",
+   "terminals": [
+    [
+     -5487.4,
+     -31.8
+    ]
+   ],
+   "transport": [
+    -5474.4,
+    -21.8
+   ]
   },
   "Keren Starport": {
    "arrive": [
@@ -306,7 +326,29 @@
      2759
     ]
    ],
-   "to_entrance_note": "21 Nov: the 16 Nov track t=157-170s through the NE arch: stone steps -> arch -> corridor -> hall -> terminal. Followed when we arrive on foot (the chain sends us to the entrance first); to_terminal stays the walk from the shuttle landing."
+   "to_entrance_note": "21 Nov: the 16 Nov track t=157-170s through the NE arch: stone steps -> arch -> corridor -> hall -> terminal. Followed when we arrive on foot (the chain sends us to the entrance first); to_terminal stays the walk from the shuttle landing.",
+   "terminals": [
+    [
+     1400.3,
+     2772.5
+    ],
+    [
+     1403.8,
+     2757.2
+    ],
+    [
+     1400.5,
+     2767.3
+    ],
+    [
+     1403.0,
+     2782.9
+    ]
+   ],
+   "transport": [
+    1352.3,
+    2768.3
+   ]
   },
   "Theed Spaceport": {
    "arrive": [
@@ -431,7 +473,242 @@
     -4853,
     4169
    ],
-   "entrance_note": "2026-11-20: the recorded walk's first point, already on the navmesh (walkable 1.0)"
+   "entrance_note": "2026-11-20: the recorded walk's first point, already on the navmesh (walkable 1.0)",
+   "terminals": [
+    [
+     -4858.0,
+     4203.8
+    ],
+    [
+     -4817.0,
+     4168.8
+    ],
+    [
+     -4830.5,
+     4209.1
+    ],
+    [
+     -4816.0,
+     4196.8
+    ]
+   ],
+   "transport": [
+    -4793.9,
+    4237.4
+   ]
+  },
+  "Moenia": {
+   "terminal": [
+    4763,
+    -4689
+   ],
+   "board": [
+    4714,
+    -4652
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     4768.9,
+     -4674.6
+    ],
+    [
+     4762.7,
+     -4689.0
+    ],
+    [
+     4765.9,
+     -4678.9
+    ],
+    [
+     4777.2,
+     -4667.8
+    ]
+   ],
+   "transport": [
+    4727.6,
+    -4649.7
+   ]
+  },
+  "Kaadara Starport": {
+   "terminal": [
+    5247,
+    6685
+   ],
+   "board": [
+    5307,
+    6673
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     5247.3,
+     6669.3
+    ],
+    [
+     5246.8,
+     6685.0
+    ],
+    [
+     5248.1,
+     6674.6
+    ],
+    [
+     5242.7,
+     6659.7
+    ]
+   ],
+   "transport": [
+    5295.3,
+    6664.3
+   ]
+  },
+  "Theed Shuttle A": {
+   "terminal": [
+    -5863.1,
+    4182.2
+   ],
+   "board": [
+    -5856.1,
+    4172.2
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     -5863.1,
+     4182.2
+    ]
+   ],
+   "transport": [
+    -5876.1,
+    4172.2
+   ]
+  },
+  "Theed Shuttle C": {
+   "terminal": [
+    -5421.0,
+    4315.3
+   ],
+   "board": [
+    -5411.0,
+    4322.3
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     -5421.0,
+     4315.3
+    ]
+   ],
+   "transport": [
+    -5411.0,
+    4302.3
+   ]
+  },
+  "Keren Shuttleport": {
+   "terminal": [
+    2028.0,
+    2515.7
+   ],
+   "board": [
+    2021.0,
+    2525.7
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     2028.0,
+     2515.7
+    ]
+   ],
+   "transport": [
+    2041.0,
+    2525.7
+   ]
+  },
+  "Keren Shuttleport South": {
+   "terminal": [
+    1577.7,
+    2844.7
+   ],
+   "board": [
+    1567.5,
+    2837.9
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     1577.7,
+     2844.7
+    ]
+   ],
+   "transport": [
+    1567.9,
+    2857.9
+   ]
+  },
+  "Dee'ja Peak Shuttleport": {
+   "terminal": [
+    5338.9,
+    -1586.7
+   ],
+   "board": [
+    5331.9,
+    -1576.7
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     5338.9,
+     -1586.7
+    ]
+   ],
+   "transport": [
+    5351.9,
+    -1576.8
+   ]
+  },
+  "Moenia Shuttleport": {
+   "terminal": [
+    4968.9,
+    -4902.7
+   ],
+   "board": [
+    4961.9,
+    -4892.7
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     4968.9,
+     -4902.7
+    ]
+   ],
+   "transport": [
+    4981.9,
+    -4892.7
+   ]
+  },
+  "Kaadara Shuttleport": {
+   "terminal": [
+    5121.0,
+    6604.1
+   ],
+   "board": [
+    5123.4,
+    6616.0
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     5121.0,
+     6604.1
+    ]
+   ],
+   "transport": [
+    5137.2,
+    6601.6
+   ]
   }
  },
  "corellia": {
@@ -856,7 +1133,29 @@
     -40,
     -4726
    ],
-   "near_pad_note": "2026-12-24: where the Ticket Collector stands, worked out like Rori's and Yavin's ports. Walk here first, then board as at an unrecorded pad. Not walked yet."
+   "near_pad_note": "2026-12-24: where the Ticket Collector stands, worked out like Rori's and Yavin's ports. Walk here first, then board as at an unrecorded pad. Not walked yet.",
+   "terminals": [
+    [
+     -99.4,
+     -4730.6
+    ],
+    [
+     -100.3,
+     -4714.7
+    ],
+    [
+     -98.6,
+     -4725.3
+    ],
+    [
+     -103.9,
+     -4739.6
+    ]
+   ],
+   "transport": [
+    -51.3,
+    -4734.8
+   ]
   },
   "Coronet Shuttle B": {
    "terminal": [
@@ -867,7 +1166,284 @@
     -324,
     -4638
    ],
-   "recorded": "2026-11-29 19:53: ticket bought here by tools/probe_purchase.py (try 5; 'too far' at -321,-4650 / -325,-4652 / -329,-4650 / -328,-4646 / -324,-4643). 6.6 m from the travel point, so also in boarding range (25 m)."
+   "recorded": "2026-11-29 19:53: ticket bought here by tools/probe_purchase.py (try 5; 'too far' at -321,-4650 / -325,-4652 / -329,-4650 / -328,-4646 / -324,-4643). 6.6 m from the travel point, so also in boarding range (25 m).",
+   "terminals": [
+    [
+     -319.8,
+     -4634.2
+    ]
+   ],
+   "transport": [
+    -329.8,
+    -4621.2
+   ]
+  },
+  "Tyrena Starport": {
+   "terminal": [
+    -5020,
+    -2257
+   ],
+   "board": [
+    -4975,
+    -2216
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -5007.1,
+     -2266.0
+    ],
+    [
+     -5020.4,
+     -2257.3
+    ],
+    [
+     -5010.9,
+     -2262.3
+    ],
+    [
+     -5002.6,
+     -2275.0
+    ]
+   ],
+   "transport": [
+    -4975.0,
+    -2230.0
+   ]
+  },
+  "Kor Vella Starport": {
+   "terminal": [
+    -3150,
+    2843
+   ],
+   "board": [
+    -3145,
+    2904
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -3134.5,
+     2846.0
+    ],
+    [
+     -3150.1,
+     2843.3
+    ],
+    [
+     -3139.8,
+     2846.2
+    ],
+    [
+     -3125.1,
+     2842.5
+    ]
+   ],
+   "transport": [
+    -3135.7,
+    2894.2
+   ]
+  },
+  "Doaba Guerfel Starport": {
+   "terminal": [
+    3342,
+    5565
+   ],
+   "board": [
+    3373,
+    5618
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     3357.4,
+     5561.0
+    ],
+    [
+     3342.1,
+     5565.3
+    ],
+    [
+     3352.7,
+     5563.5
+    ],
+    [
+     3364.4,
+     5553.8
+    ]
+   ],
+   "transport": [
+    3377.1,
+    5605.1
+   ]
+  },
+  "Coronet Shuttle A": {
+   "terminal": [
+    -15.7,
+    -4402.8
+   ],
+   "board": [
+    -25.7,
+    -4409.8
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     -15.7,
+     -4402.8
+    ]
+   ],
+   "transport": [
+    -25.7,
+    -4389.8
+   ]
+  },
+  "Tyrena Shuttle A": {
+   "terminal": [
+    -4994.9,
+    -2380.7
+   ],
+   "board": [
+    -5005.4,
+    -2387.0
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     -4994.9,
+     -2380.7
+    ]
+   ],
+   "transport": [
+    -5004.0,
+    -2367.0
+   ]
+  },
+  "Tyrena Shuttle B": {
+   "terminal": [
+    -5607.6,
+    -2780.7
+   ],
+   "board": [
+    -5600.6,
+    -2790.7
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     -5607.6,
+     -2780.7
+    ]
+   ],
+   "transport": [
+    -5620.6,
+    -2790.7
+   ]
+  },
+  "Bela Vistal Shuttleport A": {
+   "terminal": [
+    6637.9,
+    -5912.1
+   ],
+   "board": [
+    6644.3,
+    -5922.5
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     6637.9,
+     -5912.1
+    ]
+   ],
+   "transport": [
+    6624.3,
+    -5921.3
+   ]
+  },
+  "Bela Vistal Shuttleport B": {
+   "terminal": [
+    6935.7,
+    -5546.1
+   ],
+   "board": [
+    6930.8,
+    -5534.9
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     6935.7,
+     -5546.1
+    ]
+   ],
+   "transport": [
+    6950.4,
+    -5538.9
+   ]
+  },
+  "Vreni Island Shuttle": {
+   "terminal": [
+    -5541.9,
+    -6053.0
+   ],
+   "board": [
+    -5551.9,
+    -6060.0
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     -5541.9,
+     -6053.0
+    ]
+   ],
+   "transport": [
+    -5551.9,
+    -6040.0
+   ]
+  },
+  "Doaba Guerfel Shuttleport": {
+   "terminal": [
+    3078.5,
+    5003.0
+   ],
+   "board": [
+    3085.5,
+    4993.0
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     3078.5,
+     5003.0
+    ]
+   ],
+   "transport": [
+    3065.5,
+    4993.0
+   ]
+  },
+  "Kor Vella Shuttleport": {
+   "terminal": [
+    -3765.3,
+    3241.2
+   ],
+   "board": [
+    -3775.2,
+    3234.2
+   ],
+   "recorded": "computed, 24 Dec 2026 (agent, Core3 + client data): not walked yet",
+   "terminals": [
+    [
+     -3765.3,
+     3241.2
+    ]
+   ],
+   "transport": [
+    -3775.3,
+    3254.2
+   ]
   }
  },
  "rori": {
@@ -880,7 +1456,17 @@
     3671,
     -6411
    ],
-   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet.",
+   "terminals": [
+    [
+     3674.7,
+     -6403.6
+    ]
+   ],
+   "transport": [
+    3671.6,
+    -6421.2
+   ]
   },
   "Narmle Starport": {
    "terminal": [
@@ -891,7 +1477,29 @@
     -5387,
     -2160
    ],
-   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet.",
+   "terminals": [
+    [
+     -5336.4,
+     -2192.7
+    ],
+    [
+     -5345.2,
+     -2205.7
+    ],
+    [
+     -5340.2,
+     -2196.4
+    ],
+    [
+     -5327.1,
+     -2187.5
+    ]
+   ],
+   "transport": [
+    -5372.4,
+    -2160.5
+   ]
   },
   "Restuss Starport": {
    "terminal": [
@@ -902,7 +1510,29 @@
     5354,
     5762
    ],
-   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet.",
+   "terminals": [
+    [
+     5367.1,
+     5703.8
+    ],
+    [
+     5351.7,
+     5700.7
+    ],
+    [
+     5361.8,
+     5703.8
+    ],
+    [
+     5377.3,
+     5700.7
+    ]
+   ],
+   "transport": [
+    5364.3,
+    5751.9
+   ]
   }
  },
  "yavin4": {
@@ -915,7 +1545,17 @@
     -6929,
     -5705
    ],
-   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet.",
+   "terminals": [
+    [
+     -6921.9,
+     -5709.3
+    ]
+   ],
+   "transport": [
+    -6939.4,
+    -5706.2
+   ]
   },
   "Yavin IV Mining Outpost": {
    "terminal": [
@@ -926,7 +1566,417 @@
     -289,
     4888
    ],
-   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet."
+   "recorded": "2026-12-24: worked out by the agent from the planet snapshot + Core3's building scripts (where the terminal and the Ticket Collector stand). Same method gives Keren 2.8 / 4.0 m and Theed 3.1 / 3.3 m from the recorded spots. Not walked yet.",
+   "terminals": [
+    [
+     -284.5,
+     4896.1
+    ]
+   ],
+   "transport": [
+    -287.6,
+    4878.5
+   ]
+  }
+ },
+ "_about_terminals": "24 Dec: 'terminals' = where the ticket terminals themselves stand, 'transport' = the shuttle (worked out from the planet snapshot, mailbox 023 and 045). From the server's code: it sells within 8 m of ANY terminal and lets you board within 25 m of the shuttle, plain distance, walls or not. So the bot buys and boards from the places that are cheapest to walk to.",
+ "dantooine": {
+  "Dantooine Mining Outpost": {
+   "terminal": [
+    -647,
+    2494
+   ],
+   "board": [
+    -644,
+    2486
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -647.3,
+     2494.1
+    ]
+   ],
+   "transport": [
+    -636.4,
+    2480.0
+   ]
+  },
+  "Dantooine Imperial Outpost": {
+   "terminal": [
+    -4226,
+    -2350
+   ],
+   "board": [
+    -4230,
+    -2358
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -4225.9,
+     -2350.4
+    ]
+   ],
+   "transport": [
+    -4229.0,
+    -2368.0
+   ]
+  },
+  "Dantooine Agro Outpost": {
+   "terminal": [
+    1587,
+    -6416
+   ],
+   "board": [
+    1591,
+    -6408
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     1586.9,
+     -6415.6
+    ]
+   ],
+   "transport": [
+    1590.0,
+    -6398.0
+   ]
+  }
+ },
+ "dathomir": {
+  "Trade Outpost": {
+   "terminal": [
+    604,
+    3101
+   ],
+   "board": [
+    597,
+    3096
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     604.0,
+     3100.7
+    ]
+   ],
+   "transport": [
+    592.3,
+    3087.3
+   ]
+  },
+  "Science Outpost": {
+   "terminal": [
+    -63,
+    -1574
+   ],
+   "board": [
+    -71,
+    -1578
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -62.6,
+     -1574.2
+    ]
+   ],
+   "transport": [
+    -76.0,
+    -1586.0
+   ]
+  }
+ },
+ "endor": {
+  "Smuggler Outpost": {
+   "terminal": [
+    -963,
+    1565
+   ],
+   "board": [
+    -972,
+    1562
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -963.4,
+     1564.9
+    ]
+   ],
+   "transport": [
+    -977.6,
+    1554.1
+   ]
+  },
+  "Research Outpost": {
+   "terminal": [
+    3219,
+    -3500
+   ],
+   "board": [
+    3223,
+    -3492
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     3218.9,
+     -3499.6
+    ]
+   ],
+   "transport": [
+    3222.0,
+    -3482.0
+   ]
+  }
+ },
+ "lok": {
+  "Nym's Stronghold": {
+   "terminal": [
+    462,
+    5512
+   ],
+   "board": [
+    458,
+    5504
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     461.7,
+     5511.8
+    ]
+   ],
+   "transport": [
+    458.6,
+    5494.2
+   ]
+  }
+ },
+ "talus": {
+  "Dearic Starport": {
+   "terminal": [
+    296,
+    -2944
+   ],
+   "board": [
+    235,
+    -2941
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     293.1,
+     -2928.4
+    ],
+    [
+     296.3,
+     -2943.9
+    ],
+    [
+     293.1,
+     -2933.7
+    ],
+    [
+     296.3,
+     -2918.8
+    ]
+   ],
+   "transport": [
+    244.9,
+    -2931.1
+   ]
+  },
+  "Talus Imperial Outpost": {
+   "terminal": [
+    -2229,
+    2305
+   ],
+   "board": [
+    -2222,
+    2300
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -2229.3,
+     2304.6
+    ]
+   ],
+   "transport": [
+    -2211.8,
+    2301.5
+   ]
+  },
+  "Nashal Starport": {
+   "terminal": [
+    4451,
+    5321
+   ],
+   "board": [
+    4474,
+    5378
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     4466.6,
+     5318.7
+    ],
+    [
+     4450.8,
+     5320.7
+    ],
+    [
+     4461.6,
+     5320.5
+    ],
+    [
+     4474.6,
+     5312.6
+    ]
+   ],
+   "transport": [
+    4479.7,
+    5365.2
+   ]
+  }
+ },
+ "tatooine": {
+  "Mos Eisley Starport": {
+   "terminal": [
+    3568,
+    -4789
+   ],
+   "board": [
+    3629,
+    -4791
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     3570.9,
+     -4804.8
+    ],
+    [
+     3567.6,
+     -4789.4
+    ],
+    [
+     3570.8,
+     -4799.5
+    ],
+    [
+     3568.1,
+     -4815.1
+    ]
+   ],
+   "transport": [
+    3619.0,
+    -4801.1
+   ]
+  },
+  "Bestine Starport": {
+   "terminal": [
+    -1328,
+    -3597
+   ],
+   "board": [
+    -1388,
+    -3584
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -1328.2,
+     -3581.5
+    ],
+    [
+     -1327.8,
+     -3597.2
+    ],
+    [
+     -1329.1,
+     -3586.7
+    ],
+    [
+     -1323.5,
+     -3571.9
+    ]
+   ],
+   "transport": [
+    -1376.2,
+    -3576.2
+   ]
+  },
+  "Mos Espa Starport": {
+   "terminal": [
+    -2865,
+    2118
+   ],
+   "board": [
+    -2815,
+    2083
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     -2870.8,
+     2103.3
+    ],
+    [
+     -2865.0,
+     2117.9
+    ],
+    [
+     -2867.9,
+     2107.8
+    ],
+    [
+     -2878.9,
+     2096.3
+    ]
+   ],
+   "transport": [
+    -2828.8,
+    2079.6
+   ]
+  },
+  "Mos Entha Starport": {
+   "terminal": [
+    1278,
+    3097
+   ],
+   "board": [
+    1241,
+    3048
+   ],
+   "recorded": "2026-12-24 evening: worked out by the agent from the planet snapshot, as Rori and Yavin before (ports_all.json). Not walked yet.",
+   "terminals": [
+    [
+     1263.5,
+     3102.9
+    ],
+    [
+     1277.9,
+     3096.6
+    ],
+    [
+     1267.9,
+     3099.9
+    ],
+    [
+     1256.8,
+     3111.3
+    ]
+   ],
+   "transport": [
+    1238.2,
+    3061.9
+   ]
   }
  }
 }

@@ -22,11 +22,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import _bootstrap  # noqa: E402,F401
 
 
-def bumps(run_dir: Path):
+def bumps(run_dir: Path, after: float = 0.0):
+    """after: only from this many seconds into the run (the ones before it were real walls)."""
     out = []
     for line in (run_dir / "events.jsonl").read_text().splitlines():
         e = json.loads(line)
-        if e.get("kind") == "move_fail":
+        if e.get("kind") == "move_fail" and float(e.get("t", 0.0)) >= after:
             out.append((tuple(e["frm"]), tuple(e["to"]), float(e["weight"])))
     return out
 
@@ -58,6 +59,7 @@ def main():
     ap.add_argument("--planet", required=True)
     ap.add_argument("--res", type=float, required=True)
     ap.add_argument("--runs", nargs="+", required=True)
+    ap.add_argument("--after", type=float, default=0.0, help="only bumps from this second of the run on")
     ap.add_argument("--apply", action="store_true")
     a = ap.parse_args()
     from jedai.config import settings
@@ -72,7 +74,7 @@ def main():
         src.backup(dst)
         src.close(), dst.close()
         print("backup", bak)
-    moves = [m for r in a.runs for m in bumps(runs_dir / r)]
+    moves = [m for r in a.runs for m in bumps(runs_dir / r, a.after)]
     for frm, to, off, left in undo(db, a.planet, a.res, moves, a.apply):
         print(f"{frm} -> {to}: -{off:.2f}, {left:.2f} left")
     if a.apply:

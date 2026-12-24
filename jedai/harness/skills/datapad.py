@@ -446,6 +446,7 @@ class CleanWaypoints(Skill):
         data = {"deleted": deleted, "skipped": skipped, "anomalies": list(self.anomalies)}
         if skipped or self.anomalies:
             return Result("failed", "anomaly", data)
+        self.runner.waypoints_out = ()              # its rows are gone from the panel
         return Result("ok", "", data)
 
     def _close(self, h):

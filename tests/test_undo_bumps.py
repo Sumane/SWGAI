@@ -24,3 +24,12 @@ def test_undo_takes_off_only_what_the_run_added(tmp_path):
     assert fresh() == pytest.approx((1.5, 2.0))
     m.undo(path, "corellia", 1, moves, apply=True)
     assert fresh() == pytest.approx((1.0, 2.0))
+
+
+def test_only_from_when_the_heading_went_wrong(tmp_path):
+    m = importlib.util.module_from_spec(SPEC)
+    SPEC.loader.exec_module(m)
+    ev = '{"t": %s, "kind": "move_fail", "frm": [%d, 0], "to": [%d, 0], "weight": 1.0}'
+    (tmp_path / "events.jsonl").write_text("\n".join([ev % (150.0, 1, 2), ev % (219.1, 5, 6)]))
+    assert m.bumps(tmp_path, 197.0) == [((5, 0), (6, 0), 1.0)]
+    assert len(m.bumps(tmp_path)) == 2

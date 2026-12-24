@@ -81,34 +81,31 @@ def board_verdict(boxes):
     return None if best is None else best[1]
 
 
+_PORT_WORDS = {"starport", "spaceport", "shuttleport", "shuttle", "outpost", "the", "iv"}
+
+
 def ticket_row(boxes, title, dest_name):
     """The SELECT DESTINATION row for our ticket (29 Nov: the OCR read 'tyrena shuttle' and
     lost the ' a', so an exact-name match never clicked). Rows are boxes below the dialog
-    title; the best fuzzy match to the destination name, if it's close enough (0.75), else
-    the first row naming the destination's city. Tickets bought for other trips would also
-    sit in this list, so a row must name our city at least."""
+    title; the one that reads most like the destination. Tickets bought for other trips also sit
+    in this list, so a row must have a word of our city in it, or something close to one. (24 Dec:
+    that was the first word only. "Mos Eisley Starport" was read as "eisley starport" beside an old
+    ticket to Keren, and he stood by the shuttle for 7 min without choosing.)"""
     import difflib
+    alike = lambda a, b: difflib.SequenceMatcher(None, a, b).ratio()  # noqa: E731
     want = re.sub(r"[^a-z0-9]+", " ", dest_name.lower()).strip()
-    city = want.split()[0] if want else ""
+    own = [w for w in want.split() if w not in _PORT_WORDS and len(w) >= 4] or want.split()[:1]
     best, best_r = None, 0.0
     for text, b in boxes:
-        if b[1] <= title[1]:
-            continue
+        if not 0 < b[1] - title[1] < 320 or abs(b[0] - title[0]) > 120:
+            continue                                        # not in the window (the chat names cities too)
         t = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
-        if not t or city not in t:
+        if not any(alike(w, o) >= 0.75 for w in t.split() for o in own):
             continue
-        r = difflib.SequenceMatcher(None, t, want).ratio()
-        if want in t:
-            r = 1.0
+        r = 1.0 if want in t else alike(t, want)
         if r > best_r:
             best, best_r = b, r
-    if best is not None and best_r >= 0.75:
-        return best
-    for text, b in sorted(boxes, key=lambda tb: tb[1][1]):
-        if b[1] > title[1] and city and city in text.lower():
-            return b
-    return None
-
+    return best
 
 def cmd_name(name: str) -> str:
     """Travel point name as the command wants it: spaces become underscores."""
@@ -146,6 +143,13 @@ def nearest_point(points: list[dict], x: float, z: float, within: float = 150.0)
     if best is None or math.hypot(best["x"] - x, best["z"] - z) > within:
         return None
     return best
+
+
+def _noted(runner, spot):
+    """Tell the runner that a waypoint went up there (see NavigationRunner._right_row)."""
+    note = getattr(runner, "note_waypoint", None)
+    if note is not None:
+        note(float(spot[0]), float(spot[1]))
 
 
 class TravelTo(Skill):
@@ -219,7 +223,7 @@ class TravelTo(Skill):
         print(f"[travel] walk to {why}: {outcome} at {info.get('pos')}")
         return outcome, info
 
-    def _drive(self, spot, limit_m, why, legs=3):
+    def _drive(self, spot, limit_m, why, legs=3, stand=None):
         """2 Dec 20:28 (Marc, watching the Coronet terminal walk hit walls): the walk to a
         terminal or pad used to be a blind replay of a recorded track (RouteFollower: no D*, no
         map, no bump memory) - the 22 Nov Coronet track starts in the NE alcove and runs east
@@ -236,7 +240,7 @@ class TravelTo(Skill):
         # fewest bumps - the north, through a wall it had failed at for 4 min - and ignored the
         # walked approach along z -4713 (34 m, all walked). Aim at the nearest spot within reach
         # of the terminal that the bot has actually stood on; the arrival check stays on the spot.
-        stand = self._standing_spot(spot, limit_m)
+        stand = stand or self._standing_spot(spot, limit_m)
         aim, stop = (float(spot[0]), float(spot[1])), limit_m
         if stand is not None:
             # 24 Dec 17:41, Keren: 1.5 m from the walked spot was the goal, he was 2 m off after 5
@@ -250,14 +254,19 @@ class TravelTo(Skill):
             if cmd and leg == 0:                        # once: every /waypoint adds a row to the panel
                 try:
                     self.runner.keys.chat(cmd.format(x=int(round(aim[0])), z=int(round(aim[1])), label="route_port"))
+                    _noted(self.runner, aim)
                     self.sleep(float(h.get("waypoint_settle_s", 1.5)))
                 except Exception as e:  # noqa: BLE001
                     print(f"[travel] waypoint for the {why} drive not set: {e}")
             expect = math.hypot(aim[0] - pos[0], aim[1] - pos[1]) if pos else None
+            # 24 Dec, Yavin 4: 4 min of hopping round the chosen metre, 5.7 m from the terminal, when
+            # anywhere within limit_m will do
+            self.runner.also_arrive = ((float(spot[0]), float(spot[1])), limit_m)
             try:
                 outcome = self.runner.navigate(target_name="route_port", expect_dist=expect,
                                                target_xz=(float(aim[0]), float(aim[1])), stop_dist=stop)
             finally:
+                self.runner.also_arrive = None
                 self.runner.keys.release_all()
             pos = self._raw_pos() or pos
             d = math.hypot(spot[0] - pos[0], spot[1] - pos[1]) if pos else None
@@ -296,7 +305,7 @@ class TravelTo(Skill):
                     x, z = x0 + (x1 - x0) * i / n, z0 + (z1 - z0) * i / n
                     c = nav._node(round(x), round(z))
                     if prev is not None and c != prev and max(abs(c[0] - prev[0]), abs(c[1] - prev[1])) == 1:
-                        if ev.lived_in(c) <= 0:
+                        if ev.lived_in(c) < 1.0:            # (0.25: known from the same building elsewhere)
                             new += 1
                             nav.mark(round(x), round(z), CLEAR)
                             ev.add_pass(prev, c)
@@ -338,7 +347,113 @@ class TravelTo(Skill):
                     best = (d, (x, z))
         return best[1] if best else None
 
-    def _go_to(self, pos, spot, route, why, limit_m):
+    BUY_M, BUY_AIM_M = 7.0, 5.5          # the server sells within 8 m of any terminal, walls or not;
+    BOARD_M, BOARD_AIM_M = 23.0, 19.0    # it boards within 25 m of the shuttle. Readings are whole metres
+
+    def _cells_near(self, points, reach, res, ev, avoid=(), inner=0.0, walked=None):
+        """{cell: (surcharge, (x, z), the point it's near)} for every cell within reach of a point.
+        walked: how far off a cell he has stood in may be (further than one he'd have to try)."""
+        from ...navigation.dstar_lite import world_to_cell
+        walked = max(reach, walked or 0.0)
+        out, k = {}, int(math.ceil(walked / res)) + 1
+        for t in points:
+            c = (world_to_cell(t[0], res), world_to_cell(t[1], res))
+            for dx in range(-k, k + 1):
+                for dz in range(-k, k + 1):
+                    n = (c[0] + dx, c[1] + dz)
+                    x, z = (n[0] + 0.5) * res, (n[1] + 0.5) * res
+                    d = math.hypot(x - t[0], z - t[1])
+                    if not inner <= d <= (walked if ev.lived_in(n) > 0 else reach) or any(math.hypot(x - a[0], z - a[1]) < 6.0 for a in avoid):
+                        continue
+                    # not on the very edge if it can be helped; ground he's never stood on is a guess
+                    price = 2.0 * max(0.0, d - (reach - 1.5)) + (0.0 if ev.lived_in(n) > 0 else 40.0)
+                    if n not in out or price < out[n][0]:
+                        out[n] = (price, (x, z), (float(t[0]), float(t[1])))
+        return out
+
+    def _place(self, pos, port, what, avoid=()):
+        """
+        ((x, z) to stand at, the terminal or shuttle in reach from there): where to buy, so that the
+        way there and on to the shuttle is the cheapest by what he knows of the ground; or where to
+        board. None without a map or the positions: then the recorded spots, as before.
+        24 Dec: Coronet, 117 m round a wall to a terminal and 137 m back, when there is one 5 m behind
+        that wall. A place where the server refused (avoid) isn't offered again.
+        """
+        terms, ship = port.get("terminals"), port.get("transport")
+        pl = getattr(self.runner, "planner", None)
+        ev = getattr(pl, "evidence", None)
+        if ev is None or pos is None or not (terms if what == "buy" else ship):
+            return None
+        from ...navigation.dstar_lite import world_to_cell
+        from ...navigation.reach import costs
+        try:
+            res, t0 = float(getattr(pl, "resolution", 1.0)), time.time()
+            pads = self._cells_near([ship], self.BOARD_AIM_M, res, ev, inner=8.0, walked=self.BOARD_M - 0.5) if ship else {}
+            cand = self._cells_near(terms, self.BUY_AIM_M, res, ev, avoid, walked=self.BUY_M - 0.5) \
+                if what == "buy" else pads
+            if not cand:
+                return None
+            pts, m = [pos, *(terms if what == "buy" else ()), *([ship] if ship else ())], 60.0
+            if hasattr(self.runner, "borrow_map"):
+                self.runner.borrow_map(pos, ship or terms[0])
+            pl.set_goal(*(ship or terms[0]))
+            pl.set_start(*pos)
+            pl.initialise()                             # loads what he knows of the ground
+            # 24 Dec 21:48, Theed: 59 m over new ground to one terminal looked shorter than his own walk
+            # to another, and he spent minutes on it. New ground is as dear here as on the way (Marc: "a
+            # known path 99% of the time"), so he only picks it where he knows nothing better.
+            pl.known_way = 1.0
+            box = tuple(world_to_cell(f(p[i] for p in pts) + s * m, res) for i in (0, 1) for f, s in ((min, -1), (max, 1)))
+            here = (world_to_cell(pos[0], res), world_to_cell(pos[1], res))
+            there = costs(pl, here, box, cand, extra=300.0, limit=3000.0)
+            on = costs(pl, {n: v[0] for n, v in pads.items()}, box, cand, back=True, extra=300.0, limit=3000.0) \
+                if what == "buy" and pads else {}
+            pl.known_way = None
+            best = min(((there[n] + on.get(n, 1e6 if on else 0.0) + v[0], n) for n, v in cand.items() if n in there),
+                       default=None)
+            if best is None:
+                return None
+            _price, spot, near = cand[best[1]]
+            print(f"[travel] to {what}: ({spot[0]:.1f},{spot[1]:.1f}), {math.hypot(spot[0] - near[0], spot[1] - near[1]):.1f} m "
+                  f"from the {'terminal' if what == 'buy' else 'shuttle'} at ({near[0]:.0f},{near[1]:.0f}); costs {there[best[1]]:.0f}"
+                  + (f", then {on[best[1]]:.0f} to where he can board" if best[1] in on else "")
+                  + ("" if ev.lived_in(best[1]) > 0 else "; new ground") + f" ({time.time() - t0:.1f} s)")
+            return spot, near
+        except Exception as e:  # noqa: BLE001 - then the recorded spot, as before
+            pl.known_way = None
+            print(f"[travel] choosing where to {what} failed ({type(e).__name__}: {e}): the recorded spot")
+            return None
+
+    def _board_the_old_way(self, pos, port, dest, wait_s, src, plan):
+        """Walk to the recorded boarding spot, or to an unmapped pad, and board. (new pos, error, Result
+        if the walk itself failed)."""
+        # 3. to the shuttle (25 m)
+        pos, err = self._go_to(pos, port.get("board"), port.get("to_board"), "board", 12.0)
+        if err:
+            self._look(err)
+            self._anomaly(err, **plan)
+            return None, err, Result("failed", err, {**plan, "ticket_bought": True, "anomalies": self.anomalies})
+        # 4. board (at an unrecorded port the pad is unmapped and may sit far from the port
+        #    point: 22 Nov, Coronet. One /boardShuttle where we stand, then the pad's
+        #    Ticket Collector droid - the 30 m ring is the fallback)
+        self._left_from = pos
+        if port.get("board"):
+            new, err = self._board(pos, dest, wait_s)
+        else:
+            t0 = self.clock()
+            if port.get("near_pad"):
+                # 24 Dec: we know where its Ticket Collector stands (worked out, not walked): go
+                # there first. Not getting there is no failure, the ways below still work.
+                pos, err = self._go_to(pos, port["near_pad"], None, "pad", 10.0)
+                if err:
+                    print(f"[travel] couldn't get to the pad's spot ({err}): boarding from here")
+            new, err = self._board_once(dest, pos, "board_try1")
+            if err not in (None, "no_ticket", "riding_on_a_pet", "arrived_elsewhere"):
+                new, err = self._board_unmapped(dest, new or pos,
+                                                max(30.0, wait_s - (self.clock() - t0)), src)
+        return new, err, None
+
+    def _go_to(self, pos, spot, route, why, limit_m, stand=None):
         """Stand within limit_m of `spot`: already there, a drive with the navigator (2 Dec),
         then a recorded walk or a short straight line if the drive didn't get there."""
         if spot is None:
@@ -349,7 +464,8 @@ class TravelTo(Skill):
         h = self.settings.raw.get("harness", {})
         if h.get("travel_drive", False) and hasattr(self.runner, "navigate"):
             try:
-                new, outcome = self._drive(spot, limit_m, why)
+                new, outcome = self._drive(spot, limit_m, why, stand=stand) if stand else \
+                    self._drive(spot, limit_m, why)
             except Exception as e:  # noqa: BLE001
                 new, outcome = pos, f"crashed: {e}"
             if new is not None:
@@ -468,7 +584,13 @@ class TravelTo(Skill):
             if pos is not None and math.hypot(pos[0] - start[0], pos[1] - start[1]) > 300:
                 if math.hypot(pos[0] - dest["x"], pos[1] - dest["z"]) < 200:
                     return pos, None
-                return pos, "arrived_elsewhere"
+                # 24 Dec 21:41: one misread position beside the shuttle was "arrived elsewhere", and the
+                # whole try was thrown away with the shuttle a minute off. Two looks have to agree.
+                self.sleep(1.0)
+                again = self._raw_pos()
+                if again is not None and math.hypot(again[0] - pos[0], again[1] - pos[1]) < 30:
+                    return again, "arrived_elsewhere"
+                continue
             if pos is not None and self.clock() - t1 > 6:
                 break                       # still here: not boarded
         frame, boxes = self._look(tag)
@@ -484,6 +606,9 @@ class TravelTo(Skill):
                 self.sleep(0.4)
                 self.runner.keys.click(*self._ok_under(boxes, row, frame.shape))
                 return self._raw_pos(), "not_boarded"
+            print(f"[travel] our ticket ({dest['name']}) isn't among the ones to choose from: "
+                  f"{[t for t, b in boxes if b[1] > sel[1] and b[0] < sel[2] + 200][:6]}")
+            return self._raw_pos(), "not_boarded"       # (the chat below still shows older answers)
         v = board_verdict(boxes)
         if v is not None:
             return self._raw_pos(), v
@@ -695,6 +820,7 @@ class TravelTo(Skill):
         rx = round(point["x"] + 30.0 * math.cos(ang))
         rz = round(point["z"] + 30.0 * math.sin(ang))
         self.runner.keys.chat(h["waypoint_command"].format(x=rx, z=rz, label="route_port"))
+        _noted(self.runner, (rx, rz))
         self.sleep(float(h.get("waypoint_settle_s", 1.5)))
         pos0 = self._raw_pos()
         expect = math.hypot(rx - pos0[0], rz - pos0[1]) if pos0 else None
@@ -755,11 +881,20 @@ class TravelTo(Skill):
         #    port, drive to the port's own point (the terminal is inside, near it)
         #    21 Nov (Keren): follow whichever recorded walk we stand nearest - the doorway
         #    walk when we came in on foot, the terminal walk when we just got off the shuttle.
+        place = None
         if have_ticket and (port.get("board") or port.get("near_pad")):
             pass                                        # nothing to buy: straight to the shuttle
         elif port.get("terminal"):
             route = pick_walk(pos, port.get("to_entrance"), port.get("to_terminal"))
-            pos, err = self._go_to(pos, port.get("terminal"), route, "terminal", 5.0)
+            refused = f"no_sale:{planet}:{src['name']}"
+            place = self._place(pos, port, "buy", state.get(refused) or ())
+            if place is not None:
+                pos, err = self._go_to(pos, place[1], None, "terminal", self.BUY_M, stand=place[0])
+                if err:
+                    print(f"[travel] didn't get to that place ({err}): the recorded one")
+                    place = None
+            if place is None:
+                pos, err = self._go_to(pos, port.get("terminal"), route, "terminal", 5.0)
             if err:
                 # 22 Nov 18:05 (anomaly 20261122_180439): the walk can time out at the
                 # kiosk's edge while the bot is still inside the 8 m purchase ring - the
@@ -785,6 +920,12 @@ class TravelTo(Skill):
             ok, why = True, "have_ticket"
         else:
             ok, why = self._purchase(planet, src["name"], dst_planet, dest["name"])
+        if not ok and "far from the terminal" in (why or "") and place is not None:
+            print(f"[travel] not sold at {pos}: remembered. To the recorded spot")
+            state.set(refused, list(state.get(refused) or []) + [[round(pos[0], 1), round(pos[1], 1)]])
+            pos, err = self._go_to(pos, port["terminal"], route, "terminal", 5.0)
+            if err is None:
+                ok, why = self._purchase(planet, src["name"], dst_planet, dest["name"])
         if not ok and "far from the terminal" in (why or "") and not port.get("terminal"):
             for n in (1, 2):
                 pos = self._approach_port(src, n)
@@ -795,31 +936,26 @@ class TravelTo(Skill):
             self._anomaly("purchase_failed", why=why, **plan)
             return Result("failed", "purchase_failed", {**plan, "why": why, "anomalies": self.anomalies})
         print("[travel] ticket bought" if not have_ticket else "[travel] going to board")
-        # 3. to the shuttle (25 m)
-        pos, err = self._go_to(pos, port.get("board"), port.get("to_board"), "board", 12.0)
-        if err:
-            self._look(err)
-            self._anomaly(err, **plan)
-            return Result("failed", err, {**plan, "ticket_bought": True, "anomalies": self.anomalies})
-        # 4. board (at an unrecorded port the pad is unmapped and may sit far from the port
-        #    point: 22 Nov, Coronet. One /boardShuttle where we stand, then the pad's
-        #    Ticket Collector droid - the 30 m ring is the fallback)
+        # 3. to the shuttle (25 m) and 4. board. From the cheapest place within reach of it, if we know
+        #    where it lands; the recorded spots are there for when the game says that's too far
         wait_s = float(h.get("shuttle_wait_s", 420))
-        self._left_from = pos
-        if port.get("board"):
-            new, err = self._board(pos, dest, wait_s)
+        ship = self._place(pos, port, "board")
+        if ship is not None:
+            pos, err = self._go_to(pos, ship[1], None, "shuttle", self.BOARD_M, stand=ship[0])
+            if err:
+                print(f"[travel] didn't get to that place ({err}): the recorded one")
+                ship = None
+        if ship is not None:
+            self._left_from = pos
+
+            def nearer():
+                self._go_to(self._raw_pos() or pos, port.get("board") or port.get("near_pad"),
+                            port.get("to_board"), "board", 12.0)
+            new, err = self._board(pos, dest, wait_s, on_too_far=nearer)
         else:
-            t0 = self.clock()
-            if port.get("near_pad"):
-                # 24 Dec: we know where its Ticket Collector stands (worked out, not walked): go
-                # there first. Not getting there is no failure, the ways below still work.
-                pos, err = self._go_to(pos, port["near_pad"], None, "pad", 10.0)
-                if err:
-                    print(f"[travel] couldn't get to the pad's spot ({err}): boarding from here")
-            new, err = self._board_once(dest, pos, "board_try1")
-            if err not in (None, "no_ticket", "riding_on_a_pet", "arrived_elsewhere"):
-                new, err = self._board_unmapped(dest, new or pos,
-                                                max(30.0, wait_s - (self.clock() - t0)), src)
+            new, err, res = self._board_the_old_way(pos, port, dest, wait_s, src, plan)
+            if res is not None:
+                return res
         if err:
             self._anomaly("board_" + err, **plan)
             return Result("failed", "board_" + err, {**plan, "ticket_bought": True, "anomalies": self.anomalies})

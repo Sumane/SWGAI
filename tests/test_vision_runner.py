@@ -38,7 +38,9 @@ def make_vision_runner(tmp_path, enabled=True):
         {"width": 320, "height": 180, "hfov_deg": 70.0, "eye_height_m": 1.7, "horizon_frac": 0.5}))
     s.raw["vision"] = {"enabled": enabled, "backend": "da2_rel_ground", "interval_s": 0}
     s.raw.setdefault("depth_hints", {})["enabled"] = True
-    return NavigationRunner(s, hud=FakeHud(), screen=FakeScreen())
+    r = NavigationRunner(s, hud=FakeHud(), screen=FakeScreen())
+    r._fp = True                                        # as after its first look round
+    return r
 
 
 def test_vision_takes_the_hints_slot_and_maps_while_moving(tmp_path):
@@ -219,6 +221,7 @@ def _scan_runner(tmp_path, world, rate_deg_s):
         def event(self, kind, frame=None, **f):
             self.events.append((kind, f))
     r.rec = Rec()
+    r._fp = True                            # as after its first look round
     return r
 
 
@@ -254,6 +257,23 @@ def test_compass_reads_past_a_misread_arrow(tmp_path):
     assert abs(math.degrees(angle_between(h, (math.sin(world.h), math.cos(world.h))))) < 8.0
 
 
+def test_compass_when_the_first_look_misread_the_distance(tmp_path):
+    """24 Dec, Yavin 4: 7 m read as 77 on the first look, then every true 7 was somebody else's row."""
+    from jedai.perception.hud import Waypoint
+    from jedai.perception.visual_yaw import angle_between
+    world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 7.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    n = {"looks": 0}
+
+    def rows():
+        n["looks"] += 1
+        return [Waypoint("route_port", 77 if n["looks"] == 1 or n["looks"] % 7 == 0 else 7, (0, 0), world.arrow())]
+    world.rows = rows
+    h, width = r._compass()
+    assert h is not None, width
+    assert abs(math.degrees(angle_between(h, (math.sin(world.h), math.cos(world.h))))) < 8.0
+
+
 def test_the_arrow_comes_from_the_right_row(tmp_path):
     """24 Dec 18:05, Coronet: two rows for the terminal, one for the pad, all named route_port."""
     from jedai.perception.hud import Waypoint
@@ -271,6 +291,33 @@ def test_the_arrow_comes_from_the_right_row(tmp_path):
     world.rows = lambda: [row(60, "SW"), row(330, "N")]                     # the right one misread
     assert r.target_status(None)[0] is None
     world.rows = lambda: [row(330, "N")]                                    # the only one, misread
+    assert r.target_status(None)[0] == "N"
+
+
+def test_the_other_waypoints_arrow_is_not_his(tmp_path):
+    """24 Dec 21:14, Coronet: on the way to the shuttle only the terminal's row was read for a moment.
+    It pointed behind him, he believed it, and turned round. Five times, on ground he knows."""
+    from jedai.perception.hud import Waypoint
+    world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    row = lambda d, a: Waypoint("route_port", d, (0, 0), a)
+    r.target_name, r.last_valid_dist, r.player = "route_port", 10.0, (-77.0, 28.0, -4726.0)
+    r.navigator.known_target = (-67.5, -4728.5)                             # the shuttle, 10 m on
+    world.rows = lambda: [row(15, "SW")]
+    assert r.target_status(None)[0] == "SW"                                 # the only waypoint there is
+    r.note_waypoint(-92.0, -4726.0)                                         # but there's the terminal's, 15 m back
+    r.note_waypoint(-92.0, -4726.0)
+    r.note_waypoint(-68.0, -4728.0)                                         # and his own
+    assert len(r.waypoints_out) == 2
+    assert r.target_status(None)[0] is None
+    world.rows = lambda: [row(15, "SW"), row(10, "NE")]
+    assert r.target_status(None)[0] == "NE"
+    world.rows = lambda: [row(10, "NE")]
+    assert r.target_status(None)[0] == "NE"
+    r.player = (-80.0, 28.0, -4727.0)                                       # 12.6 and 12: whose row is it?
+    world.rows = lambda: [row(12, "S")]
+    assert r.target_status(None)[0] is None
+    world.rows = lambda: [row(12, "N"), row(13, "N")]
     assert r.target_status(None)[0] == "N"
 
 
@@ -315,6 +362,21 @@ def test_scan_maps_all_round_before_moving(tmp_path):
     assert ev["frames"] == 15                       # 24 deg steps
     assert ev["cells"] > 20
     assert abs(ev["loop_error_deg"] - 4.0) < 2      # one spin, stopped 4 deg past the start
+
+
+def test_the_camera_goes_first_person_only_to_look_round(tmp_path):
+    """24 Dec: 12 s of zooming and tilting before every walk, on ground he knew too."""
+    world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    calls = []
+    r._vision_first_person = lambda on: calls.append(on) or setattr(r, "_fp", on)
+    r._fp = False
+    r._vision_tick(np.full((180, 320, 3), 80, np.uint8), (0.0, 0.0))
+    assert calls == [] and r.vision.frames == 0                 # third person: nothing it could map
+    r._scan("start", (0.0, 0.0))
+    assert calls == [True]
+    r._scan("step", (0.0, 0.0))
+    assert calls == [True]                                      # once is enough
 
 
 def test_no_compass_and_no_heading_maps_nothing(tmp_path):
@@ -628,6 +690,20 @@ def test_heading_by_edge(tmp_path, monkeypatch, facing, pos):
     assert abs((h - math.degrees(world.h) + 180) % 360 - 180) <= 4.0
 
 
+def test_one_misread_arrow_does_not_cost_a_scan(tmp_path, monkeypatch):
+    """24 Dec 21:46, Mos Eisley: the quick look at the arrow failed once, on ground he knew: 20 s scan."""
+    r, _world = _turn_runner(tmp_path, monkeypatch, 80.0)
+    r.navigator.known_target = (0.0, 400.0)
+    edge, calls = r._heading_by_edge, []
+    r._heading_by_edge = lambda: (calls.append(1), len(calls) > 1 and edge())[1]
+    r._compass = lambda *a, **k: pytest.fail("not needed")
+    assert r._which_way() is True and len(calls) == 2
+    r._heading_by_edge = lambda: False
+    assert r._which_way(compass=False) is False
+    r._compass = lambda *a, **k: ((0.6, 0.8), 45.0)
+    assert r._which_way() is True and r.navigator.heading == (0.6, 0.8)
+
+
 def test_no_scans_on_ground_he_has_walked(tmp_path, monkeypatch):
     r, _world = _turn_runner(tmp_path, monkeypatch, 0.0)
     walked = {(0, z) for z in range(0, 30)}
@@ -641,4 +717,6 @@ def test_no_scans_on_ground_he_has_walked(tmp_path, monkeypatch):
     monkeypatch.setattr(r.navigator, "_node", lambda x, z: (int(x), int(z)))
     assert r._route_walked((0.0, 0.0)) is True
     walked.discard((0, 9))
-    assert r._route_walked((0.0, 0.0)) is False                 # one cell he doesn't know: look
+    assert r._route_walked((0.0, 0.0)) is True                  # a metre beside his track is known ground
+    walked -= {(0, 8), (0, 10)}
+    assert r._route_walked((0.0, 0.0)) is False                 # further off it isn't: look

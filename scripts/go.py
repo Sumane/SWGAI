@@ -7,6 +7,7 @@ a step fails; if we're dead then, the clone is taken and the run stops.
     python scripts/go.py travel "Keren Starport" --from "Theed Shuttle B"
     python scripts/go.py travel "Coronet Starport" --to-planet corellia   # interplanetary
     python scripts/go.py goto -4991 4072                            # just get somewhere (outdoors)
+    python scripts/go.py badge badge_bela_vistal_fountain --walk    # an exploration badge on this planet, in a city
     python scripts/go.py recover                                    # clone and walk out, if dead
     python scripts/go.py find mission --dry-run                     # /tar mission and report what's there and how far
     python scripts/go.py find bank                                  # walk up to the closest bank terminal
@@ -48,6 +49,9 @@ def main():
     g = sub.add_parser("goto"); g.add_argument("x", type=float); g.add_argument("z", type=float)
     g.add_argument("--stop", type=float, default=5.0)
     g.add_argument("--walk", action="store_true", help="walk there, never mount (swoops can't cross water edges)")
+    b = sub.add_parser("badge"); b.add_argument("key")
+    b.add_argument("--planet", default=None, help="the planet it's on: refuses if he is on another")
+    b.add_argument("--walk", action="store_true", help="walk there, never mount")
     sub.add_parser("recover")
     sub.add_parser("waypoint-monitor", help="set a bot waypoint here and make sure the HUD monitor shows it")
     f = sub.add_parser("find"); f.add_argument("what"); f.add_argument("--dry-run", action="store_true")
@@ -79,6 +83,9 @@ def main():
     hdir = settings.path("harness_dir")
     state = WorldState(hdir / "world_state.db")
     state.set("planet", settings.planet)
+    since = settings.raw.get("harness", {}).get("badges_since")
+    if since:                                  # badges on record from an earlier character don't count
+        state.badges_since = time.mktime(time.strptime(str(since), "%Y-%m-%d %H:%M"))
     runner = NavigationRunner(settings)
     mounted = bool(state.get("mounted", False))
     # 22 Nov (note s9): a disabled vehicle is a permanent fact - no profile, no key press
@@ -165,6 +172,8 @@ def main():
         elif a.goal == "goto":
             res = chain.go_to(a.x, a.z, "route_goto", stop=a.stop,
                               mount_over_m=float("inf") if a.walk else 150.0)
+        elif a.goal == "badge":
+            res = chain.badge(a.key, planet=a.planet, walk=a.walk)
         else:
             res = chain.recover_if_dead() or "not dead: nothing to do"
         print(f"\n[go] {res}")

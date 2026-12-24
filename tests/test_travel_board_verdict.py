@@ -61,3 +61,15 @@ def test_ticket_row_prefers_the_exact_ticket_and_never_another_city():
     # rows above the title (chat, other windows) don't count
     assert ticket_row([("Tyrena Shuttle A", [510, 100, 650, 112]), ("SELECT DESTINATION", TITLE)],
                       TITLE, "Tyrena Shuttle A") is None
+
+def test_ticket_row_as_the_ocr_really_read_it():
+    """24 Dec 21:31, Coronet: an old ticket to Keren beside ours, and "Mos" not read. He looked for "mos"
+    and stood by the open window for 7 minutes."""
+    boxes = [(t, b) for t, b in [["select destinati_", [73, 213, 201, 227]], ["select destination", [87, 247, 181, 261]], ["keren", [88, 356, 116, 364]], ["starort", [120, 356, 164, 364]], ["eisley starport", [109, 374, 187, 389]], ["business", [6, 552, 50, 560]], ["access fees", [66, 552, 126, 560]], ["r2-qg (a helper r2 unit)", [1189, 895, 1345, 911]], ["boarding", [714, 1195, 759, 1209]], ["credits", [780, 1366, 814, 1374]], ["the galactic trave", [829, 1365, 923, 1377]], ["boarding", [760, 1375, 807, 1389]]]]
+    title = next(b for t, b in boxes if t.startswith("select destination"))
+    ours = next(b for t, b in boxes if t == "eisley starport")
+    assert ticket_row(boxes, title, "Mos Eisley Starport") == ours
+    assert ticket_row(boxes, title, "Keren Starport") == next(b for t, b in boxes if t == "keren")
+    assert ticket_row(boxes, title, "Mos Espa Starport") is None and ticket_row(boxes, title, "Coronet Starport") is None
+    chat = [*boxes, ("you have entered coronet", [570, 1240, 800, 1252])]
+    assert ticket_row(chat, title, "Coronet Starport") is None

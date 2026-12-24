@@ -195,6 +195,21 @@ def test_arrow_pins_the_heading_to_its_sector(nav):
     assert math.degrees(math.atan2(nav.heading[1], nav.heading[0])) == pytest.approx(22.5, abs=1)
 
 
+def test_the_arrow_also_counts_close_by(nav):
+    """24 Dec, Yavin 4: 3 m from the spot he hopped 50-80 deg off for 3 min, and the arrow, which
+    said so every time, wasn't looked at within 8 m."""
+    ang = lambda: math.degrees(math.atan2(nav.heading[1], nav.heading[0]))
+    nav.known_target, nav.target_wx, nav.target_wz = (3.0, 0.0), 3.0, 0.0
+    nav.heading = (math.cos(math.radians(79.0)), math.sin(math.radians(79.0)))
+    for _ in range(2):
+        nav._check_heading_against_arrow((0.0, 0.0), "N")
+    assert 35.0 < ang() < 55.0
+    nav.heading = (math.cos(math.radians(45.0)), math.sin(math.radians(45.0)))
+    for _ in range(4):                                  # this could be the whole metres: leave it
+        nav._check_heading_against_arrow((0.0, 0.0), "N")
+    assert ang() == pytest.approx(45.0, abs=0.1)
+
+
 def test_pushed_sideways_is_a_slide_even_if_he_got_forward(nav):
     """24 Dec 16:52, Coronet hall, both ways of the loop between a wall to the north and one to the
     south: half of each hop went the right way, so neither was called a failure."""

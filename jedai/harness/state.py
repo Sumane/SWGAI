@@ -57,15 +57,19 @@ class WorldState:
         return planet, x, z
 
     # badges ----------------------------------------------------------------
+    badges_since = 0.0      # when this character was made (harness.badges_since): older ones are another's
+
     def add_badge(self, key: str) -> None:
-        self.db.execute("INSERT OR IGNORE INTO badges VALUES (?, ?)", (key, self.clock()))
-        self.db.commit()
+        if not self.has_badge(key):
+            self.db.execute("INSERT OR REPLACE INTO badges VALUES (?, ?)", (key, self.clock()))
+            self.db.commit()
 
     def has_badge(self, key: str) -> bool:
-        return self.db.execute("SELECT 1 FROM badges WHERE key = ?", (key,)).fetchone() is not None
+        return self.db.execute("SELECT 1 FROM badges WHERE key = ? AND earned >= ?",
+                               (key, self.badges_since)).fetchone() is not None
 
     def badges(self) -> set[str]:
-        return {r[0] for r in self.db.execute("SELECT key FROM badges")}
+        return {r[0] for r in self.db.execute("SELECT key FROM badges WHERE earned >= ?", (self.badges_since,))}
 
     # failures --------------------------------------------------------------
     def record_failure(self, skill: str, target: str, reason: str) -> None:

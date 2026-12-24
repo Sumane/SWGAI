@@ -251,6 +251,41 @@ class Chain:
             self.step("mount", f"{d:.0f} m to go")          # a failed mount isn't fatal: walk
         return self.step("navigate_to", f"{d:.0f} m to {label} ({x:.0f}, {z:.0f})", x=x, z=z, label=label, stop=stop)
 
+    BADGE_MAX_M = 900.0         # further than this he has to fly nearer first
+
+    def badge(self, key: str, planet: str | None = None, walk: bool = False) -> Result:
+        """
+        Go and get one exploration badge on the planet he's on. Only ones marked as inside a city (Marc,
+        24 Dec: "only do ones within city limits so as not to get the bot killed"), and only from close
+        by: a long way overland leaves the city, however civilised both ends are. Earned = the game said
+        so in the chat.
+        """
+        here = self.settings.planet
+        if planet and planet != here:
+            return Result("failed", "wrong_planet", {"badge": key, "planet": planet, "here": here})
+        b = next((b for b in load_world_points().get(here, {}).get("badges", []) if b["key"] == key), None)
+        if b is None:
+            return Result("failed", "unknown_badge", {"badge": key, "here": here})
+        if not b.get("city"):
+            return Result("failed", "badge_outside_city", {"badge": key})
+        if self.state.has_badge(key):
+            return Result("ok", "already_have_it", {"badge": key})
+        pos = self._pos()
+        if pos is None:
+            return Result("failed", "no_position")
+        d = math.hypot(b["x"] - pos[0], b["z"] - pos[1])
+        if d > self.BADGE_MAX_M:
+            return Result("failed", "badge_too_far", {"badge": key, "dist": round(d)})
+        if not walk and d > 150.0 and self.settings.raw.get("harness", {}).get("mount_key") \
+                and not self.state.get("mounted", False):
+            self.step("mount", f"{d:.0f} m to go")
+        res = self.step("navigate_to", f"{d:.0f} m to {key}", x=b["x"], z=b["z"], label=key, radius=b["radius"])
+        if not res.ok and self._died(res):
+            return Result("failed", "dead", {"badge": key})
+        if res.ok:
+            self.state.add_badge(key)
+        return Result(res.status, res.reason, {**(res.data or {}), "badge": key})
+
     def travel(self, to: str, start: str | None = None, clean: bool = True, walk_approach: bool = False,
                to_planet: str | None = None, have_ticket: bool = False) -> Result:
         """Wherever we are: (clone if dead,) get to a ticket terminal, buy, board, arrive.

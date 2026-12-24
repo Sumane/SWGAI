@@ -740,3 +740,40 @@ def test_trapped_keeps_the_main_map_by_default(tmp_path, monkeypatch):
     assert r._end_reason == "trapped"
     assert r.db.areas() == []
     assert r.db.get_cells_in_region("naboo", -60, 60, -60, 60), "the main map kept what it learned"
+
+
+def _open_field(tmp_path, monkeypatch, screen_cls, dist, yaw):
+    clock = Clock()
+    for mod in (nav_mod, runner_mod):
+        monkeypatch.setattr(mod.time, "time", clock.time)
+        monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+    world = World(clock, target=(dist, 0.0))
+    world.SPEED = world.MOUNTED_SPEED = 5.1
+    world.TURN, world.yaw, world.dismounts = math.radians(42), yaw, 1
+    s = load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    s.raw["navigation"].update(turn_check=False, standing_turn_deg_s=42.0)
+    r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=screen_cls(world, clock))
+    r.apply_vehicle("running")
+    r.mounted = False
+    r.vel_tracker._clock = clock.time
+    r.should_stop = lambda: clock.t > 1000 + 120
+    events, ev = [], nav_mod.Navigator._ev
+    monkeypatch.setattr(nav_mod.Navigator, "_ev", lambda self, k, **kw: (events.append(k), ev(self, k, **kw))[1])
+    res = r.navigate(target_name="Theed Starport", expect_dist=dist, target_xz=(dist, 0.0), stop_dist=3.0)
+    return res, world, events
+
+
+def test_he_turns_before_he_runs(tmp_path, monkeypatch):
+    """24 Dec, Coronet: FORWARD went down before the first look at the route, so every walk that began
+    facing the wrong way began with 4 m the wrong way."""
+    res, world, _ = _open_field(tmp_path, monkeypatch, SlowScreen, 25.0, math.pi)      # facing away from it
+    assert res == "arrived" and min(x for _t, x, _z in world.history) > -1.0
+
+
+@pytest.mark.parametrize("dist,yaw", [(14.0, 0.9), (25.0, 3.2), (40.0, 1.7), (40.0, 4.8), (70.0, 0.1), (70.0, 3.2)])
+def test_no_bumps_in_an_open_field(tmp_path, monkeypatch, dist, yaw):
+    """24 Dec: 24 of 96 runs over empty ground had one. He stopped to look round, and the standing still
+    counted as running without getting anywhere. Every one was saved as a wall."""
+    res, _w, events = _open_field(tmp_path, monkeypatch, SlowScreen, dist, yaw)
+    assert res == "arrived" and not {"stuck", "move_fail", "circling"} & set(events)

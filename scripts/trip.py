@@ -6,6 +6,8 @@ Several flights in a row, one command, and it can pick up where it stopped.
     python scripts/trip.py --name big_trip                  # carry on with the legs not done yet
     python scripts/trip.py --name big_trip --status         # just show where it is
 
+A leg can also be a badge inside a city, near the port he has just landed at: badge_bela_vistal_fountain@corellia.
+
 Each leg is one `go.py travel <port> --to-planet <planet> --walk` in its own process (a crash in one
 doesn't take the rest down), up to --tries times. If a try bought the ticket and then failed, the next
 one uses it instead of buying another. Progress is saved after every try in data/live/trips/<name>.json,
@@ -22,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STOP = ("not enough money", "short_funds", "unknown_destination", "port_not_interplanetary", "'dead'", "kill key",
-        "stopped_by_user", "turn_keys_dead")
+        "stopped_by_user", "turn_keys_dead", "badge_outside_city", "badge_too_far", "unknown_badge", "wrong_planet")
 
 
 def parse_leg(text: str) -> dict:
@@ -44,10 +46,15 @@ def read_result(out: str) -> dict:
     return {"ok": ok, "line": line[:600], "ticket": ticket and not ok}
 
 
+def go_command(leg: dict) -> list[str]:
+    go = [sys.executable, str(ROOT / "scripts" / "go.py")]
+    if leg["to"].startswith("badge_"):
+        return [*go, "badge", leg["to"], "--planet", leg["planet"], "--walk"]
+    return [*go, "travel", leg["to"], "--to-planet", leg["planet"], "--walk"] + (["--have-ticket"] if leg["ticket"] else [])
+
+
 def run_go(leg: dict, log: Path, timeout_s: float) -> str:
-    cmd = [sys.executable, str(ROOT / "scripts" / "go.py"), "travel", leg["to"], "--to-planet", leg["planet"], "--walk"]
-    if leg["ticket"]:
-        cmd.append("--have-ticket")
+    cmd = go_command(leg)
     with open(log, "w") as f:
         f.write("$ " + " ".join(cmd) + "\n")
         f.flush()
@@ -124,7 +131,7 @@ def main(argv=None, go=run_go) -> int:
                 return 2
     trip["finished"] = time.time()
     save()
-    print(f"[trip] {a.name} finished: {len(trip['legs'])} flights in "
+    print(f"[trip] {a.name} finished: {len(trip['legs'])} legs in "
           f"{(trip['finished'] - trip['started']) / 60:.0f} min")
     show(trip)
     return 0

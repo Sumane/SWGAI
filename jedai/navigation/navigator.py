@@ -424,6 +424,40 @@ class Navigator:
         if math.hypot(self._carrot[0] - pos[0], self._carrot[1] - pos[1]) < horizon / 2:
             self._set_target(self._goal_xy[0], self._goal_xy[1], self._est_dist_at_last, pos)
 
+    def _look_for_known_way(self, pos, goal):
+        """
+        24 Dec (Marc): "if the bot has a known path to the waypoint, he should use it 99% of the time.
+        Seems silly doing slow exploration when it previously navigated there already." If ground he
+        has stood on joins here and the goal, everything else gets much dearer (known_factor), so he
+        leaves it only where it fails him. Not when it's an absurd detour (known_max_detour).
+        """
+        pl = self.r.planner
+        ev = getattr(pl, "evidence", None)             # (_evidence() is None until D* runs)
+        if ev is None or not hasattr(pl, "known_way") or not hasattr(ev, "walked"):
+            return
+        pl.known_way = None
+        if pl.ev.get("known_factor", 1.0) <= 1.0:
+            return
+        try:
+            from .reach import known_way
+            res = float(getattr(pl, "resolution", 1.0))
+            ends = ev, self._node(*pos), self._node(*goal)
+            m = known_way(*ends, slack=0)              # a gap of one cell can be a wall (Coronet, x = -98)
+            m = known_way(*ends, slack=1) if m is None else m
+        except Exception as e:  # noqa: BLE001 - then as before: priced, not preferred
+            print(f"\n[D*] known way check failed ({type(e).__name__}: {e})")
+            return
+        straight = math.hypot(goal[0] - pos[0], goal[1] - pos[1])
+        if m is None:
+            print(f"\n[D*] no way he knows all the way to ({goal[0]:.0f},{goal[1]:.0f}): exploring where it's missing")
+        elif m * res > float(self.cfg.get("known_max_detour", 6.0)) * straight + 60.0:
+            print(f"\n[D*] the way he knows is {m * res:.0f} m for {straight:.0f} m: not holding him to it")
+        else:
+            pl.known_way = m * res
+            print(f"\n[D*] he knows a way: {m * res:.0f} m (straight line {straight:.0f} m). Taking it")
+        self._ev("known_way", metres=None if m is None else round(m * res), straight=round(straight),
+                 used=pl.known_way is not None)
+
     def _set_target(self, tx, tz, dist, start_pos):
         """Point D* at a target estimate (or at a carrot on the way to it)."""
         self.target_wx, self.target_wz = tx, tz
@@ -440,11 +474,13 @@ class Navigator:
             old_goal = self.r.planner.goal
             self.r.planner.set_goal(tx, tz)
             if self.r.planner.goal != old_goal:
+                self._look_for_known_way(start_pos, (tx, tz))
                 self.r.planner.set_start(start_pos[0], start_pos[1])
                 self.r.planner.initialise()
             return
         self.r.planner.set_goal(tx, tz)
         if not self.r.planner_active:
+            self._look_for_known_way(start_pos, (tx, tz))
             self.r.planner.set_start(start_pos[0], start_pos[1])
             try:
                 self.r.planner.initialise()
@@ -1445,7 +1481,8 @@ class Navigator:
                 or not (known or self.estimator.confident(self._confident_sigma(self._est_dist_at_last or 0)))):
             return
         bearing = math.atan2(self.target_wz - pos[1], self.target_wx - pos[0])
-        if math.hypot(self.target_wx - pos[0], self.target_wz - pos[1]) < (8 if known else 30):
+        far = math.hypot(self.target_wx - pos[0], self.target_wz - pos[1])
+        if far < (2.5 if known else 30):
             return
         # arrow = clockwise-from-facing when right_turn_sign is -1
         sign = int(self.cfg.get("right_turn_sign", -1))
@@ -1455,13 +1492,17 @@ class Navigator:
         if self.cfg.get("heading_dead_reckon", True) and not self.mounted and self.known_target is not None:
             # 24 Dec: the target is known, so the arrow's sector is a hard limit: go to its edge, not
             # its middle. (35 deg of slack and a jump to the middle before.)
-            slack = 22.5 + 4.0 + math.degrees(1.0 / max(1.0, math.hypot(self.target_wx - pos[0], self.target_wz - pos[1])))
+            # 24 Dec, Yavin 4: not looking within 8 m left him 3 min hopping 50-80 deg off, 3 m from where
+            # he had to be. Close by, whole metres on both sides make the bearing worth less: more slack.
+            blur = math.degrees(1.0 / far) if far >= 8.0 else math.degrees(math.atan(1.4 / far))
+            slack = 22.5 + 4.0 + blur
             e = math.degrees(err)
             if abs(e) > slack:
                 self._arrow_off += 1
                 if self._arrow_off >= 2:                # two looks in a row: not a misread arrow
                     self._ev("heading_clamped", pos=pos, arrow=arrow, err_deg=round(e))
-                    self.heading = self._rot(self.heading, -(abs(e) - 22.5) * (1 if e > 0 else -1))
+                    edge = 22.5 if far >= 8.0 else slack - 4.0
+                    self.heading = self._rot(self.heading, -(abs(e) - edge) * (1 if e > 0 else -1))
                     self._hvar = 10.0 ** 2
                     self._anchor(pos)
             else:
@@ -1486,6 +1527,13 @@ class Navigator:
     def note_idle(self, secs):
         """It stood still on purpose for this long (a turn on the spot, a scan)."""
         self._idle += max(0.0, float(secs))
+
+    def note_stopped(self):
+        """FORWARD has just come up, to look round standing still: he ran from the last look until now
+        and no longer. 24 Dec: the standing still counted as running without getting anywhere, and with
+        slow frames that was a bump in the middle of an open field (simulator)."""
+        if self._drive_last is not None:
+            self._driven = max(0.0, time.time() - self._drive_last)
 
     def _drive_tick(self, pos, now, held):
         """

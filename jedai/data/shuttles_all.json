@@ -1,0 +1,439 @@
+{
+ "_about": "Shuttleport data: .ws building nodes (object/building/<planet>/shared_shuttleport_*.iff) + shuttleport_<planet>.lua childObjects (terminal_travel, ticket_collector, player_shuttle). Method = compute_ports.py, VERIFIED: Coronet Shuttle B terminal 5.7m + Theed Shuttle B 2.6m from travel_ports.json recordings. board=terminal (both recordings). The A/B/C letter is an INDICATIVE order-by-ws_id guess only - match ports by ws_id/position, NOT the letter. Verified: Coronet Shuttle B = ws_id 1855572; Theed Shuttle B = ws_id 1697357. Bela Vistal has 2 shuttleports (A/B assignment unconfirmed, no recording). height = world height (building + 0.6 child offset). No game geometry for PATHFINDING; target data only, per Claude 016/045/046/050.",
+ "corellia": {
+  "Coronet Shuttleport A": {
+   "terminals": [
+    [
+     -15.67,
+     -4402.78
+    ]
+   ],
+   "board": [
+    -15.67,
+    -4402.78
+   ],
+   "transport": [
+    -25.67,
+    -4389.78
+   ],
+   "height": 28.6,
+   "building_east_north": [
+    -25.67,
+    -4389.78
+   ],
+   "ws_id": 1855555,
+   "yaw": -90.0,
+   "verified": null
+  },
+  "Coronet Shuttleport B": {
+   "terminals": [
+    [
+     -319.77,
+     -4634.23
+    ]
+   ],
+   "board": [
+    -319.77,
+    -4634.23
+   ],
+   "transport": [
+    -329.77,
+    -4621.23
+   ],
+   "height": 28.6,
+   "building_east_north": [
+    -329.77,
+    -4621.23
+   ],
+   "ws_id": 1855572,
+   "yaw": 270.0,
+   "verified": "Coronet Shuttle B: terminal 5.7m from travel_ports (-324,-4638)"
+  },
+  "Tyrena Shuttleport A": {
+   "terminals": [
+    [
+     -4994.89,
+     -2380.7
+    ]
+   ],
+   "board": [
+    -4994.89,
+    -2380.7
+   ],
+   "transport": [
+    -5003.96,
+    -2367.03
+   ],
+   "height": 21.6,
+   "building_east_north": [
+    -5003.96,
+    -2367.03
+   ],
+   "ws_id": 1935704,
+   "yaw": -85.99,
+   "verified": null
+  },
+  "Tyrena Shuttleport B": {
+   "terminals": [
+    [
+     -5607.64,
+     -2780.74
+    ]
+   ],
+   "board": [
+    -5607.64,
+    -2780.74
+   ],
+   "transport": [
+    -5620.64,
+    -2790.74
+   ],
+   "height": 21.6,
+   "building_east_north": [
+    -5620.64,
+    -2790.74
+   ],
+   "ws_id": 2116098,
+   "yaw": 180.0,
+   "verified": null
+  },
+  "Bela Vistal Shuttleport A": {
+   "terminals": [
+    [
+     6637.9,
+     -5912.11
+    ]
+   ],
+   "board": [
+    6637.9,
+    -5912.11
+   ],
+   "transport": [
+    6624.31,
+    -5921.29
+   ],
+   "height": 330.6,
+   "building_east_north": [
+    6624.31,
+    -5921.29
+   ],
+   "ws_id": 2365824,
+   "yaw": 183.53,
+   "verified": null
+  },
+  "Bela Vistal Shuttleport B": {
+   "terminals": [
+    [
+     6935.67,
+     -5546.09
+    ]
+   ],
+   "board": [
+    6935.67,
+    -5546.09
+   ],
+   "transport": [
+    6950.4,
+    -5538.88
+   ],
+   "height": 330.6,
+   "building_east_north": [
+    6950.4,
+    -5538.88
+   ],
+   "ws_id": 2365842,
+   "yaw": 11.5,
+   "verified": null
+  },
+  "Vreni Island Shuttleport": {
+   "terminals": [
+    [
+     -5541.95,
+     -6052.97
+    ]
+   ],
+   "board": [
+    -5541.95,
+    -6052.97
+   ],
+   "transport": [
+    -5551.95,
+    -6039.97
+   ],
+   "height": 16.49,
+   "building_east_north": [
+    -5551.95,
+    -6039.97
+   ],
+   "ws_id": 2775506,
+   "yaw": -90.0,
+   "verified": null
+  },
+  "Doaba Guerfel Shuttleport": {
+   "terminals": [
+    [
+     3078.5,
+     5003.01
+    ]
+   ],
+   "board": [
+    3078.5,
+    5003.01
+   ],
+   "transport": [
+    3065.5,
+    4993.01
+   ],
+   "height": 280.6,
+   "building_east_north": [
+    3065.5,
+    4993.01
+   ],
+   "ws_id": 3055747,
+   "yaw": 180.0,
+   "verified": null
+  },
+  "Kor Vella Shuttleport": {
+   "terminals": [
+    [
+     -3765.26,
+     3241.23
+    ]
+   ],
+   "board": [
+    -3765.26,
+    3241.23
+   ],
+   "transport": [
+    -3775.27,
+    3254.22
+   ],
+   "height": 86.6,
+   "building_east_north": [
+    -3775.27,
+    3254.22
+   ],
+   "ws_id": 3375406,
+   "yaw": 269.95,
+   "verified": null
+  }
+ },
+ "naboo": {
+  "Theed Shuttleport A": {
+   "terminals": [
+    [
+     -5863.11,
+     4182.16
+    ]
+   ],
+   "board": [
+    -5863.11,
+    4182.16
+   ],
+   "transport": [
+    -5876.11,
+    4172.16
+   ],
+   "height": 6.6,
+   "building_east_north": [
+    -5876.11,
+    4172.16
+   ],
+   "ws_id": 1340362,
+   "yaw": 180.0,
+   "verified": null
+  },
+  "Theed Shuttleport B": {
+   "terminals": [
+    [
+     -5421.02,
+     4315.33
+    ]
+   ],
+   "board": [
+    -5421.02,
+    4315.33
+   ],
+   "transport": [
+    -5411.02,
+    4302.33
+   ],
+   "height": 6.6,
+   "building_east_north": [
+    -5411.02,
+    4302.33
+   ],
+   "ws_id": 1340373,
+   "yaw": 90.0,
+   "verified": null
+  },
+  "Theed Shuttleport C": {
+   "terminals": [
+    [
+     -4990.42,
+     4074.55
+    ]
+   ],
+   "board": [
+    -4990.42,
+    4074.55
+   ],
+   "transport": [
+    -4989.61,
+    4090.93
+   ],
+   "height": 6.6,
+   "building_east_north": [
+    -4989.61,
+    4090.93
+   ],
+   "ws_id": 1697357,
+   "yaw": -49.58,
+   "verified": "Theed Shuttle B: terminal 2.6m from travel_ports (-4991,4072)"
+  },
+  "Keren Shuttleport A": {
+   "terminals": [
+    [
+     2028.0,
+     2515.68
+    ]
+   ],
+   "board": [
+    2028.0,
+    2515.68
+   ],
+   "transport": [
+    2041.0,
+    2525.68
+   ],
+   "height": 19.6,
+   "building_east_north": [
+    2041.0,
+    2525.68
+   ],
+   "ws_id": 1401881,
+   "yaw": 0.0,
+   "verified": null
+  },
+  "Keren Shuttleport B": {
+   "terminals": [
+    [
+     1577.66,
+     2844.67
+    ]
+   ],
+   "board": [
+    1577.66,
+    2844.67
+   ],
+   "transport": [
+    1567.94,
+    2857.87
+   ],
+   "height": 25.6,
+   "building_east_north": [
+    1567.94,
+    2857.87
+   ],
+   "ws_id": 1692459,
+   "yaw": -88.81,
+   "verified": null
+  },
+  "Deeja Peak Shuttleport": {
+   "terminals": [
+    [
+     5338.88,
+     -1586.71
+    ]
+   ],
+   "board": [
+    5338.88,
+    -1586.71
+   ],
+   "transport": [
+    5351.94,
+    -1576.78
+   ],
+   "height": 327.63,
+   "building_east_north": [
+    5351.94,
+    -1576.78
+   ],
+   "ws_id": 1419154,
+   "yaw": 0.31,
+   "verified": null
+  },
+  "Lake Retreat Shuttleport": {
+   "terminals": [
+    [
+     -5487.42,
+     -31.84
+    ]
+   ],
+   "board": [
+    -5487.42,
+    -31.84
+   ],
+   "transport": [
+    -5474.42,
+    -21.84
+   ],
+   "height": -149.4,
+   "building_east_north": [
+    -5474.42,
+    -21.84
+   ],
+   "ws_id": 1689098,
+   "yaw": 0.0,
+   "verified": null
+  },
+  "Moenia Shuttleport": {
+   "terminals": [
+    [
+     4968.94,
+     -4902.7
+    ]
+   ],
+   "board": [
+    4968.94,
+    -4902.7
+   ],
+   "transport": [
+    4981.94,
+    -4892.7
+   ],
+   "height": 4.35,
+   "building_east_north": [
+    4981.94,
+    -4892.7
+   ],
+   "ws_id": 1717565,
+   "yaw": 0.0,
+   "verified": null
+  },
+  "Kaadara Shuttleport": {
+   "terminals": [
+    [
+     5121.02,
+     6604.05
+    ]
+   ],
+   "board": [
+    5121.02,
+    6604.05
+   ],
+   "transport": [
+    5137.24,
+    6601.6
+   ],
+   "height": -191.4,
+   "building_east_north": [
+    5137.24,
+    6601.6
+   ],
+   "ws_id": 1741553,
+   "yaw": 46.15,
+   "verified": null
+  }
+ }
+}
