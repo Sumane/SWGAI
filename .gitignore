@@ -48,3 +48,6 @@ __pycache__/
 *.gguf
 *.onnx
 *.engine
+
+# c3q queue outputs may contain server credentials/hashes - never commit
+scripts/c3q/out/
