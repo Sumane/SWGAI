@@ -556,10 +556,23 @@ class Navigator:
                     best = p
                 else:
                     break
-            return best
-        return self.r.planner.next_waypoint()
+            return self._aim(best)
+        wp = self.r.planner.next_waypoint()
+        return None if wp is None else self._aim(wp)
+
+    def _aim(self, p):
+        """22 Dec: the HUD gives whole metres, so with 1 m cells the reading n IS cell n, but a
+        path point is that cell's centre, n + 0.5. Steering from n to m + 0.5 aimed half a cell
+        to the north-east of the route all the time (into door frames). Shift the point so the
+        direction is cell to cell. Bigger cells: the reading isn't a cell, leave it."""
+        res = float(getattr(self.r.planner, "resolution", 0) or 0)
+        if res != 1.0 or not self.cfg.get("aim_cell_to_cell", True):
+            return p
+        return (p[0] - 0.5, p[1] - 0.5)
 
     def _line_clear(self, a, b):
+        if self._evidence() is not None:
+            return self._line_as_good_as_route(a, b)
         d = math.hypot(b[0] - a[0], b[1] - a[1])
         steps = max(1, int(d))
         for i in range(1, steps + 1):
@@ -569,9 +582,40 @@ class Navigator:
                 return False
         return True
 
+    def _line_as_good_as_route(self, a, b) -> bool:
+        """22 Dec: evidence mode never writes BLOCKED, so the corner-cutting guard above passed
+        everything since 2 Dec. 22:52 run, Coronet west door: D* went down the wall and out of
+        the door, the bot steered at a point 3 cells on, diagonally into the door frame, 13
+        times. Now the straight line must cost no more than D*'s own way to that point, and may
+        only touch never-walked ground if the route does too."""
+        pl = self.r.planner
+        na, nb = self._node(*a), self._node(*b)
+        route = [self._node(*p) for p in pl.get_planned_path(max_steps=60)]
+        if nb not in route:
+            return False
+        route = route[:route.index(nb) + 1]
+
+        def total(nodes):
+            return sum(pl._edge_cost(u, v) for u, v in zip(nodes, nodes[1:]))
+        k = max(abs(nb[0] - na[0]), abs(nb[1] - na[1]))
+        line = [(round(na[0] + (nb[0] - na[0]) * i / k), round(na[1] + (nb[1] - na[1]) * i / k))
+                for i in range(k + 1)] if k else [na]
+        if total(line) > total(route) + float(self.cfg.get("cut_slack", 1.0)):
+            return False
+
+        def walked(n):
+            return pl._state(n) == CLEAR or pl.evidence.lived_in(n) > 0
+        if all(walked(n) for n in route[1:]):
+            m = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / (0.2 * pl.resolution)))
+            touched = {self._node(a[0] + (b[0] - a[0]) * i / m, a[1] + (b[1] - a[1]) * i / m)
+                       for i in range(m + 1)} - {na}
+            return all(walked(n) for n in touched)
+        return True
+
     _behind_turn = 0
     pivot_side = 0
     _last_pivot_t = 0.0
+    _last_grace_t = -1e9
 
     def pivot(self, side, angle_deg=None):
         """Turn on the spot (FORWARD released) by angle_deg (default: how far off D* is)."""
@@ -592,6 +636,14 @@ class Navigator:
         # Not resetting the stop/grind detection here: pivoting every tick
         # against a wall hid the fact that it was stuck (simulator).
         self._last_pivot_t = time.time()
+        # 22 Dec: 64 of the 127 stucks on 2 Dec came within 1.6 s of a turn on the spot or a scan.
+        # Speed is a rolling average, so it was still ~0 from standing and turning, and "just
+        # turned" was filed as a bump on open floor. Give it time to get moving; at most once per
+        # turn_grace_every_s, so turning again and again against a real wall is still caught.
+        grace = float(c.get("turn_grace_s", 1.5))
+        if grace > 0 and time.time() - self._last_grace_t >= float(c.get("turn_grace_every_s", 4.0)):
+            self._last_grace_t = time.time()
+            self.hold_stuck(grace)
         self._ev("pivot", side="RIGHT" if side > 0 else "LEFT", angle=angle)
     _tick_dt = 0.5           # seconds per main-loop tick (measured)
     _last_tick_t = None
