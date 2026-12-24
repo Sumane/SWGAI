@@ -16,7 +16,7 @@ class Evidence:
     def lived_in(self, n):
         return 0.0
 
-    def add_fail(self, a, b, w=1.0):
+    def add_fail(self, a, b, w=1.0, sure=False):
         self.fails.append((a, b, w))
         return True
 
@@ -114,16 +114,37 @@ def test_he_learns_how_long_he_takes_to_get_going(nav):
     assert nav.hop_lost() == pytest.approx(0.4, abs=0.08)
 
 
-def test_sliding_along_a_wall_is_a_failed_move_into_the_wall(nav):
-    """Aimed south-east, came out due south: the wall is to the east. The bot used to slide up and
-    down such a wall for minutes, learning nothing, because it was moving."""
+def fails(nav):
+    return [(a, b, w) for a, b, w in nav.r.planner.evidence.fails]
+
+
+def test_sliding_blames_the_step_that_failed_and_the_wall(nav):
+    """Aimed south-east, came out due south: he never made the first step south-east, and where he
+    ended the wall is to the east. The bot used to slide up and down such a wall for minutes."""
     s = math.sqrt(0.5)
     nav.heading = (s, -s)
-    assert nav._hop_or_run((0.0, 0.0), (3.0, -3.0)) == "HOP"
-    assert nav._hop_fell_short((0.0, -3.0)) is False
-    f = nav.r.planner.evidence.fails
-    assert f and all(b[0] - a[0] == 1 and b[1] == a[1] for a, b, _w in f)       # all due east
-    assert {a[1] for a, _b, _w in f} == {-1, -2, -3} and sum(w for *_x, w in f) <= 2.0
+    assert nav._hop_or_run((0.0, 0.0), (4.0, -4.0)) == "HOP"
+    nav._hop_fell_short((0.0, -2.0))
+    f = fails(nav)
+    assert ((0, 0), (1, -1), 1.0) in f
+    assert any(a == (0, -2) and b[0] == 1 and w == 1.0 for a, b, w in f)
+    assert len(f) == 2
+
+
+def test_the_west_door_loop(nav):
+    """24 Dec, live: from A=(-129,-4718) one metre south, pushed east to B=(-128,-4718); from B
+    south-west 2.8 m, pushed back to A. 25 times. Both planned steps must get dearer."""
+    nav.heading = (0.0, -1.0)
+    A, B = (-129.0, -4718.0), (-128.0, -4718.0)
+    assert nav._hop_or_run(A, (-129.0, -4719.0)) == "HOP"
+    assert nav._hop_fell_short(B) is False
+    assert ((-129, -4718), (-129, -4719), 0.5) in fails(nav)
+    nav.heading = (-math.sqrt(0.5), -math.sqrt(0.5))
+    assert nav._hop_or_run(B, (-130.0, -4720.0)) == "HOP"
+    assert nav._hop_fell_short(A) is False
+    f = fails(nav)
+    assert ((-128, -4718), (-129, -4719), 1.0) in f         # the step he planned and never made
+    assert ((-129, -4718), (-130, -4719), 1.0) in f         # and the thing he slid along
 
 
 def test_a_hop_that_only_comes_up_a_little_short_blames_nothing(nav):
@@ -162,11 +183,50 @@ def test_arrow_gives_the_first_heading_when_the_target_is_known(nav):
     assert nav.heading[1] == pytest.approx(1.0, abs=0.01)
 
 
-def test_arrow_pins_the_heading_to_its_sector(nav, monkeypatch):
+def test_arrow_pins_the_heading_to_its_sector(nav):
+    """With the estimator as it really is on a goto: no readings, never confident. This test used to
+    fake that part, and so didn't notice that the check never ran live."""
     nav.known_target, nav.target_wx, nav.target_wz = (100.0, 0.0), 100.0, 0.0
-    monkeypatch.setattr(nav.estimator, "confident", lambda s: True)
+    assert not nav.estimator.confident(50.0)
     nav.heading = (0.0, 1.0)                            # it thinks north, the arrow says straight ahead
     nav._check_heading_against_arrow((0.0, 0.0), "N")
     assert nav.heading == (0.0, 1.0)                    # one look could be a misread arrow
     nav._check_heading_against_arrow((0.0, 0.0), "N")
     assert math.degrees(math.atan2(nav.heading[1], nav.heading[0])) == pytest.approx(22.5, abs=1)
+
+
+def test_pushed_sideways_is_a_slide_even_if_he_got_forward(nav):
+    """24 Dec 16:52, Coronet hall, both ways of the loop between a wall to the north and one to the
+    south: half of each hop went the right way, so neither was called a failure."""
+    r = math.sqrt(0.5)
+    nav.heading = (r, r)
+    assert nav._hop_or_run((-84.0, -4686.0), (-82.0, -4684.0)) == "HOP"
+    nav._hop_fell_short((-81.0, -4687.0))
+    f = fails(nav)
+    assert ((-84, -4686), (-83, -4685), 1.0) in f                       # the step he planned
+    assert any(a == (-81, -4687) and b[1] == -4686 for a, b, w in f)    # and the wall to the north
+    n = len(f)
+    nav.heading = (-r, -r)
+    assert nav._hop_or_run((-81.0, -4687.0), (-82.0, -4688.0)) == "HOP"
+    nav._hop_fell_short((-83.0, -4686.0))
+    assert ((-81, -4687), (-82, -4688)) in [(a, b) for a, b, w in fails(nav)[n:]]
+
+
+def test_a_metre_off_at_the_end_of_a_long_hop_is_no_slide(nav):
+    nav.heading = (1.0, 0.0)
+    assert nav._hop_or_run((0.0, 0.0), (5.0, 0.0)) == "HOP"
+    assert nav._hop_fell_short((5.0, 1.0)) is False and fails(nav) == []
+
+
+def test_the_same_short_hop_missing_twice_is_a_wall(nav):
+    """24 Dec 17:48, Coronet hall: (-96,-4732) to (-97,-4731), north-west along a wall. He came out
+    at (-96,-4731) every time, went back south and tried again."""
+    r = math.sqrt(0.5)
+    nav.heading = (-r, r)
+    assert nav._judge_hop((-96.0, -4732.0), (-96.0, -4731.0), 1.42)         # once: rounding
+    assert fails(nav) == []
+    assert not nav._judge_hop((-96.0, -4732.0), (-96.0, -4731.0), 1.42)
+    assert ((-96, -4732), (-97, -4731), 1.0) in fails(nav)
+    n = len(fails(nav))
+    assert nav._judge_hop((-96.0, -4732.0), (-97.0, -4731.0), 1.42)         # it works after all
+    assert nav._judge_hop((-96.0, -4732.0), (-96.0, -4731.0), 1.42) and len(fails(nav)) == n

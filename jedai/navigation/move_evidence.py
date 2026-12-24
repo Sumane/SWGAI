@@ -50,20 +50,29 @@ class MoveEvidence:
         self.db, self.planet, self.res = db, planet, float(res)
         self.moves: dict[tuple[int, int], dict[int, list[float]]] = {}
         self._near: dict[tuple[tuple[int, int], int], int] = {}     # near_failed cache
+        # 24 Dec: steps that failed in this run and haven't worked since, not saved. Three old passes
+        # outweigh five fresh bumps, so he pressed the same step at the west door five times.
+        self.now: dict[tuple[tuple[int, int], int], float] = {}
+        self.flips: set[tuple[int, int]] = set()     # cells that just turned into failed ones, or back
+        self._between: dict = {}                     # between() cache
         with db._tx() as conn:
             conn.execute(self.SCHEMA)
             rows = conn.execute("SELECT tx, tz, dir, fails, passes FROM nav_moves WHERE planet = ? AND res = ?",
                                 (planet, self.res)).fetchall()
         for tx, tz, d, f, p in rows:
             self.moves.setdefault((int(tx), int(tz)), {})[int(d)] = [float(f), float(p)]
+        self._before = {n: sum(p for _f, p in r.values()) for n, r in self.moves.items()}
 
     def _add(self, a, b, fails: float, passes: float) -> bool:
         d = move_dir(a, b)
         if d is None:
             return False
+        before = self.failed(b)
         rec = self.moves.setdefault(tuple(b), {}).setdefault(d, [0.0, 0.0])
         rec[0] += fails
         rec[1] += passes
+        if self.failed(b) != before:
+            self.flips.add(tuple(b))        # the prices of cells near it change too (evidence_changed)
         self._near.clear()
         with self.db._tx() as conn:
             conn.execute("INSERT INTO nav_moves (planet, res, tx, tz, dir, fails, passes, updated_at) "
@@ -73,12 +82,18 @@ class MoveEvidence:
                           rec[0], rec[1], time.time()))
         return True
 
-    def add_fail(self, a, b, weight: float = 1.0) -> bool:
-        """The bot tried to step from node a into neighbour b and couldn't."""
+    def add_fail(self, a, b, weight: float = 1.0, sure: bool = False) -> bool:
+        """The bot tried to step from node a into neighbour b and couldn't. `sure`: a hop, which knows
+        where it started and which way it pushed. Only that counts as "not working right now": the
+        step a stop on the run is blamed on is a guess (simulated city, 2 s a look: 3 in 4 wrong)."""
+        d = move_dir(a, b)
+        if d is not None and sure:
+            self.now[(tuple(b), d)] = self.now.get((tuple(b), d), 0.0) + weight
         return self._add(a, b, weight, 0.0)
 
     def add_pass(self, a, b, weight: float = 1.0) -> bool:
         """The bot stepped from node a into neighbour b."""
+        self.now.pop((tuple(b), move_dir(a, b)), None)
         return self._add(a, b, 0.0, weight)
 
     def tally(self, a, b) -> tuple[float, float]:
@@ -94,6 +109,28 @@ class MoveEvidence:
             fails += f * (1.0 if s == 0 else 0.5 if s == 1 else 0.0)
             passes += p * (1.0 if s == 0 else 0.5 if s == 1 else 0.0)
         return fails, passes
+
+    def failing_now(self, a, b) -> float:
+        """Failures of exactly this step in this run, since it last worked."""
+        return self.now.get((tuple(b), move_dir(a, b)), 0.0)
+
+    def between(self, node, reach: int = 2) -> float:
+        """How often he had walked past this cell on both sides (the lesser side, the worst axis),
+        before this run. 24 Dec 17:49, Coronet hall: x = -98 is a wall with 20 passes along one side of
+        it and 12 along the other, and none across; never tried, so D* tried its cells one by one."""
+        key = (tuple(node), reach)
+        v = self._between.get(key)
+        if v is None:
+            v, w = 0.0, self._before
+            if w:
+                for dx, dz in ((1, 0), (0, 1), (1, 1), (1, -1)):
+                    side = []
+                    for s in (1, -1):
+                        side.append(next((w[c] for c in ((node[0] + s * k * dx, node[1] + s * k * dz)
+                                                         for k in range(1, reach + 1)) if w.get(c, 0.0) > 0), 0.0))
+                    v = max(v, min(side))
+            self._between[key] = v
+        return v
 
     def failed(self, node) -> bool:
         """More fails than passes recorded into this cell, from any side."""

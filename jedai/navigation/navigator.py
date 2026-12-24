@@ -697,6 +697,7 @@ class Navigator:
         """The runner stops first and looks again (the reading lags 1-2 m behind a running character)."""
         self._hop = self._driven = None
 
+    _hop_stuck = False               # this bump was found (and blamed) by a hop
     _hops = ()                       # [(from, unit direction, metres asked for)] of hops in a row one way
 
     def _hop_fell_short(self, pos):
@@ -719,7 +720,7 @@ class Navigator:
         if want >= 1.0 and got >= max(1.0, 0.4 * want):
             self._hop_lost = max(0.0, min(0.6, lost + 0.15 * (secs - got / v - lost)))
         self._hop_more = min(0.3, self._hop_more + 0.1) if got < 0.5 else 0.0
-        self._note_slide(start, pos, want)
+        self._judge_hop(start, pos, want)
         sure = v * max(0.0, secs - lost - 0.1)          # it should have gone this far at the very least
         way = self.heading or (0.0, 0.0)
         row = [h for h in self._hops if h[1][0] * way[0] + h[1][1] * way[1] > 0.8]
@@ -734,28 +735,75 @@ class Navigator:
         self._hops = row[-6:]
         return False
 
-    def _note_slide(self, start, pos, want):
-        """
-        Pushed against something at an angle he slides along it: he moves, so it isn't a stop, but
-        the part of the hop that is missing points straight into the wall (24 Dec, simulator: he
-        slid 2 m south aiming south-east, then 2 m north aiming north-east, for six minutes, and
-        nothing was learned). That is a failed move in that direction, from every cell along it.
-        """
-        if want < 2.0 or self.heading is None or self._evidence() is None:
+    def _blame_step(self, at, way, weight=1.0, why="hop"):
+        """The step from the cell he is in, one cell on in direction `way`, failed. All of the
+        weight on that one step: a hop says exactly where he was and which way he pushed."""
+        ev = self._evidence()
+        if ev is None or self.mounted:
             return False
-        gx, gz = pos[0] - start[0], pos[1] - start[1]
-        got = math.hypot(gx, gz)
-        mx, mz = want * self.heading[0] - gx, want * self.heading[1] - gz
-        miss = math.hypot(mx, mz)
-        if got < 1.0 or miss < 0.5 * want + 0.3 or abs(mx * gx + mz * gz) > 0.6 * miss * got:
-            return False                        # there, or stopped dead (= a bump), or only came up short
-        ux, uz = mx / miss, mz / miss
-        n = max(1, int(round(got)))
-        for i in range(1, n + 1):
-            at = (start[0] + gx * i / n, start[1] + gz * i / n)
-            self._record_fail(at[0] + 1.5 * ux, at[1] + 1.5 * uz, BLOCKED if i == n else SUSPECT, at)
-        self._ev("slide", pos=pos, into=(round(ux, 2), round(uz, 2)), metres=round(got, 1))
+        a = self._node(*at)
+        k = int(round(math.atan2(way[1], way[0]) / (math.pi / 4.0))) % 8
+        step = ((1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1))[k]
+        b = (a[0] + step[0], a[1] + step[1])
+        if not ev.add_fail(a, b, weight, sure=True):
+            return False
+        self.r.planner.evidence_changed(b)
+        f, p = ev.tally(a, b)
+        self._ev("move_fail", frm=a, to=b, weight=weight, fails=round(f, 2), passes=round(p, 2), why=why)
         return True
+
+    def _judge_hop(self, start, pos, want):
+        """
+        Did the hop get where it was aimed? If not, what failed is the first step of it he didn't
+        make, and, if he slid off sideways, the step into the thing he slid along.
+
+        24 Dec, live, Coronet west door, 5 minutes: from A he hopped south, the pillar pushed him
+        east to B; from B he hopped south-west, it pushed him back west to A. One-metre hops weren't
+        judged at all, and the longer one was blamed on a step from where he ENDED, which wasn't in
+        the plan. So the two steps that kept failing stayed cheap, 25 times round.
+        """
+        h = self.heading
+        if h is None or want < 0.8 or self._evidence() is None:
+            return True
+        gx, gz = pos[0] - start[0], pos[1] - start[1]
+        along, side = gx * h[0] + gz * h[1], abs(gx * h[1] - gz * h[0])
+        # Pushed well to the side is a slide even if it also took him forwards. 24 Dec 16:52, Coronet
+        # hall: aimed north-east he ended 3 m east and 1 m south, half the hop "along", so nothing was
+        # wrong; aimed south-west he slid back west. Five minutes between two walls.
+        slid = side > max(1.2, 0.45 * want)
+        if not slid and (along >= 0.5 * want or want - along < 0.8):
+            return not self._missed_again(start, pos, want, h)
+        # one metre is as fine as the reading: a single short hop is half as sure
+        w = 1.0 if want >= 1.8 else 0.5
+        # sliding off at 45 deg covers as much along the hop as across it: only the rest was free
+        done = float(int(max(0.0, along - side) + 0.3))
+        self._blame_step((start[0] + done * h[0], start[1] + done * h[1]), h, w)
+        if side >= 0.6 and math.hypot(gx, gz) >= 0.8:
+            mx, mz = want * h[0] - gx, want * h[1] - gz
+            self._blame_step(pos, (mx, mz), w, why="slide")
+            self._ev("slide", pos=pos, into=(round(mx, 1), round(mz, 1)), metres=round(math.hypot(gx, gz), 1))
+        return False
+
+    _missed = None                   # {(from cell, aimed cell): short hops that ended in another cell}
+
+    def _missed_again(self, start, pos, want, h):
+        """
+        A short hop that ends one cell beside the one it was aimed at may be rounding. The same hop,
+        the same miss, a second time is something in the way.
+
+        24 Dec 17:48, live, Coronet hall: aimed north-west along a wall he came out 1 m north, half
+        the hop "along", so nothing was wrong; hopped back south, and again, for minutes.
+        """
+        if want > 2.2:
+            return False
+        a, b = self._node(*start), self._node(round(start[0] + want * h[0]), round(start[1] + want * h[1]))
+        if self._missed is None or len(self._missed) > 200:
+            self._missed = {}
+        if a == b or self._node(*pos) == b:
+            self._missed.pop((a, b), None)
+            return False
+        n = self._missed[(a, b)] = self._missed.get((a, b), 0) + 1
+        return n >= 2 and self._blame_step(start, h, 1.0, why="missed")
 
     def turn_tap_secs(self):
         """
@@ -1389,12 +1437,15 @@ class Navigator:
         wrong (lag, sliding, a reversed move): use the arrow's instead.
         FIX: the heading was sometimes 90-180° out and D* steered off with it.
         """
-        if (pos is None or self.heading is None or arrow not in ARROW_DEG
-                or not self.estimator.confident(self._confident_sigma(self._est_dist_at_last or 0))
-                or self.target_wx is None):
+        # 24 Dec, live, Keren: a known target has no estimate to be sure of (0 readings), so this
+        # check had never once run on a goto or a trip. He walked 40 s facing 146 deg from where he
+        # thought, with the arrow saying so every tick.
+        known = self.known_target is not None
+        if (pos is None or self.heading is None or arrow not in ARROW_DEG or self.target_wx is None
+                or not (known or self.estimator.confident(self._confident_sigma(self._est_dist_at_last or 0)))):
             return
         bearing = math.atan2(self.target_wz - pos[1], self.target_wx - pos[0])
-        if math.hypot(self.target_wx - pos[0], self.target_wz - pos[1]) < 30:
+        if math.hypot(self.target_wx - pos[0], self.target_wz - pos[1]) < (8 if known else 30):
             return
         # arrow = clockwise-from-facing when right_turn_sign is -1
         sign = int(self.cfg.get("right_turn_sign", -1))
@@ -1462,10 +1513,13 @@ class Navigator:
             self._drive.clear()
             return None
         self._drive_clock += dt - idle
+        if self._motion:                                        # noted just before this, in the same tick
+            self._motion[-1] = self._motion[-1][:3] + (self._drive_clock,)
         if pos is None:
             return None
         if self._hop_fell_short(pos):
             self._drive.clear()
+            self._hop_stuck = True
             return "stopped"
         t, h = self._drive_clock, self._height()
         d = self._drive
@@ -1598,7 +1652,7 @@ class Navigator:
         if pos is None:
             return
         win = float(self.cfg.get("grind_window_s", 6.0))
-        self._motion.append((now, pos, self._height()))
+        self._motion.append((now, pos, self._height(), self._drive_clock))
         while self._motion and now - self._motion[0][0] > 3.0 * win:
             self._motion.popleft()
 
@@ -1618,12 +1672,12 @@ class Navigator:
         m = [e for e in self._motion if now - e[0] <= win]
         if len(m) < 3 or now - m[0][0] < 0.8 * win:
             return None
-        (t0, p0, _h0), (t1, p1, _h1) = m[0], m[-1]
+        (t0, p0), (t1, p1) = m[0][:2], m[-1][:2]
         dx, dz = p1[0] - p0[0], p1[1] - p0[1]
         net = math.hypot(dx, dz)
         if net < float(st.get("min_progress_m", 2.0)):
             return None
-        heights = [h for _t, _p, h in m if h is not None]
+        heights = [e[2] for e in m if e[2] is not None]
         climb = 0.0
         if len(heights) >= 3:
             k = max(1, len(heights) // 3)
@@ -1654,6 +1708,17 @@ class Navigator:
             if lnet < 2.0 * float(st.get("min_progress_m", 2.0)) or lnet < float(st.get("flat_efficiency", 0.7)) * path:
                 return None
         speed = net / max(t1 - t0, 1e-6)
+        if self.cfg.get("drive_clock", True):
+            # 24 Dec 18:30: hop, stop, look, turn, hop: 10-30% "speed" by the clock on the wall. 78 cells
+            # of flat port floor were filed as slow ground in one trip, for good, and once he set off on
+            # a hillside zig-zag in the middle of the hall. Only the time he runs counts. (The newest
+            # entry has no driving time yet.)
+            e, need = list(self._motion)[:-1], float(st.get("min_run_s", 2.0))
+            i = next((i for i in range(len(e) - 1, -1, -1) if e[-1][3] - e[i][3] >= need), None)
+            if i is None:
+                return None
+            speed = sum(math.hypot(b[1][0] - a[1][0], b[1][1] - a[1][1])
+                        for a, b in zip(e[i:], e[i + 1:])) / (e[-1][3] - e[i][3])
         top = float(getattr(self.r, "max_speed", 0) or 10.0)
         ratio = speed / top
         if ratio >= float(st.get("slow_below_ratio", 0.6)):
@@ -1789,8 +1854,10 @@ class Navigator:
         print("\n[NAV] Stopped — entering RECALIBRATING")
         self._ev("stuck", pos=pos, heading=self.heading, arrow=self._last_arrow, mounted=self.mounted,
                  why=self._stuck_why)
+        # after hops the failed step has been blamed already (_judge_hop), exactly and whole
+        hopped = self._hop_stuck and self._evidence() is not None and not self.mounted
         self._stuck_why = self._hop = self._driven = None
-        self._hops, self._hop_more = (), 0.0
+        self._hops, self._hop_more, self._hop_stuck = (), 0.0, False
         self._drive.clear()
         self.state = self.RECALIBRATING
         # Stuck before D* had a goal: give it the best estimate we have, so the
@@ -1798,7 +1865,7 @@ class Navigator:
         if not self.r.planner_active and pos is not None and self.target_wx is not None:
             self._set_target(self.target_wx, self.target_wz, self._est_dist_at_last, pos)
 
-        if pos is not None:
+        if pos is not None and not hopped:
             self._mark_in_front(pos)
 
         # FIX: guard pos=None (the original crashed here if coords weren't read)

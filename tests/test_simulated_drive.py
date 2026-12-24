@@ -163,7 +163,7 @@ class SimKeys:
     def dismount(self, method="command", command="/dismount", key=""):
         self.stop_movement()
         self.w.dismounts += 1
-        self.w.SPEED = 10.5          # on foot
+        self.w.SPEED = 5.1           # on foot: measured live, 24 Dec (was 10.5; hops are timed for it)
 
     def chat(self, text):
         # remount after a stuck-dismount (F1, /tar spe, /mount)
@@ -452,6 +452,7 @@ def test_long_wall_and_pocket_with_slow_vision(tmp_path, monkeypatch, walls):
     world = World(clock, target=(400.0, 0.0), walls=walls, right_is_clockwise=True)
     s = load_settings(local_file="none.yaml")
     s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    s.nav["no_progress_s"] = 1500       # at his real 5.1 m/s the way round 300 m takes 20 min at 2 s a look
     r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock),
                          screen=SlowScreen(world, clock))
     r.vel_tracker._clock = clock.time

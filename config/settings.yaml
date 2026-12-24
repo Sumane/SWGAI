@@ -305,6 +305,13 @@ planner:
     legacy_suspect: 0.3
     near_fail: 20.0             # units on an unknown cell beside a failed one (walls are long: follow, don't poke)
     beyond_ceiling: 0.1         # past the ceiling, evidence still counts at this rate (never infinite)
+    w_now: 60.0                 # 24 Dec: extra units per failure of exactly this step in this run, until it works
+                                #   again (not saved): as much as one old pass is worth, so he stops pressing it
+    between: 6.0                # 24 Dec: units on a cell he never crossed, per time he had walked past it on both
+    between_max: 10.0           #   sides (this many at most, so 60 = two failed tries): the thin walls in Coronet's
+                                #   hall were tried cell by cell, with 20 passes along them and none across
+    clearance: 0.7              # 24 Dec: per bumped cell right beside this one (3 at most), walked ground too:
+                                #   he keeps to the middle of a door instead of brushing its frame
     region: 6.0                 # units per OTHER failed cell within region_r cells (uncapped): failures
     region_r: 4                 #   nearby add up, so a long wall becomes worse than going round it, while
                                 #   one misread spot stays cheap to retry. A cell walked through ignores it

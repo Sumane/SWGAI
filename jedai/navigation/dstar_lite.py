@@ -159,7 +159,8 @@ class DStarLite:
         self.ev = dict(w_fail=15.0, w_pass=30.0, w_vision_wall=8.0, w_vision_clear=1.0,
                        per_unit=1.0, ceiling=30.0, vision_clear_step=0.6, vision_clear_floor=1.3,
                        legacy_blocked=1.0, legacy_suspect=0.3, near_fail=10.0, beyond_ceiling=0.1,
-                       region=3.0, region_r=2)     # = config/settings.yaml planner.move_evidence
+                       region=3.0, region_r=2, clearance=0.0, w_now=0.0,
+                       between=0.0, between_max=10.0)     # = config/settings.yaml planner.move_evidence
 
 
     # ------------------------------------------------------------------
@@ -398,11 +399,21 @@ class DStarLite:
         if extra > e["ceiling"]:             # past the ceiling, seen evidence counts at 10%
             extra = e["ceiling"] + e["beyond_ceiling"] * (extra - e["ceiling"])
         extra += e["per_unit"] * felt
+        if e["w_now"] > 0 and hasattr(self.evidence, "failing_now"):
+            extra += e["per_unit"] * e["w_now"] * self.evidence.failing_now(a, b)    # not working right now
         # 2 Dec: failures nearby add up, uncapped: one misread spot stays cheap to retry, a stretch
         # of wall that has failed again and again becomes worse than walking round it
         if e["region"] > 0 and passes < 1.0 and not walked:
             extra += e["region"] * self.evidence.near_failed(b, int(e["region_r"]))
+        # never crossed, though he often walked past on both sides: probably not by chance
+        if e["between"] > 0 and passes < 1.0 and not walked and hasattr(self.evidence, "between"):
+            extra += e["between"] * min(e["between_max"], self.evidence.between(b))
         cost = base + extra
+        # 24 Dec (west door): every walked cell costs the same, so the route brushed the door's pillar
+        # although the opening is 6 m wide. A little dearer beside things he has bumped: it takes the
+        # middle where there is one, and a narrow way through is still cheap.
+        if e["clearance"] > 0:
+            cost += e["clearance"] * min(3, self.evidence.near_failed(b, 1))
         cost += self._slow.get(b, 0.0)
         if a[0] != b[0] and a[1] != b[1]:
             return cost * math.sqrt(2)
@@ -670,7 +681,15 @@ class DStarLite:
         """New evidence on moves into node: reprice them."""
         if self._goal is None or self._start is None:
             return
-        self._update_around(node, r=1)
+        # 24 Dec: the region and clearance prices look at failures up to region_r cells away. When this
+        # cell turns into a failed one (or back), all of those change, not just its neighbours: the
+        # plan kept using old prices beside a wall he had just found.
+        r = 1
+        flips = getattr(self.evidence, "flips", None)
+        if flips and tuple(node) in flips:
+            flips.discard(tuple(node))
+            r = 1 + (int(self.ev["region_r"]) if self.ev["region"] > 0 else 1)
+        self._update_around(node, r=r)
         self._dirty = True
 
     def _update_around(self, node, r: int = 2):

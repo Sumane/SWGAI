@@ -25,6 +25,8 @@ from .reading_filter import DistanceGate, MotionGate
 from .recorder import RunRecorder
 from .velocity import VelocityTracker
 
+MAP_EDGE_M = 8192.0        # every planet runs from -8192 to 8192
+
 
 def _rate_from_sectors(pts):
     """Turn rate from [(seconds turned, degrees swept)] read off an 8-position arrow: the middle of
@@ -672,6 +674,10 @@ class NavigationRunner:
             # one field read twice (seen 7 Nov: (-5028, -5028)); never a real position here
             self.rec.event("coord_duplicate", raw=(x, z))
             z = None
+        if x is not None and z is not None and max(abs(x), abs(z)) > MAP_EDGE_M:
+            # 24 Dec: 1376 read as 11376 in Keren. No planet goes that far.
+            self.rec.event("coord_off_the_map", raw=(x, z))
+            z = None
         self.last_raw_coords = (x, z) if x is not None and z is not None else None
         if x is not None and z is not None:
             if self.coord_gate.check((x, z)) is None:
@@ -711,8 +717,29 @@ class NavigationRunner:
 
     def read_position(self):
         """Grab a frame and return (x, z) — last accepted — or None."""
+        if self.coord_gate.last is None:
+            self._first_position()
         x, _, z = self.update_coords(self.screen.grab())
         return (x, z) if x is not None else None
+
+    def _first_position(self, reads: int = 7, agree: int = 3) -> None:
+        """The first reading has nothing to be compared with, and everything hangs on it: which
+        planet, which port, which way. So it counts only once `agree` readings say the same."""
+        seen = []
+        for i in range(reads):
+            x, _, z = self.hud.read_coords(self.screen.grab())
+            if x is not None and z is not None and max(abs(x), abs(z)) <= MAP_EDGE_M \
+                    and not (x == z and abs(x) > 50):
+                seen.append((x, z))
+                near = [p for p in seen if math.hypot(p[0] - x, p[1] - z) < 15.0]
+                if len(near) >= agree:
+                    if len(near) < len(seen):
+                        print(f"[pos] first readings disagreed: {seen}, taking {near[-1]}")
+                    self.coord_gate.reset((x, z))
+                    return
+            time.sleep(0.3)
+        if seen:
+            print(f"[pos] first readings never agreed: {seen}")
 
     def target_status(self, frame):
         """(arrow, distance, screen_pos) of the waypoint matching target_name."""
@@ -726,6 +753,7 @@ class NavigationRunner:
         if not candidates:
             return None, None, None
         best = min(candidates, key=lambda c: c[0])[1]
+        arrow, best = self._right_row([c[1] for c in candidates], best)
         # FIX: OCR sometimes adds a digit (887 m read as 9887 m or 8989 m). Those
         # readings wrecked the target estimate and the explore sweep's choice.
         self.last_raw_dist = best.distance
@@ -741,7 +769,24 @@ class NavigationRunner:
         if dist is None and best.distance is not None:
             self.rejected_dists += 1
             self.rec.event("dist_rejected", raw=best.distance, last=self.dist_gate.last)
-        return best.arrow, dist, best.center
+        return arrow, dist, best.center
+
+    def _right_row(self, rows, best):
+        """
+        24 Dec 18:05, live, Coronet: three rows named "route_port", two for the terminal, one for the
+        pad. He read whichever came nearest the last distance, so the arrow, and with it his heading,
+        jumped 130 deg back and forth. On the way to a known place the row is the one with that
+        place's distance; if another row could be it too and points elsewhere, there's no arrow.
+        """
+        goal = self.navigator.known_target
+        if goal is None or len(rows) < 2 or self.player[0] is None:
+            return best.arrow, best
+        want = math.hypot(goal[0] - self.player[0], goal[1] - self.player[2])
+        rows = [w for w in rows if w.distance is not None]
+        fit = sorted((w for w in rows if abs(w.distance - want) <= 3.0 + 0.03 * want), key=lambda w: abs(w.distance - want))
+        if not fit:
+            return (None if len({w.arrow for w in rows}) > 1 else best.arrow), best
+        return (fit[0].arrow if len({w.arrow for w in fit if w.arrow}) <= 1 else None), fit[0]
 
     def read_target_distance(self):
         _, d, _ = self.target_status(self.screen.grab())
@@ -1135,13 +1180,16 @@ class NavigationRunner:
         print("🧭  Aligning to target...")
         self.keys.stop_movement()
         time.sleep(0.3)
-        self.hard_align("N")
-
-        origin = self.read_position() or (0.0, 0.0)
-        if target_xz is None:
-            self.navigator.run_cross_exploration(origin)
-
-        self.hard_align("N")
+        if target_xz is not None and self.cfg.get("hop_mode", True) and not self.mounted:
+            # 24 Dec: 14 s of turning to the arrow, twice, before every walk. With a known target the
+            # arrow gives his heading where he stands (_heading_by_edge), and D* turns him.
+            self.navigator.reset_estimator()
+        else:
+            self.hard_align("N")
+            origin = self.read_position() or (0.0, 0.0)
+            if target_xz is None:
+                self.navigator.run_cross_exploration(origin)
+            self.hard_align("N")
         if self.vision is not None:
             if not self.vision.preload():
                 why = getattr(self.vision.depth, "error", "?")
@@ -1330,8 +1378,8 @@ class NavigationRunner:
             return out
 
         # pick the panel row whose distance matches one of the known positions
-        pick = None
-        for w in rows():
+        pick, seen = None, rows()
+        for w in seen:
             d = getattr(w, "distance", None)
             if d is None or not getattr(w, "arrow", None):
                 continue
@@ -1344,6 +1392,10 @@ class NavigationRunner:
         if pick is None:
             return None, "no waypoint row matches a known position"
         wp, wp_d, _ = pick
+        near = {w.arrow for w in seen if getattr(w, "arrow", None) and getattr(w, "distance", None) is not None
+                and abs(float(w.distance) - wp_d) <= 4.0 + 0.05 * wp_d}
+        if len(near) > 1:                                       # two waypoints about as far, elsewhere
+            return None, "two waypoints at that distance"
         self._wp_xz = wp
 
         def arrow():
@@ -1368,9 +1420,10 @@ class NavigationRunner:
             while time.time() - t0 < 4.0 and arrow() == "N":
                 pass
             k.key_up("LEFT")
+            self._note_turn(-1, time.time() - t0)
             time.sleep(0.1)
         k.key_down("RIGHT")
-        t0, t_in, t_out, prev = time.time(), None, None, None
+        t0, t_in, t_out, prev, left = time.time(), None, None, None, None
         try:
             while time.time() - t0 < max_s:
                 if self.should_stop():
@@ -1379,14 +1432,21 @@ class NavigationRunner:
                 t = time.time()
                 if a == "N" and prev not in (None, "N") and t_in is None:
                     t_in = t
-                elif prev == "N" and a != "N" and t_in is not None:
-                    t_out = t
-                    break
+                elif a == "N":
+                    left = None                         # still N: the reading in between was a misread
+                elif prev == "N" and t_in is not None and left is None:
+                    left = t
+                elif left is not None and a is not None:    # and a second one that isn't N
+                    if rate * (left - t_in) >= math.radians(25.0):
+                        t_out = left
+                        break
+                    t_in = left = None                  # N for a moment: a misread. Look on
                 if a is not None:
                     prev = a
         finally:
             k.key_up("RIGHT")
             t_end = time.time()
+            self._note_turn(1, t_end - t0)              # also when it fails, he has turned
         if t_in is None or t_out is None:
             return None, "arrow never crossed N"
         width = math.degrees(rate * (t_out - t_in))
@@ -1397,6 +1457,14 @@ class NavigationRunner:
         from ..perception.visual_yaw import rotate_heading
         h = rotate_heading((dx / n, dz / n), rate * (t_end - (t_in + t_out) / 2))
         return h, width
+
+    def _note_turn(self, side: int, secs: float):
+        """Tell the navigator's own heading about a turn made here. 24 Dec, live, Keren: a compass
+        look that failed had turned him 133 deg, nobody counted it, and he walked off with it."""
+        try:
+            self.navigator.note_turn(side, secs, standing=True)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _scan(self, why: str, pos=None):
         """A scan stands still for ~30 s: don't let that count against the no-progress limit
@@ -1727,7 +1795,7 @@ class NavigationRunner:
         """
         Is the next skip_walked_m of D*'s route ground he has walked before? Then a scan can't
         change anything: scans never price walked cells. (24 Dec, 14:02 run: six scans of 10-36 s,
-        all on ground he had crossed on 2 Dec, in a 251 s trip.)
+        five of them on ground he had crossed on 2 Dec, in a 251 s trip.)
         """
         m, ev, nav = float(self._scan_cfg().get("skip_walked_m", 12.0)), self.planner.evidence, self.navigator
         if m <= 0 or ev is None or pos is None or not self.cfg.get("hop_mode", True):
@@ -1761,6 +1829,7 @@ class NavigationRunner:
             return False
         for _ in range(14):
             self.keys.tap("LEFT", step / nav.turn_rate(standing=True))
+            self._note_turn(-1, step / nav.turn_rate(standing=True))
             time.sleep(0.1)
             b = self._steady_arrow()
             if b is None:

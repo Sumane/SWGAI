@@ -37,8 +37,10 @@ def read_result(out: str) -> dict:
     lines = re.findall(r"^\[go\] (Result\(.*)$", out, re.M)
     line = lines[-1] if lines else ""
     ok = line.startswith("Result(status='ok'")
-    ticket = bool(re.search(r"'ticket_bought': True", line)) or \
-        (not ok and "Ticket purchase complete" in out)
+    # A run that was killed or crashed has no result line. It only sets off for the pad once the ticket
+    # is bought (24 Dec 16:54: a killed try had bought one, and the next bought another).
+    ticket = bool(re.search(r"'ticket_bought': True", line)
+                  or re.search(r"^\[travel\] (ticket bought|(pad|board): aiming|drive \d+ to the (pad|board))", out, re.M))
     return {"ok": ok, "line": line[:600], "ticket": ticket and not ok}
 
 

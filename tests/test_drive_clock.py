@@ -103,3 +103,18 @@ def test_shuffling_along_something_is_grinding(bot):
     for k in range(12):
         got = got or bot.go(1.0, v=1.6, ang=90 if k % 2 else 270)
     assert got in ("grinding", "stopped")
+
+
+@pytest.mark.parametrize("metres,slow", [(4.0, False), (1.2, True)])
+def test_hopping_is_not_slow_ground(bot, metres, slow):
+    """24 Dec 18:30: 0.8 s of running every 2.7 s read as 25% speed. 78 cells of flat floor in Keren
+    and Coronet were filed as slow ground, and he set off on a hillside zig-zag in the hall."""
+    nav, seen = bot.nav, []
+    nav.last_waypoint = (200.0, 0.0)
+    for k in range(12):
+        t, pos = 1000.0 + 2.7 * k, (round(metres * k, 0), 0.0)
+        nav._driven = 0.8
+        nav._note_motion(pos, t)
+        seen.append(nav._slow_progress(t))
+        nav._drive_tick(pos, t, True)
+    assert any(seen) is slow

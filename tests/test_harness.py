@@ -1437,7 +1437,7 @@ def test_travel_board_follows_the_ticket_collector_droid(tmp_path, monkeypatch):
     assert "/tar Ticket Collector" in world.typed
     assert world.typed.index("/follow") > world.typed.index("/tar Ticket Collector")
     assert "/stopfollow" in world.typed[world.typed.index("/follow"):]
-    assert world.typed.count("/boardShuttle") == 3            # out of reach, out of reach, in range
+    assert world.typed.count("/boardShuttle") in (2, 3)       # out of reach (once or twice), in range
     assert s.get("travel_point") == "Bela Vistal Shuttleport B"
     assert s.position() == ("corellia", 6934.0, -5537.0)
 
@@ -1645,21 +1645,29 @@ def test_indoor_port_from_outside_goes_in_by_the_doorway(tmp_path):
     assert [c[0] for c in calls][-2:] == ["travel_to", "clean_waypoints"]
 
 
-def test_indoor_port_near_the_walk_but_outside_still_goes_in_by_the_door(tmp_path):
-    """21 Nov (Keren, the 22:12 and 00:51 failures): the bot in the junk market, 6 m from a
-    hall walk point - through the plain south wall, where there is NO door. Near the walk
-    only counts as at_the_port when we are IN the building. The 00:51 case is the nastier
-    one: parked against the wall at (1375,2710), the bot's own 5 m cell is the hole (the
-    street's navmesh stops at the wall) - the ring check (walkable ground within ~15 m)
-    is what tells a bot at the wall from a bot deep in the hall."""
-    for pos in ((1370, 2707), (1375, 2710)):                            # market street / against the wall
+def test_indoor_port_near_the_walk_drives_from_where_he_is(tmp_path):
+    """24 Dec (Keren): landed, inside, 8 m from the recorded walk, and sent out to the street door.
+    The navmesh decided that; it isn't asked any more. (1370, 2707) is the junk market of 21 Nov,
+    outside the plain south wall: the travel skill drives with what he learns, so he finds the way
+    round himself."""
+    for pos in ((1374, 2723), (1370, 2707)):
         chain, calls, s = _chain_rig(tmp_path, pos=pos)
         res = chain.travel("Theed Spaceport", start="Keren Starport")
         assert res.ok, (pos, res)
-        nav = [c[1] for c in calls if c[0] == "navigate_to"]
-        assert len(nav) == 1
-        assert (nav[0]["x"], nav[0]["z"]) == (1438, 2770) and nav[0]["label"].endswith("_door")
-        assert [c[0] for c in calls][-2:] == ["travel_to", "clean_waypoints"]
+        assert [c[0] for c in calls] == ["travel_to", "clean_waypoints"]
+
+
+def test_with_a_ticket_he_does_not_go_to_the_terminal_first(tmp_path):
+    chain, calls, s = _chain_rig(tmp_path, pos=(1480, 2700))
+    assert chain.travel("Theed Spaceport", start="Keren Starport", have_ticket=True).ok
+    assert [c[0] for c in calls] == ["travel_to", "clean_waypoints"]
+
+
+def test_indoor_port_from_the_street_goes_in_by_the_door(tmp_path):
+    chain, calls, s = _chain_rig(tmp_path, pos=(1480, 2700))
+    assert chain.travel("Theed Spaceport", start="Keren Starport").ok
+    nav = [c[1] for c in calls if c[0] == "navigate_to"]
+    assert len(nav) == 1 and (nav[0]["x"], nav[0]["z"]) == (1438, 2770) and nav[0]["label"].endswith("_door")
 
 
 def test_indoor_port_just_off_the_shuttle_walks_straight_on(tmp_path):

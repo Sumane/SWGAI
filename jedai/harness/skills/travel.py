@@ -196,7 +196,8 @@ class TravelTo(Skill):
         """Position straight from the HUD (the runner's filter would reject the jump of a journey)."""
         for _ in range(4):
             x, _, z = self.runner.hud.read_coords(self.runner.screen.grab())
-            if x is not None and z is not None and not (x == z and abs(x) > 50):
+            if x is not None and z is not None and not (x == z and abs(x) > 50) \
+                    and max(abs(x), abs(z)) <= 8192:            # no planet goes further than that
                 return float(x), float(z)
             self.sleep(0.4)
         return None
@@ -236,12 +237,17 @@ class TravelTo(Skill):
         # walked approach along z -4713 (34 m, all walked). Aim at the nearest spot within reach
         # of the terminal that the bot has actually stood on; the arrival check stays on the spot.
         stand = self._standing_spot(spot, limit_m)
-        aim, stop = (stand, 1.5) if stand is not None else ((float(spot[0]), float(spot[1])), limit_m)
+        aim, stop = (float(spot[0]), float(spot[1])), limit_m
+        if stand is not None:
+            # 24 Dec 17:41, Keren: 1.5 m from the walked spot was the goal, he was 2 m off after 5
+            # minutes and spent 2 more hopping round it, when anywhere within limit_m will do. This
+            # near the walked spot is that near the real one, whichever side he comes from.
+            aim, stop = stand, max(1.5, limit_m - math.hypot(stand[0] - spot[0], stand[1] - spot[1]) - 1.0)
         if stand is not None:
             print(f"[travel] {why}: aiming at ({stand[0]:.1f},{stand[1]:.1f}), a walked spot "
                   f"{math.hypot(stand[0] - spot[0], stand[1] - spot[1]):.1f} m from it")
         for leg in range(legs):
-            if cmd:
+            if cmd and leg == 0:                        # once: every /waypoint adds a row to the panel
                 try:
                     self.runner.keys.chat(cmd.format(x=int(round(aim[0])), z=int(round(aim[1])), label="route_port"))
                     self.sleep(float(h.get("waypoint_settle_s", 1.5)))
@@ -264,6 +270,41 @@ class TravelTo(Skill):
                 break                                   # not getting closer
             best = d
         return pos, outcome
+
+    def _seed_walks(self, port) -> int:
+        """
+        24 Dec: Keren's and Theed's walks were recorded from a person playing, a point every ~5 m, but
+        the navigator's map of Naboo is empty (the record of walked ground started on Corellia), so D*
+        would explore the hall from scratch. Enter those walks as walked ground, both ways, where he
+        has no record of his own. Only captures: a walk the bot stitched together itself has its bumps
+        and detours in it (Coronet). Returns how many cells were new.
+        """
+        r = self.runner
+        ev, nav = getattr(getattr(r, "planner", None), "evidence", None), getattr(r, "navigator", None)
+        if ev is None or nav is None or "capture" not in str(port.get("recorded", "")):
+            return 0
+        from ...navigation.grid_db import CLEAR
+        new = 0
+        for key in ("to_terminal", "to_board", "to_entrance"):
+            pts = port.get(key) or []
+            for (x0, z0), (x1, z1) in zip(pts, pts[1:]):
+                d = math.hypot(x1 - x0, z1 - z0)
+                if not 0.0 < d <= 12.0:
+                    continue
+                n, prev = max(1, int(math.ceil(d / 0.4))), None
+                for i in range(n + 1):
+                    x, z = x0 + (x1 - x0) * i / n, z0 + (z1 - z0) * i / n
+                    c = nav._node(round(x), round(z))
+                    if prev is not None and c != prev and max(abs(c[0] - prev[0]), abs(c[1] - prev[1])) == 1:
+                        if ev.lived_in(c) <= 0:
+                            new += 1
+                            nav.mark(round(x), round(z), CLEAR)
+                            ev.add_pass(prev, c)
+                            ev.add_pass(c, prev)
+                    prev = c
+        if new:
+            print(f"[travel] entered this port's recorded walks as walked ground: {new} new cells")
+        return new
 
     def _standing_spot(self, spot, limit_m):
         """The centre of the cell within limit_m of spot that the bot has stood in (walked
@@ -396,11 +437,28 @@ class TravelTo(Skill):
         # 16 Nov screenshot: OK is 214 px right of and 94 px below the message's top-left corner
         return int(msg[0] + 214 * sx), int(msg[1] + 94 * sy)
 
+    _left_from = None               # where this trip's boarding began (run())
+
+    def _landed(self, pos, dest) -> bool:
+        """
+        Standing at the destination, wherever the last look thought he was. 24 Dec 17:01, the first
+        flight to Naboo: the screen was still loading when the 6 s were up, so it said "not boarded"
+        and handed on a position in Keren; from there every check for a jump failed, and he spent
+        minutes measuring the distance to Keren's own Ticket Collector.
+        """
+        if pos is None or self._left_from is None:
+            return False
+        return math.hypot(pos[0] - dest["x"], pos[1] - dest["z"]) < 200 and \
+            math.hypot(pos[0] - self._left_from[0], pos[1] - self._left_from[1]) > 300
+
     def _board_once(self, dest, start, tag):
         """One /boardShuttle attempt and the game's verdict. Returns (pos, err): err is None
         once boarded (the position jumped to the destination), 'far_from_the_shuttle' /
         'no_shuttle_nearby' / 'not_boarded' mean still here, and 'no_ticket' /
         'riding_on_a_pet' / 'arrived_elsewhere' are hard stops."""
+        here = self._raw_pos()
+        if self._landed(here, dest):
+            return here, None
         self.runner.keys.chat("/boardShuttle")
         # loading screen, then the HUD comes back somewhere else
         t1 = self.clock()
@@ -414,6 +472,9 @@ class TravelTo(Skill):
             if pos is not None and self.clock() - t1 > 6:
                 break                       # still here: not boarded
         frame, boxes = self._look(tag)
+        here = self._raw_pos()
+        if self._landed(here, dest):            # the loading screen took longer than the look above
+            return here, None
         sel = find_text(boxes, "select destination")
         if sel is not None:
             # more than one ticket for this point: pick ours
@@ -529,6 +590,8 @@ class TravelTo(Skill):
         t0, readings, board_n = self.clock(), [], 0
         while self.clock() - t0 < wait_s:
             pos = self._raw_pos() or pos
+            if self._landed(pos, dest):
+                return pos, None
             got = parse_target(self._target_bar(f"bar{board_n}"))
             if got is None or "ticket" not in got[0]:
                 # target lost or the bar unreadable: re-target from where we stand
@@ -687,11 +750,14 @@ class TravelTo(Skill):
         self.runner.keys.chat("/stopfollow")    # 22 Nov: a crashed run can leave the follow state on
         self.sleep(0.5)
 
+        self._seed_walks(port)
         # 1. to the ticket terminal (8 m) — a recorded spot and walk, or, at an unrecorded
         #    port, drive to the port's own point (the terminal is inside, near it)
         #    21 Nov (Keren): follow whichever recorded walk we stand nearest - the doorway
         #    walk when we came in on foot, the terminal walk when we just got off the shuttle.
-        if port.get("terminal"):
+        if have_ticket and (port.get("board") or port.get("near_pad")):
+            pass                                        # nothing to buy: straight to the shuttle
+        elif port.get("terminal"):
             route = pick_walk(pos, port.get("to_entrance"), port.get("to_terminal"))
             pos, err = self._go_to(pos, port.get("terminal"), route, "terminal", 5.0)
             if err:
@@ -728,6 +794,7 @@ class TravelTo(Skill):
         if not ok:
             self._anomaly("purchase_failed", why=why, **plan)
             return Result("failed", "purchase_failed", {**plan, "why": why, "anomalies": self.anomalies})
+        print("[travel] ticket bought" if not have_ticket else "[travel] going to board")
         # 3. to the shuttle (25 m)
         pos, err = self._go_to(pos, port.get("board"), port.get("to_board"), "board", 12.0)
         if err:
@@ -738,6 +805,7 @@ class TravelTo(Skill):
         #    point: 22 Nov, Coronet. One /boardShuttle where we stand, then the pad's
         #    Ticket Collector droid - the 30 m ring is the fallback)
         wait_s = float(h.get("shuttle_wait_s", 420))
+        self._left_from = pos
         if port.get("board"):
             new, err = self._board(pos, dest, wait_s)
         else:

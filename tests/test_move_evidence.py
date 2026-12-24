@@ -334,3 +334,93 @@ def test_walked_ground_is_not_priced_by_bumps_nearby(tmp_path):
     assert pl._evidence_cost((2, 1), (2, 0)) == pytest.approx(pl.cost_unexplored)   # from the north: no guesses
     assert pl._evidence_cost((0, 5), (1, 5)) == pytest.approx(pl.cost_unexplored)   # far away: nothing
     assert pl._evidence_cost((2, 3), (3, 3)) > pl.cost_unexplored   # unwalked cell by the bumps: still dearer
+
+
+def test_a_new_failure_reprices_everything_its_price_reaches(tmp_path):
+    """24 Dec: region and clearance prices look at failures several cells away, but only the direct
+    neighbours were repriced, so D* kept planning with old prices beside a wall he had just found."""
+    ev = dict(w_fail=30.0, w_pass=60.0, region=6.0, region_r=4, near_fail=20.0, clearance=0.7)
+    pl, db = _planner(tmp_path, **ev)
+    pl.set_goal(*_w((20, 0)))
+    pl.set_start(*_w((0, 0)))
+    pl.initialise()
+    for z in range(-3, 4):                              # a wall across the way, found one bump at a time
+        for _ in range(2):
+            pl.evidence.add_fail((9, z), (10, z))
+            pl.evidence_changed((10, z))
+    inc = pl.get_planned_path(max_steps=60)
+    fresh = DStarLite(db, P, resolution=2, bound_margin_m=120.0)
+    fresh.evidence = pl.evidence
+    fresh.ev.update(ev)
+    fresh.set_goal(*_w((20, 0)))
+    fresh.set_start(*_w((0, 0)))
+    fresh.initialise()
+    new = fresh.get_planned_path(max_steps=60)
+
+    def price(path):
+        n = _nodes(path)
+        return sum(fresh._edge_cost(a, b) for a, b in zip(n, n[1:]))
+    assert price(inc) == pytest.approx(price(new), abs=0.01)
+
+
+def test_he_walks_through_the_middle_of_a_door(tmp_path):
+    """24 Dec, west door: the opening is 6 m wide and every cell of it has been walked, but the route
+    brushed the pillar beside it."""
+    pl, _db = _planner(tmp_path, clearance=0.7, w_fail=30.0, w_pass=60.0, region=6.0, region_r=4)
+    pl.cost_clear = pl.cost_unexplored = 1.0            # as in settings, for walked cells
+    for x in range(-6, 7):                              # walked everywhere on both sides and in the gap
+        for z in range(-6, 7):
+            if x != 0 or -1 <= z <= 1:
+                pl.evidence.add_pass((x - 1, z), (x, z))
+    for z in (-3, -2, 2, 3):                            # the frame either side
+        _fail_into(pl, (0, z), (E, NE, SE), 3)
+    pl.set_goal(*_w((5, 1)))
+    pl.set_start(*_w((-5, 1)))
+    pl.initialise()
+    gap = [z for x, z in _nodes(pl.get_planned_path(max_steps=40)) if x == 0]
+    assert gap == [0]
+
+
+def test_a_step_that_fails_now_beats_old_passes_until_it_works(tmp_path):
+    """24 Dec, west door: three passes on file, so he pressed the same step five times."""
+    pl, db = _planner(tmp_path, w_fail=30.0, w_pass=60.0, w_now=60.0)
+    a, b = (0, 0), (1, 0)
+    for _ in range(3):
+        pl.evidence.add_pass(a, b)
+    cheap, other = pl._edge_cost(a, b), pl._edge_cost((1, 1), b)
+    pl.evidence.add_fail(a, b, sure=True)
+    assert pl._edge_cost(a, b) >= cheap + 60.0
+    assert pl._edge_cost((1, 1), b) == other                    # only that step, not the cell
+    pl.evidence.add_pass(a, b)
+    assert pl._edge_cost(a, b) == cheap                         # it worked: forgotten
+    pl.evidence.add_fail(a, b, sure=True)
+    assert MoveEvidence(db, P, 2).failing_now(a, b) == 0.0      # and never saved as such
+
+
+def test_a_guessed_failure_is_not_held_against_the_step_right_now(tmp_path):
+    """A stop on the run is blamed on a step he may never have pressed against. It counts as evidence,
+    but only a hop's failure adds the "not working right now" surcharge."""
+    pl, _db = _planner(tmp_path, w_now=60.0)
+    a, b = (5, 5), (6, 5)
+    pl.evidence.add_fail(a, b)
+    assert pl.evidence.tally(a, b)[0] == 1.0 and pl.evidence.failing_now(a, b) == 0.0
+    pl.evidence.add_fail(a, b, sure=True)
+    assert pl.evidence.failing_now(a, b) == 1.0
+
+
+def test_a_thin_wall_he_always_walked_past_is_not_tried_cell_by_cell(tmp_path):
+    """24 Dec 17:49, Coronet hall: x = -98, 20 passes along one side of it, 12 along the other, none
+    across. Never tried, so it cost next to nothing, and he poked at one cell of it after another."""
+    pl, db = _planner(tmp_path, between=6.0)
+    ev = pl.evidence
+    for z in range(-8, 8):
+        for _ in range(8):
+            ev.add_pass((-1, z), (-1, z + 1))
+            ev.add_pass((1, z), (1, z + 1))
+    ev2 = MoveEvidence(db, P, 2)                                 # the next run
+    assert ev2.between((0, 0)) == 8.0 and ev2.between((2, 0)) == 0.0
+    before = pl._edge_cost((-1, 0), (0, 0))
+    pl.evidence = ev2
+    assert pl._edge_cost((-1, 0), (0, 0)) == pytest.approx(before + 48.0)
+    ev2.add_pass((-1, 0), (0, 0))                                # he did cross it: ordinary ground
+    assert pl._edge_cost((-1, 0), (0, 0)) < before + 1.0

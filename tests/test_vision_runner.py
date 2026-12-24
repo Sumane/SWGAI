@@ -233,6 +233,61 @@ def test_compass_finds_the_facing_from_the_waypoint_arrow(tmp_path):
     assert 30 < width < 60
 
 
+def test_compass_reads_past_a_misread_arrow(tmp_path):
+    """24 Dec, Keren: 'N sector 7 deg wide'. One wrong reading inside N ended it, 5 looks in 9."""
+    from jedai.perception.hud import Waypoint
+    from jedai.perception.visual_yaw import angle_between
+    world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=180.0)
+    r = _scan_runner(tmp_path, world, 180.0)
+    n = {"N": 0}
+
+    def rows():
+        a = world.arrow()
+        if a == "N":
+            n["N"] += 1
+            if n["N"] == 3:
+                a = "SW"
+        return [Waypoint("route_goto", 50, (0, 0), a)]
+    world.rows = rows
+    h, width = r._compass()
+    assert h is not None, width
+    assert abs(math.degrees(angle_between(h, (math.sin(world.h), math.cos(world.h))))) < 8.0
+
+
+def test_the_arrow_comes_from_the_right_row(tmp_path):
+    """24 Dec 18:05, Coronet: two rows for the terminal, one for the pad, all named route_port."""
+    from jedai.perception.hud import Waypoint
+    world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r.target_name, r.last_valid_dist, r.player = "route_port", 60.0, (-61.0, 28.0, -4700.0)
+    r.navigator.known_target = (-40.5, -4726.5)                             # the pad, 33 m
+    row = lambda d, a: Waypoint("route_port", d, (0, 0), a)
+    world.rows = lambda: [row(60, "SW"), row(60, "SW"), row(33, "N")]
+    assert r.target_status(None)[0] == "N"
+    world.rows = lambda: [row(34, "SW"), row(33, "N")]                      # as far to both: can't tell
+    assert r.target_status(None)[0] is None
+    world.rows = lambda: [row(34, "N"), row(33, "N")]                       # can't tell, but it's the same
+    assert r.target_status(None)[0] == "N"
+    world.rows = lambda: [row(60, "SW"), row(330, "N")]                     # the right one misread
+    assert r.target_status(None)[0] is None
+    world.rows = lambda: [row(330, "N")]                                    # the only one, misread
+    assert r.target_status(None)[0] == "N"
+
+
+def test_a_failed_compass_look_still_counts_its_turn(tmp_path):
+    """24 Dec, Keren: the look failed, he had turned 133 deg, and nobody told the navigator."""
+    from jedai.perception.hud import Waypoint
+    from jedai.perception.visual_yaw import angle_between
+    world = SimWorld(heading_deg=100.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
+    r = _scan_runner(tmp_path, world, 360.0)
+    r.navigator.turn_rate = lambda standing=False: 360.0
+    r.navigator.heading = (math.sin(world.h), math.cos(world.h))
+    world.rows = lambda: [Waypoint("route_goto", 50, (0, 0), "SE")]          # the arrow never moves
+    h, why = r._compass(max_s=0.4)
+    assert h is None
+    assert abs(math.degrees(angle_between(r.navigator.heading, (math.sin(world.h), math.cos(world.h))))) < 12.0
+
+
 def test_scan_maps_all_round_before_moving(tmp_path):
     world = SimWorld(heading_deg=10.0, wp_xz=(0.0, 50.0), pos=(0.0, 0.0), rate_deg_s=360.0)
     r = _scan_runner(tmp_path, world, 360.0)

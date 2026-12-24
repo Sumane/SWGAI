@@ -78,3 +78,12 @@ def _no_real_depth_model(monkeypatch):
         return False
 
     monkeypatch.setattr(depth_model.DepthModel, "load", _off)
+
+
+# The turn check saves this machine's live turn rate and keys. The simulated characters turn at their
+# own rate, so with the live file in reach they were steered with the wrong one: 8 drives failed on
+# Marc's PC and none elsewhere (24 Dec). A test finds nothing, or what it saved itself.
+@pytest.fixture(autouse=True)
+def _no_live_turn_keys(tmp_path, monkeypatch):
+    import jedai.control.keys as keys
+    monkeypatch.setattr(keys, "_turn_keys_file", lambda settings: tmp_path / "turn_keys.json")
