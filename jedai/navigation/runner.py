@@ -12,7 +12,7 @@ import sys
 import time
 
 from ..control.channel import CommandChannel
-from ..control.keys import KeyClient, kill_pressed, load_turn_keys, save_turn_keys
+from ..control.keys import KeyClient, kill_pressed, load_turn_cal, load_turn_keys, save_turn_keys
 from ..perception.depth_columns import column_rays
 from ..perception.depth_model import DepthModel
 from ..perception.screen import Screen
@@ -24,6 +24,21 @@ from .navigator import Navigator
 from .reading_filter import DistanceGate, MotionGate
 from .recorder import RunRecorder
 from .velocity import VelocityTracker
+
+
+def _rate_from_sectors(pts):
+    """Turn rate from [(seconds turned, degrees swept)] read off an 8-position arrow: the middle of
+    the rates whose straight line stays within half a sector of every reading (a least-squares line
+    is twice as far off: the errors are steps, not noise)."""
+    import numpy as np
+    t, v = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
+    guess = float(np.polyfit(t, v, 1)[0])
+    if abs(guess) < 5.0:
+        return guess
+    rates = np.linspace(0.75 * guess, 1.25 * guess, 201)[:, None, None]
+    start = np.linspace(-22.5, 22.5, 46)[None, :, None]
+    over = np.clip(np.abs(rates * t + start - v) - 22.5, 0.0, None).sum(-1).min(1)
+    return float(rates[over <= over.min() + 1e-6].mean())
 
 
 class NavigationRunner:
@@ -40,6 +55,8 @@ class NavigationRunner:
         self.hud = hud
         self.screen = screen or Screen.from_settings(settings)
         self.keys = keys or KeyClient(CommandChannel(settings.path("command_file")), turn_keys=load_turn_keys(settings))
+
+        self._use_turn_rate(load_turn_cal(settings))
 
         self.vehicle_speeds = settings.load_vehicles()
         print(f"   Loaded speed config for: {list(self.vehicle_speeds)}")
@@ -735,64 +752,115 @@ class NavigationRunner:
     # =========================================================================
     _turn_ok = False                # turn_check passed on this runner (once per process is enough)
 
-    def turn_check(self):
-        """Marc, 24 Dec: turn left 90 deg and the waypoint arrow must swing 90 deg to the right
-        (straight ahead -> east). It is read as a change, so he needn't face the waypoint first.
+    def _use_turn_rate(self, cal):
+        """24 Dec: the turn rate belongs to the keys, not to the settings file. The old character's
+        arrows turned the camera at 42 deg/s; the new one's number pad 1 / 3 turn him at about 84,
+        so every "90 deg" was 180. Every skill reads it from settings.nav."""
+        if cal.get("deg_s"):
+            self.cfg["standing_turn_deg_s"] = cal["deg_s"]
+            self.cfg["running_turn_deg_s"] = cal.get("run_deg_s") or cal["deg_s"]
+            if getattr(self, "_yaw", None) is not None:
+                self._yaw.rate = math.radians(cal["deg_s"])
 
-        Which keys turn depends on the character: a new one has the arrows on sidestep and turning
-        on number pad 1 / 3, and in mouse-look mode turn keys can sidestep too (24 Dec: two runs,
-        16 min, 18 false bumps). So try the keys in use, then the other pair, then both again with
-        mouse-look toggled (left ALT). The pair that turns him is kept and saved for every skill.
-        True = turns, False = nothing turns him, None = couldn't tell (no arrow)."""
+    def _steady_arrow(self):
+        """The waypoint arrow as degrees clockwise from ahead: two readings the same, or None."""
         from .compass import ARROW_DEG
+        seen = []
+        for _ in range(6):
+            a, _d, _c = self.target_status(self.screen.grab())
+            if a in ARROW_DEG:
+                if a in seen:
+                    return ARROW_DEG[a]
+                seen.append(a)
+            time.sleep(0.05)
+        return None
+
+    def _measure_turn(self, tap_s=0.5, max_taps=12):
+        """
+        Tap LEFT and follow the waypoint arrow round: (deg/s, metres moved). deg/s is 0 if the arrow
+        doesn't move, None if it can't be read. The arrow only has 8 positions, so one 90 deg turn
+        says little about the rate; a turn and a half of readings gives it to about 3%.
+        """
+        p0, a = self.read_position(), self._steady_arrow()
+        if a is None:
+            return None, 0.0
+        total, pts, moved = 0.0, [(0.0, 0.0)], 0.0
+        for k in range(1, max_taps + 1):
+            self.keys.tap("LEFT", tap_s)
+            time.sleep(0.2)
+            b, p = self._steady_arrow(), self.read_position()
+            if p and p0:
+                moved = math.hypot(p[0] - p0[0], p[1] - p0[1])
+            if moved > 2.5:
+                break                                   # a sidestep, not a turn
+            if b is None:
+                continue
+            total += (b - a + 180.0) % 360.0 - 180.0    # left turn = the arrow goes clockwise
+            a = b
+            pts.append((k * tap_s, total))
+            if abs(total) >= 540.0 or (k >= 5 and total == 0.0):
+                break
+        self._test_taps = k
+        if len(pts) < 3:
+            return (None if moved <= 2.5 else 0.0), moved
+        rate = _rate_from_sectors(pts)
+        return rate, moved
+
+    def turn_check(self):
+        """
+        Marc, 24 Dec: turn left 90 deg and the waypoint arrow must swing 90 deg to the right (straight
+        ahead -> east). It is read as a change, so he needn't face the waypoint first.
+
+        Both the keys and how fast they turn depend on the character's bindings, and in mouse-look
+        mode turn keys can sidestep (24 Dec: two runs, 16 min, 18 false bumps). So if there is a
+        measured rate for the keys in use, make Marc's turn with it. If that's missing or wrong, tap
+        each pair round a full turn to find one that turns him and how fast, then make Marc's turn
+        with that. What works is saved for every skill.
+        True = turns, False = nothing turns him, None = couldn't tell (no arrow).
+        """
         if self._turn_ok or not self.cfg.get("turn_check", True) or self.navigator.mounted:
             return True
-        rate = float(self.cfg.get("standing_turn_deg_s", 42.0))
-        secs = 90.0 / rate
-
-        def arrow():
-            seen = []
-            for _ in range(6):                      # two readings the same, or nothing
-                a, _d, _c = self.target_status(self.screen.grab())
-                if a in ARROW_DEG:
-                    if a in seen:
-                        return a
-                    seen.append(a)
-                time.sleep(0.05)
-            return None
-
-        def turned(names):
-            p0, a0 = self.read_position(), arrow()
-            self.keys.tap("LEFT", secs)
-            time.sleep(0.3)
-            a1, p1 = arrow(), self.read_position()
-            moved = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) if p0 and p1 else None
-            swing = None if a0 is None or a1 is None else (ARROW_DEG[a1] - ARROW_DEG[a0]) % 360
-            self.rec.event("turn_check", before=a0, after=a1, swing_deg=swing, moved=moved, keys=names)
-            print(f"   [turn check] left 90 with {names[0]}: arrow {a0} -> {a1}, "
-                  f"moved {moved if moved is None else round(moved, 1)} m")
-            if swing is None:
-                return None
-            # 8 sectors: a true 90 reads 90, or 45/135 when the arrow sits near a sector edge
-            ok = 45 <= swing <= 135 and (moved is None or moved <= 2.0)
-            if not ok and moved is not None and moved > 2.0:
-                self.keys.tap("RIGHT", secs)        # that was a sidestep: go back where he was
-                time.sleep(0.3)
-            return ok
-
+        can_switch = hasattr(self.keys, "set_turn_keys")
+        base = dict(getattr(self.keys, "turn_keys", None) or {})
+        old = {k: self.cfg.get(k) for k in ("standing_turn_deg_s", "running_turn_deg_s")}
+        now = (base.get("LEFT", str(self.s.keys.get("LEFT", "left"))),
+               base.get("RIGHT", str(self.s.keys.get("RIGHT", "right"))))
         self.keys.stop_movement()
         self.keys.key_up("FORWARD")
         time.sleep(0.3)
-        can_switch = hasattr(self.keys, "set_turn_keys")
-        base = dict(getattr(self.keys, "turn_keys", None) or {})
-        now = (base.get("LEFT", str(self.s.keys.get("LEFT", "left"))),
-               base.get("RIGHT", str(self.s.keys.get("RIGHT", "right"))))
+
+        def left_90(names, rate):
+            p0, a0 = self.read_position(), self._steady_arrow()
+            self.keys.tap("LEFT", 90.0 / rate)
+            time.sleep(0.3)
+            a1, p1 = self._steady_arrow(), self.read_position()
+            moved = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) if p0 and p1 else 0.0
+            swing = None if a0 is None or a1 is None else (a1 - a0) % 360
+            self.rec.event("turn_check", before=a0, after=a1, swing_deg=swing, moved=moved, keys=names, rate=rate)
+            print(f"   [turn check] left 90 with {names[0]} at {rate:.0f} deg/s: the arrow swung {swing}, "
+                  f"moved {moved:.1f} m")
+            # 8 sectors: a true 90 reads 90, or 45/135 when the arrow sits near a sector edge
+            return None if swing is None else 45 <= swing <= 135 and moved <= 2.5
+
+        def done(ok):
+            if getattr(self, "_yaw", None) is not None:
+                self._yaw._pending = 0.0                # those taps were tests, and some didn't turn him
+            self._turn_ok = ok is True
+            return ok
+
+        cal = load_turn_cal(self.s) if can_switch else {}
+        if cal.get("deg_s") and (cal["LEFT"], cal["RIGHT"]) == now:
+            ok = left_90(now, cal["deg_s"])
+            if ok is not False:
+                return done(ok)
         pairs = [now]
         if can_switch:
-            # num4 / num6 turn the camera, which is what the old character's arrows did: he runs
-            # where the camera points. num1 / num3 turn the character (needs Chase Camera on).
-            pairs += [p for p in (("num4", "num6"), ("num1", "num3"), ("left", "right")) if p != now]
-        ok, look = None, False
+            # num4 / num6 turn the camera, what the old character's arrows did (he runs where it
+            # points): 43 deg/s. num1 / num3 turn the character: 345 deg/s, a full circle a second
+            # (turn_test, 24 Dec), too fast to stop on an exact angle. So those come last.
+            pairs += [p for p in (("num4", "num6"), ("left", "right"), ("num1", "num3")) if p != now]
+            if now == ("num1", "num3"):
+                pairs = pairs[1:] + pairs[:1]
         for look in (False, True):
             if look:
                 print("   [turn check] nothing turns him: toggling mouse-look (ALT) and trying again")
@@ -801,24 +869,38 @@ class NavigationRunner:
             for pair in pairs:
                 if can_switch:
                     self.keys.set_turn_keys(*pair)
-                ok = turned(pair)
-                if ok is not False:
-                    break
-            if ok is not False:
-                break
-        if ok is True:
-            self._turn_ok = True
-            if can_switch and pair != now:
-                print(f"   [turn check] {pair[0]} / {pair[1]} turn this character: using them from now on")
-                save_turn_keys(self.s, {"LEFT": pair[0], "RIGHT": pair[1]})
-        else:
-            if look:
-                self.keys.press("ALT")              # it wasn't that: put the mode back
-            if can_switch:
-                self.keys.turn_keys = base
-        if getattr(self, "_yaw", None) is not None:
-            self._yaw._pending = 0.0                # those taps were tests, and some didn't turn him
-        return ok
+                rate, moved = self._measure_turn()
+                self.rec.event("turn_measured", keys=pair, deg_s=rate, moved=moved)
+                print(f"   [turn check] {pair[0]}: "
+                      + ("no arrow" if rate is None else f"{rate:.0f} deg/s, moved {moved:.1f} m"))
+                rate = abs(rate) if rate is not None and abs(rate) > 250 else rate    # half a turn a tap: either way
+                if rate is None:
+                    if look:
+                        self.keys.press("ALT")
+                    if can_switch:
+                        self.keys.turn_keys = base
+                    return done(None)
+                if moved > 2.5:
+                    for _ in range(self._test_taps):    # that was a sidestep: go back where he was
+                        self.keys.tap("RIGHT", 0.5)
+                    time.sleep(0.3)
+                    continue
+                if rate < 15.0:
+                    continue
+                self._use_turn_rate({"deg_s": rate})
+                if left_90(pair, rate) is False:        # Marc's turn, with the rate just measured
+                    continue
+                print(f"   [turn check] {pair[0]} / {pair[1]} turn this character at {rate:.0f} deg/s: "
+                      "using that from now on")
+                if can_switch:
+                    save_turn_keys(self.s, {"LEFT": pair[0], "RIGHT": pair[1]}, deg_s=rate)
+                    self._use_turn_rate(load_turn_cal(self.s))
+                return done(True)
+        self.keys.press("ALT")                          # it wasn't that: put the mode back
+        if can_switch:
+            self.keys.turn_keys = base
+        self.cfg.update({k: v for k, v in old.items() if v is not None})
+        return done(False)
 
     def hard_align(self, direction="N", timeout=10.0):
         """Turn right until the waypoint arrow reads `direction`."""
@@ -1017,6 +1099,7 @@ class NavigationRunner:
         # per-run fields: the harness calls navigate() many times on one runner
         self._end_reason = "stopped"
         self._turn_dead = False
+        self._hopping = False
         self._approaching = False
         self._approach_best, self._approach_t, self._approach_off_until = 1e9, 0.0, 0.0
         self.min_dist_seen = self.last_valid_dist = target["distance"]
@@ -1073,7 +1156,13 @@ class NavigationRunner:
                 gap = float(self._scan_cfg().get("min_gap_m", 8.0))
                 if self._scan_cfg().get("at_start", True) and not (
                         p0 is not None and any(math.hypot(p0[0] - q[0], p0[1] - q[1]) < gap for q in self._scans)):
-                    self._scan("start")
+                    if self._route_walked(p0, start=True) and self._heading_by_edge():
+                        print("[vision] the route starts on ground he has walked: no scan needed")
+                        self._scans.append((float(p0[0]), float(p0[1])))
+                    else:
+                        self._scan("start")
+        if self.navigator.heading is None:
+            self._heading_by_edge()
         self.keys.key_down("FORWARD")
 
         try:
@@ -1094,6 +1183,19 @@ class NavigationRunner:
         return result
 
     _end_reason = "stopped"
+    _hopping = False                # the last step was a hop: FORWARD is up
+
+    def _settle_position(self):
+        """After letting go of FORWARD: wait until the coordinates stop changing (they run behind)."""
+        c, t0, last, same = self.cfg, time.time(), None, 0
+        time.sleep(float(c.get("hop_settle_s", 0.2)))
+        while time.time() - t0 < float(c.get("hop_settle_max_s", 0.9)) and same < 2:
+            p = self.read_position()
+            same = same + 1 if p is not None and p == last else 1 if p is not None else 0
+            last = p
+            time.sleep(0.05)
+        return time.time() - t0
+
     _turn_dead = False              # a scan found that the turn keys don't turn the view
     _stop_override = None
     _dismount_spot = None
@@ -1303,6 +1405,10 @@ class NavigationRunner:
         try:
             return self._scan_once(why, pos)
         finally:
+            try:                                    # standing still on purpose isn't being stuck
+                self.navigator.note_idle(time.time() - t0 + 0.6)
+            except Exception:  # noqa: BLE001
+                pass
             if getattr(self, "_np_t", None) is not None:
                 self._np_t += time.time() - t0
 
@@ -1617,6 +1723,60 @@ class NavigationRunner:
         except Exception:  # noqa: BLE001
             return True
 
+    def _route_walked(self, pos, start=False) -> bool:
+        """
+        Is the next skip_walked_m of D*'s route ground he has walked before? Then a scan can't
+        change anything: scans never price walked cells. (24 Dec, 14:02 run: six scans of 10-36 s,
+        all on ground he had crossed on 2 Dec, in a 251 s trip.)
+        """
+        m, ev, nav = float(self._scan_cfg().get("skip_walked_m", 12.0)), self.planner.evidence, self.navigator
+        if m <= 0 or ev is None or pos is None or not self.cfg.get("hop_mode", True):
+            return False
+        try:
+            if start and not self.planner_active and nav.known_target is not None:
+                nav.observe_target((pos[0], pos[1]), math.hypot(nav.known_target[0] - pos[0],
+                                                                nav.known_target[1] - pos[1]))
+            if not self.planner_active:
+                return False
+            path = self.planner.get_planned_path(max_steps=int(m / float(self.db.res)) + 1)[1:]
+            return len(path) >= 1 and all(ev.lived_in(nav._node(*q)) > 0 for q in path)
+        except Exception as e:  # noqa: BLE001 - then he just looks
+            print(f"[vision] route check failed ({type(e).__name__}: {e})")
+            return False
+
+    def _heading_by_edge(self) -> bool:
+        """
+        Which way does he face? Turn left in small steps until the waypoint arrow jumps to its next
+        position: at that moment the target is exactly on the line between two sectors, 22.5 deg
+        past the old one. Good to ~5 deg in about 2 s (a start scan takes 10-36 s).
+        """
+        nav, pos = self.navigator, self.read_position()
+        if nav.known_target is None or pos is None or self.mounted:
+            return False
+        dx, dz = nav.known_target[0] - pos[0], nav.known_target[1] - pos[1]
+        if math.hypot(dx, dz) < 12.0:
+            return False
+        a, step = self._steady_arrow(), 5.0
+        if a is None:
+            return False
+        for _ in range(14):
+            self.keys.tap("LEFT", step / nav.turn_rate(standing=True))
+            time.sleep(0.1)
+            b = self._steady_arrow()
+            if b is None:
+                return False
+            if b != a:
+                if (b - a) % 360 != 45:
+                    return False                        # jumped: a misread, or it isn't turning like it should
+                rel = a + 22.5 + step / 2.0
+                f = math.atan2(dz, dx) - int(self.cfg.get("right_turn_sign", -1)) * math.radians(rel)
+                nav._seed_heading((math.cos(f), math.sin(f)))
+                nav._hvar = 5.0 ** 2
+                nav._anchor(pos)
+                self.rec.event("heading_by_edge", pos=pos, arrow=b, heading=nav.heading)
+                return True
+        return False
+
     def _look_then_move(self, pos) -> bool:
         """
         Marc, 28 Nov: "scan, plan a course, move to its visual limit, scan again, repeat. I don't
@@ -1638,6 +1798,8 @@ class NavigationRunner:
         tried = getattr(self, "_leash_try", None)
         if tried is not None and math.hypot(p[0] - tried[0], p[1] - tried[1]) < 3.0:
             return False                                # a scan just failed here: walk on a bit first
+        if self._route_walked(p):
+            return False
         why = None
         g = getattr(nav, "_goal_xy", None)
         near_goal = g is not None and math.hypot(g[0] - p[0], g[1] - p[1]) <= float(c.get("skip_near_goal_m", 10.0))
@@ -2121,6 +2283,8 @@ class NavigationRunner:
                 self._approaching = False
                 k.key_down("FORWARD")
                 nav.hold_stuck(2.0)
+            if straight and nav.known_target is not None and c.get("hop_mode", True):
+                straight = False        # 24 Dec: D* knows the spot and can hop to it; the arrow is +-22 deg
             if (not self.mounted and approach and stop < dist <= approach and straight
                     and now >= self._approach_off_until):
                 self._approaching = True
@@ -2128,7 +2292,8 @@ class NavigationRunner:
                 nav.hold_stuck(4.0)                 # stepping, not stuck
                 if arrow and arrow != "N":
                     deg = {"NE": 45, "E": 90, "SE": 135, "S": 180, "SW": 135, "W": 90, "NW": 45}.get(arrow, 45)
-                    rate = self.turn_rate_deg_s or c.get("turn_rate_deg_s", 100.0)
+                    rate = nav.turn_rate(standing=True)     # FORWARD is up (24 Dec: used the running
+                    #                                         rate, 100, so 72 deg came out as 30)
                     k.tap("RIGHT" if arrow in ("NE", "E", "SE", "S") else "LEFT", 0.8 * deg / rate)
                 else:
                     k.tap("FORWARD", max(0.3, min(1.5, 0.7 * (dist - stop / 2) / max(self.max_speed, 1))))
@@ -2143,6 +2308,14 @@ class NavigationRunner:
             if dist <= stop:
                 nav.hold_stuck(3.0)                 # there, counting readings: not stuck
                 self.close_read_count += 1
+                if not self.mounted and c.get("stand_to_arrive", True):
+                    # 24 Dec: FORWARD stayed down while it counted verify_readings, so on foot it ran
+                    # 10 m past the goal, came back, and ran past again
+                    k.key_up("FORWARD")
+                    self._hopping = True
+                    if self.close_read_count < c["verify_readings"]:
+                        time.sleep(c["loop_interval"])
+                        continue
                 if dist <= creep:
                     k.key_up("FORWARD")
                     k.tap("FORWARD", duration=c["creep_pulse_on"])
@@ -2215,18 +2388,37 @@ class NavigationRunner:
                 self._maybe_scan_on_stuck(pos)
                 result = nav.do_recal(pos)
                 if result is True:
+                    if nav.hops() and nav._escape is None:
+                        self._hopping = True        # it faces the new way: the next look says how far
+                        continue
                     k.key_down("FORWARD")
                 elif result is False:
                     k.key_up("FORWARD")
                     self.explore_sweep()
                     k.key_down("FORWARD")
+            elif steer in ("PIVOT", "HOP") and nav.hops() and not self._hopping:
+                # 24 Dec: he was running, so the position read is 1-2 m behind him. Stop, let it
+                # settle and decide from where he really is.
+                k.key_up("FORWARD")
+                nav.cancel_hop()
+                self._hopping = True
+                nav.note_idle(self._settle_position())
+                continue
             elif steer == "PIVOT":
                 nav.pivot(nav.pivot_side)
                 k.key_down("FORWARD")
-            elif steer == -1:
-                k.tap("LEFT", nav.turn_tap_secs())
-            elif steer == 1:
-                k.tap("RIGHT", nav.turn_tap_secs())
+            elif steer == "HOP":                        # 24 Dec: turn, run exactly that far, look again
+                if nav.hop_turn:
+                    nav.pivot(nav.hop_turn)
+                k.tap("FORWARD", nav.hop_secs)
+                self._settle_position()
+            elif steer in (-1, 1):
+                secs = nav.turn_tap_secs()
+                k.tap("LEFT" if steer < 0 else "RIGHT", secs)
+                nav.note_turn(steer, secs)
+            if self._hopping and steer in (-1, 0, 1):
+                k.key_down("FORWARD")                   # out in the open again: run
+            self._hopping = steer == "HOP"
 
             print("\r" + self.status_line(arrow, dist, spd, spd_pct, px, pz), end="", flush=True)
             time.sleep(c["loop_interval"])

@@ -146,6 +146,32 @@ navigation:
   turn_grace_every_s: 4.0       #   at most this often, so turning against a real wall is still caught
   turn_rate_deg_s: 100.0        # how fast LEFT/RIGHT turn (scan_turn_time 0.9 s x 4 steps ~ 360°)
   standing_turn_deg_s: 42      # turning on the spot is slower (16 Nov: 3.6 s of turning = ~150 deg)
+  running_turn_deg_s: 42       # on foot, turning while running. 24 Dec: 100 was assumed since October; the 2 Dec
+                                #   walk pictures (106 pairs) and HUD tracks (95% under 45) say ~42
+  heading_dead_reckon: true     # 24 Dec: turn taps count at once, the track corrects them (was: the track only)
+  hop_mode: true                # 24 Dec, on foot: next point closer than hop_below_m = stop, turn to face it, run
+  hop_below_m: 8                #   exactly that far, look again. Straight for longer than that = run, correcting
+  run_turn_deg: 20              #   on the way up to this far off the nose (more: stop and turn)
+  hop_max_s: 1.5
+  hop_speed_m_s: 5.1            #   running, measured 24 Dec (tools/turn_test.py circles; --hops)
+  hop_lost_s: 0.2               #   seconds after pressing FORWARD before he moves: a first guess, it learns from its hops
+  hop_settle_s: 0.2             # after a hop: this long, then until two readings agree ...
+  hop_settle_max_s: 0.9         #   ... at most this long (the HUD runs behind)
+  hop_back_s: 0.35              # after a bump: a short step back (the old 0.7 s from the 4th bump at one spot)
+  hop_look_m: 14                # look this far along the route for the furthest point in a straight line
+  stand_to_arrive: true         # on foot, stand still while counting verify_readings at the goal
+  pivot_by_reach: true          # 24 Dec: stop and turn on the spot when the next point lies inside the circle it can
+  reach_min_deg: 30             #   run (5.4 m/s at 42 deg/s = 7.4 m radius) and is at least this far off the nose.
+  reach_slack: 1.0              #   Before, it swung past, came round again (orbiting) or cut into the door frame
+  pivot_every_s: 3.0            # at most one turn on the spot this often (circling and bumps excepted)
+  drive_clock: true             # 24 Dec: judge "stuck" on time really spent driving. Of 71 stucks on 2 Dec, 42 came
+  turn_settle_s: 0.6            #   with under 2 of the last 6 s driven (turning, scanning) and 8 while running in a
+  stall_s: 1.8                  #   circle; all were saved as walls. stopped = the same whole-metre position for this
+  stall_m: 1.2                  #   long while driving (0.6 m/s uphill still changes it every 1.7 s), or within
+  stall_dead_s: 1.0             #   ... or this long when it stopped dead from a run on level ground (= a bump)
+  stall_near_s: 3.5             #   stall_m for this long
+  circle_pace: 0.45             # covering no ground at this share of full speed or more = circling: turn, mark nothing
+  circle_max: 3                 #   this often within 10 m in a minute: treat it as an obstacle after all
   turn_check: true              # 24 Dec (Marc): before a run, turn left 90 and the waypoint arrow must swing 90 right;
                                 #   if not, tap ALT (mouse-look makes LEFT/RIGHT sidestep) and check once more
   unstick_back_secs: 1.0        # stuck: reverse this long,
@@ -396,6 +422,8 @@ vision:
                                 #   (+7 to +9 each), so a long hold turns ~42.9 deg/s, not 42 (taps keep 42)
     step_mode: true             # Marc 28 Nov: look, then move. On a leash from the last scan: stop and scan
     step_m: 16                  #   again after step_m, or when D*'s next edge_ahead_m runs into ground no
+    skip_walked_m: 12           # 24 Dec: no scan while the next 12 m of the route is ground he has walked (scans
+                                #   never price walked cells). 0 = off
     skip_near_goal_m: 10        #   (no step scan this close to the goal, 2 Dec)
     edge_ahead_m: 4             #   scan has seen. Only still scans map (map_while_moving false): the
     map_while_moving: false     #   walking heading is the noisy visual turn.

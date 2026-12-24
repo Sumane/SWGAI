@@ -97,6 +97,11 @@ class Navigator:
         # Stop debounce
         self._stop_ticks = 0
         self._pos_hist = deque()
+        # 24 Dec: seconds spent actually driving (see _drive_tick), and where it was at each tick
+        self._drive_clock = 0.0
+        self._idle = 0.0
+        self._drive = deque()              # (driving seconds, pos, height)
+        self._circled = deque(maxlen=20)   # (time, pos) of every "going round in circles"
         # Recalibration
         self._recal_candidates = []
         self._recal_visited = set()
@@ -257,26 +262,114 @@ class Navigator:
     # Heading
     # ------------------------------------------------------------------
     def update_heading(self, pos, during_clean_movement=True):
+        """
+        The way it faces, from the turn keys, the HUD track (whole metres) and the arrow.
+
+        24 Dec: it used to be the direction of the last 3 m and nothing else. Turn taps didn't count
+        until it had moved, so against a wall every tap put it 8 deg further out (4, 12, 20 ... 68),
+        after a tap on the run it was half a turn behind, and every turn on the spot started the 3 m
+        again, so a row of short steps never corrected it (31 deg out in the simulator).
+
+        Now every turn counts at once (note_turn, pivot), every step adds to where it should be by
+        now (_reckon), and every 6 m or so the track says how far the heading was off: the direction
+        of the real displacement against the predicted one, however crooked the way. Weighted like a
+        Kalman filter: _hvar is how unsure the heading is (deg^2), whole-metre positions make a
+        stretch of d metres good to 23/d deg. One odd stretch (sliding along a wall) is not believed.
+        """
         if pos is None:
             return
-        if self._prev_pos is not None:
-            dx = pos[0] - self._prev_pos[0]
-            dz = pos[1] - self._prev_pos[1]
-            d = math.hypot(dx, dz)
+        if self._prev_pos is None:
+            self._anchor(pos)
+            return
+        dx, dz = pos[0] - self._prev_pos[0], pos[1] - self._prev_pos[1]
+        d = math.hypot(dx, dz)
+        if not self.cfg.get("heading_dead_reckon", True) or self.heading is None or self.mounted:
             # FIX: coordinates are whole metres, so a 1 m move only gives the
             # heading to the nearest 45°. Wait for a few metres.
-            if d >= float(self.cfg.get("heading_min_move_m", 3.0)) and during_clean_movement:
-                h = (dx / d, dz / d)
-                self._heading_buffer.append(h)
+            if d < float(self.cfg.get("heading_min_move_m", 3.0)) or not during_clean_movement:
+                return
+            h = (dx / d, dz / d)
+            self._heading_buffer.append(h)
+            self.heading, self._hvar = h, (23.0 / d) ** 2 + 9.0
+            self._anchor(pos)
+            return
+        self._reckon_run()
+        if d > self._way:                               # he got further than the keys account for
+            self._reckon(d - self._way)
+        px, pz = self._pred
+        pd = math.hypot(px, pz)
+        if self._way < 6.0 or not during_clean_movement:
+            return
+        if min(d, pd) < 3.0:
+            if self._way >= 15.0:
+                self._anchor(pos)                       # round and round on one spot: start again
+            return
+        off = math.degrees(math.atan2(px * dz - pz * dx, px * dx + pz * dz))
+        r = (23.0 / min(d, pd)) ** 2 + 9.0
+        if d < 0.6 * pd:
+            r += 25.0 ** 2                              # got less far than it should: slid, or slow ground
+        self._hvar += 2.0
+        if off * off > 6.0 * (self._hvar + r):          # doesn't fit. Next time it's believed more
+            again = self._odd is not None and abs((off - self._odd + 180.0) % 360.0 - 180.0) < 30.0
+            self._odd = off
+            if not again:
+                self._hvar += 15.0 ** 2
+                self._anchor(pos)
+                return
+            self._hvar = 1e4                            # twice the same: the heading was wrong
+        self._odd = None
+        k = self._hvar / (self._hvar + r)
+        self.heading = self._rot(self.heading, k * off)
+        self._hvar *= 1.0 - k
+        self._heading_buffer.append(self.heading)
+        self._anchor(pos)
+
+    _odd = None                      # how far off the last stretch was, if it wasn't believed
+    _hvar = 100.0                    # how unsure the heading is, deg^2
+    _pred = (0.0, 0.0)               # where it should be since _prev_pos, by the keys
+    _way = 0.0                       # metres of steps in that
+
+    def _anchor(self, pos):
+        self._prev_pos, self._pred, self._way = pos, (0.0, 0.0), 0.0
+
+    def _reckon(self, metres):
+        """It went this far the way it faces."""
+        if self.heading is not None and metres > 0:
+            self._pred = (self._pred[0] + metres * self.heading[0], self._pred[1] + metres * self.heading[1])
+            self._way += metres
+
+    def _reckon_run(self):
+        """The steps since the last look: a hop's own length, or FORWARD held that long."""
+        now, speed = time.time(), self.hop_speed()
+        if self._driven is not None:                    # a hop, after its turn on the spot
+            self._reckon(speed * self._driven)
+        elif self._drive_last is not None and 0.0 < now - self._drive_last <= 10.0:
+            secs = max(0.0, now - self._drive_last - self._idle)
+            deg, tap = self._tap
+            tap = min(tap, secs)
+            if tap > 0 and self.heading is not None:    # while turning it faced half-way, on average
+                h, self.heading = self.heading, self._rot(self.heading, -deg / 2.0)
+                self._reckon(speed * tap)
                 self.heading = h
-                self._prev_pos = pos
-        else:
-            self._prev_pos = pos
+            self._reckon(speed * (secs - tap))
+        self._tap = (0.0, 0.0)
+
+    _tap = (0.0, 0.0)                # (degrees the heading was rotated, seconds) of the last tap on the run
+
+    def note_turn(self, side, secs, standing=False):
+        """The runner tapped LEFT (-1) / RIGHT (+1) for secs."""
+        if not self.cfg.get("heading_dead_reckon", True) or not side or secs <= 0 or self.heading is None:
+            return
+        deg = int(self.cfg.get("right_turn_sign", -1)) * side * self.turn_rate(standing) * secs
+        self.heading = self._rot(self.heading, deg)
+        if not standing:
+            self._tap = (deg, secs)
+        self._hvar += (0.05 * deg) ** 2
 
     def _seed_heading(self, h, times=3):
         for _ in range(times):
             self._heading_buffer.append(h)
-        self.heading = h
+        self.heading, self._hvar = h, 8.0 ** 2
 
     def heading_stable(self):
         """True if the last 3+ heading samples agree within 15 degrees."""
@@ -518,6 +611,152 @@ class Navigator:
             return True
         return self.heading[0] * (dx / mag) + self.heading[1] * (dz / mag) > 0.94
 
+    def turn_rate(self, standing: bool) -> float:
+        """How fast LEFT / RIGHT turn right now, deg/s. 24 Dec audit: turn_rate_deg_s (100) was
+        used for everything but pivots, and on foot it is wrong: the 2 Dec walk pictures and the
+        HUD track both say ~42 deg/s running, the same as standing. So every correction came out
+        2.4x too small, and turns "of 45 deg" after a bump were 19."""
+        c = self.cfg
+        if self.mounted:
+            return float(getattr(self.r, "turn_rate_deg_s", None) or c.get("turn_rate_deg_s", 100.0))
+        if standing:
+            return float(c.get("standing_turn_deg_s", 42.0))
+        return float(c.get("running_turn_deg_s", c.get("standing_turn_deg_s", 42.0)))
+
+    def turning_circle_m(self) -> float:
+        """Radius of the tightest circle it can run: speed / turn rate (5.4 m/s at 42 deg/s = 7.4 m)."""
+        speed = float(getattr(self.r, "max_speed", 0) or 5.4)
+        return speed / math.radians(max(1.0, self.turn_rate(standing=False)))
+
+    def _out_of_reach(self, pos, wp) -> bool:
+        """
+        True when wp can't be reached by turning while running: it lies inside the turning circle,
+        so the bot would swing past it and come round again (the orbiting of 28 Nov - 2 Dec), or cut
+        into whatever is beside it. A point d away and a deg off the nose needs a circle of radius
+        d / (2 sin a). Needs at least reach_min_deg, so heading noise (whole-metre positions)
+        doesn't make it stop and turn all the time.
+        """
+        if self.mounted or not self.cfg.get("pivot_by_reach", True) or pos is None or wp is None:
+            return False
+        a = self.steer_angle_deg
+        if a < float(self.cfg.get("reach_min_deg", 30.0)):
+            return False
+        if a >= 90.0:
+            return True
+        d = math.hypot(wp[0] - pos[0], wp[1] - pos[1])
+        return d / (2.0 * math.sin(math.radians(a))) < float(self.cfg.get("reach_slack", 1.0)) * self.turning_circle_m()
+
+    def hops(self, pos=None) -> bool:
+        """Close work on foot: turn on the spot, run exactly as far as the next point, look again."""
+        return bool(self.cfg.get("hop_mode", True)) and not self.mounted \
+            and getattr(self, "heading", None) is not None and getattr(self.r, "planner_active", False)
+
+    hop_secs, hop_turn = 0.0, 0
+    _hop = None                      # (from, metres asked for) of the hop just made
+
+    def _hop_or_run(self, pos, wp):
+        """
+        24 Dec. A tick takes 0.4-1.5 s, 2-8 m at a run, and a running turn needs a 15 m wide circle:
+        near a corner or a door it was past the point before the next look. Marc's way indoors: stop,
+        turn to face it, go exactly that far, look again. In the open (the route is straight for
+        hop_below_m or more) it runs and corrects on the way, as before.
+        """
+        c = self.cfg
+        turn = self.steer_toward(pos, wp[0], wp[1])
+        a, d = self.steer_angle_deg, math.hypot(wp[0] - pos[0], wp[1] - pos[1])
+        if d < 0.5:
+            return 0
+        dx, dz = wp[0] - pos[0], wp[1] - pos[1]
+        side = turn or (1 if self._turn_cross(dx, dz) >= 0 else -1)
+        if d >= float(c.get("hop_below_m", 8.0)):
+            if a <= float(c.get("run_turn_deg", 20.0)):
+                return turn
+            self.pivot_side = side
+            return "PIVOT"
+        # how far off the nose is good enough: half a metre to the side at the far end
+        tol = max(5.0, min(15.0, math.degrees(math.atan2(0.5, d))))
+        self.hop_turn = side if a > tol else 0
+        v, lost = self.hop_speed(), self.hop_lost() + self._hop_more
+        self.hop_secs = max(0.12, min(float(c.get("hop_max_s", 1.5)), d / v + lost))
+        self._hop = (pos, self.hop_secs)
+        self._driven = max(0.0, self.hop_secs - lost)   # (_reckon_run and the driving clock count this)
+        return "HOP"
+
+    _hop_lost = None                 # learned: seconds of a hop in which he doesn't move yet
+    _hop_more = 0.0                  # pushed longer because the last hop didn't move him at all
+
+    def hop_speed(self):
+        return float(self.cfg.get("hop_speed_m_s", 5.1))
+
+    def hop_lost(self):
+        return self._hop_lost if self._hop_lost is not None else float(self.cfg.get("hop_lost_s", 0.2))
+
+    _driven = None                   # seconds he really moved since the last tick (hops)
+
+    def cancel_hop(self):
+        """The runner stops first and looks again (the reading lags 1-2 m behind a running character)."""
+        self._hop = self._driven = None
+
+    _hops = ()                       # [(from, unit direction, metres asked for)] of hops in a row one way
+
+    def _hop_fell_short(self, pos):
+        """
+        Asked for so many metres, got under half: something was in the way. Whole-metre positions are
+        up to 0.7 m out at each end, so it takes 2 m asked for to tell; shorter hops the same way add
+        up (24 Dec, simulator: it hopped 1 m into a wall 14 times, each too short to judge).
+
+        Every hop that did move him also says how long he takes to get going (hop_lost): with 0.25 s
+        of that unaccounted for, the simulator called 302 of 310 hops a bump. A hop that didn't move
+        him at all is repeated a little longer before it counts for much.
+        """
+        hop, self._hop = self._hop, None
+        if hop is None or pos is None:
+            self._hops, self._hop_more = (), 0.0
+            return False
+        start, secs = hop
+        v, lost = self.hop_speed(), self.hop_lost()
+        got, want = math.hypot(pos[0] - start[0], pos[1] - start[1]), v * (secs - lost)
+        if want >= 1.0 and got >= max(1.0, 0.4 * want):
+            self._hop_lost = max(0.0, min(0.6, lost + 0.15 * (secs - got / v - lost)))
+        self._hop_more = min(0.3, self._hop_more + 0.1) if got < 0.5 else 0.0
+        self._note_slide(start, pos, want)
+        sure = v * max(0.0, secs - lost - 0.1)          # it should have gone this far at the very least
+        way = self.heading or (0.0, 0.0)
+        row = [h for h in self._hops if h[1][0] * way[0] + h[1][1] * way[1] > 0.8]
+        row = (row if len(row) == len(self._hops) else []) + [(start, way, sure)]
+        for k in range(len(row) - 1, -1, -1):           # the last hop, the last two, ...
+            asked = sum(h[2] for h in row[k:])
+            if asked >= 2.0:
+                if math.hypot(pos[0] - row[k][0][0], pos[1] - row[k][0][1]) <= 0.5 * asked - 0.3:
+                    self._hops, self._hop_more = (), 0.0
+                    return True
+                break
+        self._hops = row[-6:]
+        return False
+
+    def _note_slide(self, start, pos, want):
+        """
+        Pushed against something at an angle he slides along it: he moves, so it isn't a stop, but
+        the part of the hop that is missing points straight into the wall (24 Dec, simulator: he
+        slid 2 m south aiming south-east, then 2 m north aiming north-east, for six minutes, and
+        nothing was learned). That is a failed move in that direction, from every cell along it.
+        """
+        if want < 2.0 or self.heading is None or self._evidence() is None:
+            return False
+        gx, gz = pos[0] - start[0], pos[1] - start[1]
+        got = math.hypot(gx, gz)
+        mx, mz = want * self.heading[0] - gx, want * self.heading[1] - gz
+        miss = math.hypot(mx, mz)
+        if got < 1.0 or miss < 0.5 * want + 0.3 or abs(mx * gx + mz * gz) > 0.6 * miss * got:
+            return False                        # there, or stopped dead (= a bump), or only came up short
+        ux, uz = mx / miss, mz / miss
+        n = max(1, int(round(got)))
+        for i in range(1, n + 1):
+            at = (start[0] + gx * i / n, start[1] + gz * i / n)
+            self._record_fail(at[0] + 1.5 * ux, at[1] + 1.5 * uz, BLOCKED if i == n else SUSPECT, at)
+        self._ev("slide", pos=pos, into=(round(ux, 2), round(uz, 2)), metres=round(got, 1))
+        return True
+
     def turn_tap_secs(self):
         """
         How long to hold LEFT/RIGHT this tick: proportional to how far off we are.
@@ -525,7 +764,7 @@ class Navigator:
         5°/s. At 16 m/s that is a 180 m turning circle, and in the simulator the
         bot orbited the waypoint 100 m out for six minutes.
         """
-        rate = float(getattr(self.r, "turn_rate_deg_s", None) or self.cfg.get("turn_rate_deg_s", 100.0))
+        rate = self.turn_rate(standing=False)
         gain = float(self.cfg.get("steer_gain", 0.6))   # < 1: don't overshoot with coordinate lag
         return max(0.1, min(float(self.cfg.get("steer_max_tap_secs", 0.8)),
                             gain * self.steer_angle_deg / rate))
@@ -543,6 +782,8 @@ class Navigator:
         # Look at least 1.5 ticks of travel ahead.
         speed = float(getattr(self.r, "max_speed", 0) or 0)
         n = max(n, int(math.ceil(1.5 * speed * self._tick_dt / self.cell)))
+        if self.hops():
+            n = max(n, int(math.ceil(float(self.cfg.get("hop_look_m", 14.0)) / self.cell)))
         path = self.r.planner.get_planned_path(max_steps=n + 1)
         if len(path) > 1:
             # FIX (in-game): aiming straight at a point 3+ cells along the path
@@ -621,17 +862,18 @@ class Navigator:
         """Turn on the spot (FORWARD released) by angle_deg (default: how far off D* is)."""
         c, keys = self.cfg, self.r.keys
         angle = self.steer_angle_deg if angle_deg is None else angle_deg
-        rate = float(getattr(self.r, "turn_rate_deg_s", None) or c.get("turn_rate_deg_s", 100.0))
-        if not self.mounted:
-            # 16 Nov: on foot, turning on the spot is ~42 deg/s, not the 100 of turning while
-            # running (measured in the find skill). At 100, every "turn 30 deg" after a bump
-            # came out as about 12, and the bot walked back into the same wall.
-            rate = float(c.get("standing_turn_deg_s", rate))
+        # 16 Nov: on foot, turning on the spot is ~42 deg/s. At 100, every "turn 30 deg" after a
+        # bump came out as about 12, and the bot walked back into the same wall.
+        rate = self.turn_rate(standing=True)
         keys.key_up("FORWARD")
         keys.tap("RIGHT" if side > 0 else "LEFT", angle / rate)
+        self.note_idle(angle / rate + float(c.get("turn_settle_s", 0.6)))
         if self.heading is not None:            # dead-reckon; movement corrects it
+            var = self._hvar
             self._seed_heading(self._rot(self.heading, side * int(c.get("right_turn_sign", -1)) * angle))
-        self._prev_pos = None
+            self._hvar = var + (0.05 * angle) ** 2
+        if self.mounted or not c.get("heading_dead_reckon", True):
+            self._prev_pos = None
         self._behind_turn = 0
         # Not resetting the stop/grind detection here: pivoting every tick
         # against a wall hid the fact that it was stuck (simulator).
@@ -640,7 +882,8 @@ class Navigator:
         # Speed is a rolling average, so it was still ~0 from standing and turning, and "just
         # turned" was filed as a bump on open floor. Give it time to get moving; at most once per
         # turn_grace_every_s, so turning again and again against a real wall is still caught.
-        grace = float(c.get("turn_grace_s", 1.5))
+        # 24 Dec: with the driving clock the turn itself no longer counts, so no grace is needed.
+        grace = 0.0 if c.get("drive_clock", True) else float(c.get("turn_grace_s", 1.5))
         if grace > 0 and time.time() - self._last_grace_t >= float(c.get("turn_grace_every_s", 4.0)):
             self._last_grace_t = time.time()
             self.hold_stuck(grace)
@@ -991,6 +1234,7 @@ class Navigator:
                 pos[0] - self._track[-1][0], pos[1] - self._track[-1][1]) >= 2.0):
             self._track.append(pos)
         if self.state == self.MOVING:
+            self._heading_from_arrow(pos, arrow)
             self.update_heading(pos, during_clean_movement=True)
             self._check_heading_against_arrow(pos, arrow)
 
@@ -1016,7 +1260,23 @@ class Navigator:
                 self._on_slow_ground(pos, now, *slow)
             elif self._slow_since is not None and now - self._slow_since > 1.0:
                 self._slow_since = None
-            if not held:
+            if self.cfg.get("drive_clock", True):
+                verdict = self._drive_tick(pos, now, held)
+                if slow is not None:
+                    self._drive.clear()
+                    verdict = None
+                if verdict == "circling":
+                    turn = self._break_circle(pos, now)
+                    if turn:
+                        return turn
+                    verdict = "grinding"            # it keeps happening here: treat it as an obstacle
+                if verdict == "grinding":
+                    print("\n[NAV] Moving but getting nowhere (grinding along a wall?)")
+                    self._mark_grind_wall(self._grind_track, getattr(self, "_grind_track_t", None))
+                if verdict is not None:
+                    self._stuck_why = verdict
+                    return self._enter_recal(pos)
+            elif not held:
                 # the runner let go of FORWARD itself (stepping in the last metres, counting
                 # arrival readings): slow isn't a bump, so nothing gets marked (Marc, 16 Nov)
                 self._stop_ticks = 0
@@ -1031,7 +1291,7 @@ class Navigator:
                     return self._enter_recal(pos)
             else:
                 self._stop_ticks = 0
-            if held and slow is None and self._grinding(pos):
+            if not self.cfg.get("drive_clock", True) and held and slow is None and self._grinding(pos):
                 print("\n[NAV] Moving but getting nowhere (grinding along a wall?)")
                 self._mark_grind_wall(self._grind_track, getattr(self, "_grind_track_t", None))
                 return self._enter_recal(pos)
@@ -1059,11 +1319,15 @@ class Navigator:
                 wp = self.lookahead_waypoint()
                 if wp is not None:
                     self.steer_by, self.last_waypoint = "D*", wp
+                    if self.hops(pos):
+                        return self._hop_or_run(pos, wp)
                     turn = self.steer_toward(pos, wp[0], wp[1])
                     # FIX (in-game "big circles"): turning round while running
                     # takes a 40 m loop at 2 s per tick. Stop and turn on the spot.
-                    if turn and self.steer_angle_deg >= float(self.cfg.get("pivot_deg", 100.0)) \
-                            and time.time() - self._last_pivot_t > 3.0:
+                    # 24 Dec: or when the point is inside its turning circle: it can't run there.
+                    if turn and (self.steer_angle_deg >= float(self.cfg.get("pivot_deg", 100.0))
+                                 or self._out_of_reach(pos, wp)) \
+                            and time.time() - self._last_pivot_t > float(self.cfg.get("pivot_every_s", 3.0)):
                         self.pivot_side = turn
                         return "PIVOT"
                     return turn
@@ -1103,6 +1367,19 @@ class Navigator:
         if rec is not None:
             rec.event(kind, **fields)
     _heading_warned = 0.0
+    _arrow_off = 0
+
+    def _heading_from_arrow(self, pos, arrow):
+        """24 Dec: no heading yet, but the target is known: the arrow gives the facing to 22 deg.
+        Without this the first heading came from running 3 m blind, often along a wall."""
+        if (self.heading is None and self.known_target is not None and pos is not None and arrow in ARROW_DEG
+                and not self.mounted and self.cfg.get("heading_dead_reckon", True)):
+            dx, dz = self.known_target[0] - pos[0], self.known_target[1] - pos[1]
+            if math.hypot(dx, dz) >= 5.0:
+                f = math.atan2(dz, dx) - int(self.cfg.get("right_turn_sign", -1)) * math.radians(ARROW_DEG[arrow])
+                self._seed_heading((math.cos(f), math.sin(f)))
+                self._hvar = 13.0 ** 2
+                self._anchor(pos)
 
     def _check_heading_against_arrow(self, pos, arrow):
         """
@@ -1124,6 +1401,21 @@ class Navigator:
         facing = bearing - sign * math.radians(ARROW_DEG[arrow])
         cur = math.atan2(self.heading[1], self.heading[0])
         err = (cur - facing + math.pi) % (2 * math.pi) - math.pi
+        if self.cfg.get("heading_dead_reckon", True) and not self.mounted and self.known_target is not None:
+            # 24 Dec: the target is known, so the arrow's sector is a hard limit: go to its edge, not
+            # its middle. (35 deg of slack and a jump to the middle before.)
+            slack = 22.5 + 4.0 + math.degrees(1.0 / max(1.0, math.hypot(self.target_wx - pos[0], self.target_wz - pos[1])))
+            e = math.degrees(err)
+            if abs(e) > slack:
+                self._arrow_off += 1
+                if self._arrow_off >= 2:                # two looks in a row: not a misread arrow
+                    self._ev("heading_clamped", pos=pos, arrow=arrow, err_deg=round(e))
+                    self.heading = self._rot(self.heading, -(abs(e) - 22.5) * (1 if e > 0 else -1))
+                    self._hvar = 10.0 ** 2
+                    self._anchor(pos)
+            else:
+                self._arrow_off = 0
+            return
         # The arrow pins the facing to its 45° sector (±22.5°) plus slack
         if abs(err) > math.radians(float(self.cfg.get("arrow_heading_tolerance_deg", 35.0))):
             # (Also normal while sliding along a wall: moving sideways, facing the wall.)
@@ -1134,6 +1426,153 @@ class Navigator:
             self._ev("heading_override", pos=pos, arrow=arrow, was=self.heading,
                      now=(math.cos(facing), math.sin(facing)), err_deg=abs(math.degrees(err)))
             self._seed_heading((math.cos(facing), math.sin(facing)))
+
+    # ------------------------------------------------------------------
+    # Is it stuck? Judged on the time it was really driving (24 Dec)
+    # ------------------------------------------------------------------
+    _stuck_why = None
+
+    def note_idle(self, secs):
+        """It stood still on purpose for this long (a turn on the spot, a scan)."""
+        self._idle += max(0.0, float(secs))
+
+    def _drive_tick(self, pos, now, held):
+        """
+        None, or why it isn't getting anywhere: "stopped", "grinding" or "circling".
+
+        24 Dec audit of the 2 Dec runs: of 71 stucks, 42 came when it had driven for under 2 of the
+        last 6 s (the rest was turning on the spot or scanning), 8 while it ran freely in a small
+        circle, and about 16 against something. Every one was saved as a wall. The old rules looked
+        at wall-clock time and at a speed averaged over 5 ticks of whole-metre positions.
+
+        Here a clock runs only while FORWARD is held and it isn't turning on the spot:
+          stopped   the position hasn't changed for stall_s of driving, or it is still within
+                    stall_m after stall_near_s; a change of height buys more time
+          grinding  under grind_min_m covered in grind_window_s of driving, slowly
+          circling  the same, but at a good pace: nothing is in the way, it can't turn tight enough
+        """
+        c = self.cfg
+        dt = now - self._drive_last if self._drive_last is not None else 0.0
+        self._drive_last = now
+        idle = min(self._idle, max(dt, 0.0))
+        self._idle = max(0.0, self._idle - dt) if dt > 0 else self._idle
+        if self._driven is not None:                            # a hop: FORWARD was down this long
+            idle, self._idle, self._driven = max(0.0, dt - self._driven), 0.0, None
+        if not held or not 0.0 <= dt <= 10.0:
+            self._drive.clear()
+            return None
+        self._drive_clock += dt - idle
+        if pos is None:
+            return None
+        if self._hop_fell_short(pos):
+            self._drive.clear()
+            return "stopped"
+        t, h = self._drive_clock, self._height()
+        d = self._drive
+        d.append((t, pos, h, now))
+        win = float(c.get("grind_window_s", 6.0))
+        while len(d) > 2 and t - d[1][0] >= win:
+            d.popleft()
+
+        # 1. stopped: the very same whole-metre position for stall_s of driving (at 0.6 m/s, the
+        # slowest walk uphill, it changes every 1.7 s), or not stall_m away in stall_near_s (pressed
+        # against something, the reading can flicker between two metres).
+        for reach, need in ((0.5, self._stall_need(d)),
+                            (float(c.get("stall_m", 1.2)), float(c.get("stall_near_s", 3.5)))):
+            k = 0
+            for i in range(len(d) - 1, -1, -1):
+                if math.hypot(d[i][1][0] - pos[0], d[i][1][1] - pos[1]) >= reach:
+                    k = i + 1
+                    break
+            still = t - d[k][0]
+            if still < need:
+                continue
+            hs = [e[2] for e in list(d)[k:] if e[2] is not None]
+            climbing = len(hs) >= 2 and max(hs) - min(hs) >= 1.0
+            if not (climbing and still < 2.0 * need):
+                d.clear()
+                return "stopped"
+
+        # 2. covering no ground
+        if t - d[0][0] < 0.8 * win:
+            return None
+        span = max(math.hypot(e[1][0] - d[0][1][0], e[1][1] - d[0][1][1]) for e in d)
+        if span >= float(c.get("grind_min_m", 8.0)):
+            return None
+        if self._steady_short_progress(d):
+            return None                                         # slow ground: _slow_progress decides
+        path = sum(math.hypot(b[1][0] - a[1][0], b[1][1] - a[1][1]) for a, b in zip(d, list(d)[1:]))
+        pace = path / max(t - d[0][0], 1e-6)
+        self._grind_track = [e[1] for e in d]
+        self._grind_track_t = [e[3] for e in d]
+        d.clear()
+        top = float(getattr(self.r, "max_speed", 0) or 5.4)
+        return "circling" if pace >= float(c.get("circle_pace", 0.45)) * top else "grinding"
+
+    def _stall_need(self, d):
+        """
+        Seconds without a new position that mean contact. Usually stall_s, long enough for the slowest
+        walk uphill. But stopping dead from a run on level ground is a bump: in the 2 Dec recordings
+        the position of a running character never froze for 0.4 s with nothing there. A hill slows him
+        down too, but then the height has been changing.
+        """
+        c = self.cfg
+        need, quick = float(c.get("stall_s", 1.8)), float(c.get("stall_dead_s", 1.0))
+        k = len(d) - 1
+        while k > 0 and math.hypot(d[k - 1][1][0] - d[-1][1][0], d[k - 1][1][1] - d[-1][1][1]) < 0.5:
+            k -= 1
+        before = [e for e in d if d[k][0] - 1.5 <= e[0] <= d[k][0]]
+        if len(before) < 2 or before[-1][0] - before[0][0] < 0.3:
+            return need
+        pace = math.hypot(before[-1][1][0] - before[0][1][0],
+                          before[-1][1][1] - before[0][1][1]) / (before[-1][0] - before[0][0])
+        hs = [e[2] for e in d if e[2] is not None]
+        level = len(hs) >= 2 and max(hs) - min(hs) < 1.0
+        top = float(getattr(self.r, "max_speed", 0) or 5.4)
+        return min(need, quick) if level and pace >= 0.6 * top else need
+
+    _drive_last = None
+    _idle = _drive_clock = 0.0
+
+    def _steady_short_progress(self, d):
+        """Slow, but in a straight line and the way it means to go: flat mud, a gentle slope, a walk
+        downhill. The old rule called that a wall after 5.5 s (only climbs were let off)."""
+        st = self._slow_cfg()
+        if not st.get("enabled", True):
+            return False
+        (x0, z0), (x1, z1) = d[0][1], d[-1][1]
+        net = math.hypot(x1 - x0, z1 - z0)
+        path = sum(math.hypot(b[1][0] - a[1][0], b[1][1] - a[1][1]) for a, b in zip(d, list(d)[1:]))
+        if net < float(st.get("min_progress_m", 2.0)) or net < float(st.get("flat_efficiency", 0.7)) * path:
+            return False
+        goal = self.last_waypoint or ((self.target_wx, self.target_wz) if self.target_wx is not None else None)
+        if goal is None:
+            return False
+        gx, gz = goal[0] - x0, goal[1] - z0
+        gn = math.hypot(gx, gz)
+        return gn > 1.0 and ((x1 - x0) * gx + (z1 - z0) * gz) / (net * gn) >= math.cos(
+            math.radians(float(st.get("align_deg", 40.0))))
+
+    def _break_circle(self, pos, now):
+        """Running freely but going round and round: stop and turn on the spot to face the next point.
+        Nothing is marked: it touched nothing. Again and again in one place: give up on that (0)."""
+        self._circled.append((now, pos))
+        here = [1 for t, p in self._circled if now - t <= 60.0 and pos is not None
+                and math.hypot(p[0] - pos[0], p[1] - pos[1]) <= 10.0]
+        print(f"\n[NAV] Going round in circles ({len(here)}x here): stopping to turn")
+        self._ev("circling", pos=pos, times=len(here), heading=self.heading, off_deg=self.steer_angle_deg)
+        if len(here) >= int(self.cfg.get("circle_max", 3)):
+            self._circled.clear()
+            return 0
+        wp = self.lookahead_waypoint() if self.r.planner_active else self.last_waypoint
+        if wp is None or self.heading is None or pos is None:
+            return 0
+        self.last_waypoint = wp
+        turn = self.steer_toward(pos, wp[0], wp[1])
+        if not turn:
+            return 0
+        self.pivot_side = turn
+        return "PIVOT"
 
     _no_stuck_until = 0.0
 
@@ -1348,7 +1787,11 @@ class Navigator:
 
     def _enter_recal(self, pos):
         print("\n[NAV] Stopped — entering RECALIBRATING")
-        self._ev("stuck", pos=pos, heading=self.heading, arrow=self._last_arrow, mounted=self.mounted)
+        self._ev("stuck", pos=pos, heading=self.heading, arrow=self._last_arrow, mounted=self.mounted,
+                 why=self._stuck_why)
+        self._stuck_why = self._hop = self._driven = None
+        self._hops, self._hop_more = (), 0.0
+        self._drive.clear()
         self.state = self.RECALIBRATING
         # Stuck before D* had a goal: give it the best estimate we have, so the
         # recalibration and D* can plan round the obstacle towards it.
@@ -1431,7 +1874,7 @@ class Navigator:
         if self.r.planner_active and self.heading is not None and pos is not None:
             return self._unstick_towards_plan(pos, n)
         angle = min(45.0 * (1 + n // 2), 135.0)      # widen the turn if it keeps happening
-        turn_rate = float(getattr(self.r, "turn_rate_deg_s", None) or c.get("turn_rate_deg_s", 100.0))
+        turn_rate = self.turn_rate(standing=True)
         back_s = float(c.get("unstick_back_secs", 1.0))
         go_s = float(c.get("unstick_forward_secs", 2.0))
         print(f"\n[UNSTICK] back {back_s:.1f}s, turn {'RIGHT' if side > 0 else 'LEFT'} "
@@ -1467,6 +1910,7 @@ class Navigator:
                             "target": (end[0] + self.heading[0] * 60, end[1] + self.heading[1] * 60)}
         self.state = self.MOVING
         self._pos_hist = deque()
+        self._drive.clear()
         self._stop_ticks = 0
         self._prev_pos = end
         if self.r.planner_active and end is not None:
@@ -1492,7 +1936,7 @@ class Navigator:
         # "right" in screen terms is a rotation by sign*90 in X/Z
         along = self._rot(into, side * sign * 90.0)
         desired = self._rot(into, side * sign * float(c.get("follow_angle_deg", 60.0)))
-        turn_rate = float(getattr(self.r, "turn_rate_deg_s", None) or c.get("turn_rate_deg_s", 100.0))
+        turn_rate = self.turn_rate(standing=True)
         print(f"\n[FOLLOW] Following the wall to the {'RIGHT' if side > 0 else 'LEFT'} "
               f"(stuck {n + 1}x here)")
         self._ev("follow", pos=pos, side="RIGHT" if side > 0 else "LEFT", into=into, times_here=n + 1)
@@ -1509,6 +1953,7 @@ class Navigator:
                         "target": (here[0] + desired[0] * 60, here[1] + desired[1] * 60), "last": here}
         self.state = self.MOVING
         self._pos_hist = deque()
+        self._drive.clear()
         self._stop_ticks = 0
         self._prev_pos = here
         return True
@@ -1820,6 +2265,7 @@ class Navigator:
                                       c["stuck_radius_m"])), maxlen=200)
         self.state = self.MOVING
         self._pos_hist = deque()
+        self._drive.clear()
         self._stop_ticks = 0
         self._prev_pos = self.r.read_position() or pos   # after reversing, not before
         return True
@@ -1833,7 +2279,8 @@ class Navigator:
         c, keys = self.cfg, self.r.keys
         keys.stop_movement()
         keys.key_up("FORWARD")
-        keys.key_down("BACK"); time.sleep(float(c.get("unstick_back_secs", 1.0)) * 0.7); keys.key_up("BACK")
+        back = float(c.get("hop_back_s", 0.35)) if self.hops() and n < 3 else float(c.get("unstick_back_secs", 1.0)) * 0.7
+        keys.key_down("BACK"); time.sleep(back); keys.key_up("BACK")
         here = self.r.read_position() or pos
         if self.r.planner_active:
             self.r.planner.update_start(here[0], here[1])
@@ -1849,7 +2296,7 @@ class Navigator:
               f"to D*'s new route (stuck {n + 1}x here)")
         self._ev("unstick", pos=here, side="RIGHT" if turn > 0 else "LEFT", angle=angle, times_here=n + 1)
         self.pivot(turn, angle)
-        self._prev_pos = here
+        self._anchor(here)
         self.state = self.MOVING
         return True
 

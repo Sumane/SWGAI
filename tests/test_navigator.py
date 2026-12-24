@@ -133,6 +133,7 @@ def test_goal_moves_when_estimate_improves(nav):
     pos = _observe_drive(nav, target, (0, 0), (1.0, 0.0), 100)
     first = nav._goal_xy
     assert first is not None
+    nav.pivot(-1, 90.0)                                     # (24 Dec: turns count as they're made)
     _observe_drive(nav, target, pos, (0.0, 1.0), 60)        # sideways: better geometry
     assert math.hypot(nav._goal_xy[0] - target[0], nav._goal_xy[1] - target[1]) < 30
     assert nav.r.planner.has_path()
@@ -157,11 +158,18 @@ def test_recal_candidates_skip_blocked(nav):
     assert all((c[1], c[2]) != (7.5, 2.5) for c in cands)
 
 
-def test_tick_arrow_fallback_and_stop_debounce(nav):
+def test_tick_arrow_fallback_and_stop(nav, monkeypatch):
+    t = [1000.0]
+    monkeypatch.setattr("jedai.navigation.navigator.time.time", lambda: t[0])
     assert nav.tick((0, 0), 1.0, "NW", 100) == -1
     assert nav.tick((0, 0), 1.0, "E", 100) == 1
-    results = [nav.tick((0, 0), 0.0, "N", 100) for _ in range(CFG["stop_debounce"])]
-    assert results[-1] == "STOP"
+    results = []
+    for _ in range(12):                      # FORWARD held, never leaves the spot
+        t[0] += 0.3
+        results.append(nav.tick((0, 0), 0.0, "N", 100))
+        if results[-1] == "STOP":
+            break
+    assert results[-1] == "STOP" and 1.8 <= t[0] - 1000.0 <= 2.4
     assert nav.tick((0, 0), 0.0, "N", 100) == "RECAL"
 
 
@@ -177,10 +185,12 @@ def test_tick_steers_by_bearing_when_the_arrow_never_comes(nav):
     # target 90 deg off the heading: must steer, and keep the same side across wobbles
     nav.known_target = (0.0, 200.0)
     nav.heading = (1.0, 0.0)
-    side = nav.tick((0, 0), 1.0, None, 200)
+    # (24 Dec: 90 deg off on foot = turn on the spot, it can't be reached on the run)
+    assert nav.tick((0, 0), 1.0, None, 200) == "PIVOT"
+    side = nav.pivot_side
     assert side in (-1, 1)
     nav.known_target = (0.5, 200.0)         # a metre of wobble: same side
-    assert nav.tick((0, 0), 1.0, None, 200) == side
+    assert nav.tick((0, 0), 1.0, None, 200) == "PIVOT" and nav.pivot_side == side
     # nothing known (and no active D* goal from the known_target phase): the old
     # behaviour stands (drive straight)
     nav.known_target = None
@@ -218,7 +228,8 @@ def test_unstick_backs_off_turns_and_goes(nav, monkeypatch):
     assert nav.do_recal((0, 0)) is True and nav.state == Navigator.MOVING
     names = [n for n, _ in nav.r.keys.log]
     assert names.index("key_down") < names.index("tap")          # back off before turning
-    assert ("tap", ("RIGHT", 0.45)) in nav.r.keys.log            # 45° at 100°/s
+    tap = next(a for n, a in nav.r.keys.log if n == "tap")
+    assert tap == ("RIGHT", pytest.approx(45 / 42))              # 45° standing still: 42°/s, not 100
     assert nav.heading == pytest.approx((0.0, -1.0))             # measured from the move
 
 

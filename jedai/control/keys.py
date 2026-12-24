@@ -29,21 +29,38 @@ def _turn_keys_file(settings):
     return settings.path("harness_dir") / "turn_keys.json"
 
 
-def load_turn_keys(settings) -> dict:
-    """{"LEFT": name, "RIGHT": name} that the turn check last found to turn the character, or {}
-    (= whatever settings `keys` says). Per machine, not in git."""
+def load_turn_cal(settings) -> dict:
+    """What the turn check last measured on this machine (not in git), or {}:
+    {"LEFT": name, "RIGHT": name, "deg_s": turning on the spot, "run_deg_s": while running}."""
     try:
         data = json.loads(_turn_keys_file(settings).read_text())
-        return {k: str(data[k]) for k in ("LEFT", "RIGHT")}
+        out = {k: str(data[k]) for k in ("LEFT", "RIGHT")}
+        for k in ("deg_s", "run_deg_s"):
+            if data.get(k) is not None and 10.0 <= float(data[k]) <= 400.0:
+                out[k] = float(data[k])
+        return out
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
 
-def save_turn_keys(settings, keys: dict):
+def load_turn_keys(settings) -> dict:
+    """{"LEFT": name, "RIGHT": name} that the turn check last found to turn the character, or {}
+    (= whatever settings `keys` says)."""
+    return {k: v for k, v in load_turn_cal(settings).items() if k in ("LEFT", "RIGHT")}
+
+
+def save_turn_keys(settings, keys: dict, **rates):
+    """keys {"LEFT", "RIGHT"} plus deg_s= / run_deg_s=. A rate that isn't given is kept, if it was
+    measured with the same keys."""
+    old = load_turn_cal(settings)
+    data = {k: keys[k] for k in ("LEFT", "RIGHT")}
+    if all(old.get(k) == v for k, v in data.items()):
+        data = {**old, **data}
+    data.update({k: round(float(v), 1) for k, v in rates.items() if v is not None})
     try:
         f = _turn_keys_file(settings)
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps(keys))
+        f.write_text(json.dumps(data))
     except OSError as e:
         print(f"[keys] turn keys not saved: {e}")
 

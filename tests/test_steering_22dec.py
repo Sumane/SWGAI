@@ -54,6 +54,7 @@ def test_a_turn_gets_grace_but_turning_again_and_again_does_not(tmp_path, monkey
     monkeypatch.setattr(nav_mod.time, "time", lambda: t[0])
     keys = types.SimpleNamespace(key_up=lambda k: None, tap=lambda k, d: None)
     n.r.keys, n.r.turn_rate_deg_s, n.heading = keys, 100.0, None
+    n.cfg = {**n.cfg, "drive_clock": False}                  # the driving clock (24 Dec) replaces the grace
     n._ev = lambda *a, **k: None
     n.pivot(1, 90)
     assert n._no_stuck_until == 101.5

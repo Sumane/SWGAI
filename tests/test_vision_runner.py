@@ -500,35 +500,51 @@ class Client(SimKeys):
             self.looking = not self.looking
 
 
-def _turn_runner(tmp_path, monkeypatch, facing, **client):
+def _turn_runner(tmp_path, monkeypatch, facing, rate=42.0, **client):
     monkeypatch.setattr("jedai.navigation.runner.time.sleep", lambda s: None)
-    world = SimWorld(heading_deg=facing, wp_xz=(0.0, 400.0), pos=(0.0, 0.0), rate_deg_s=42.0)
+    world = SimWorld(heading_deg=facing, wp_xz=(0.0, 400.0), pos=(0.0, 0.0), rate_deg_s=rate)
     r = _scan_runner(tmp_path, world, 42.0)
     r.s.raw["paths"]["harness_dir"] = str(tmp_path / "harness")
     r.keys = Client(world, **client)
     r.target_status = lambda frame: (world.arrow(), 400, (0, 0))
-    r.cfg["standing_turn_deg_s"] = 42.0
+    r.cfg["standing_turn_deg_s"] = r.cfg["running_turn_deg_s"] = 42.0
     r.mounted = False
     return r, world
 
 
 @pytest.mark.parametrize("facing", [0.0, 20.0, 100.0, 205.0, 340.0])
-@pytest.mark.parametrize("pair,looking,alts", [
-    (("left", "right"), False, 0),                 # the old character
-    (("num1", "num3"), False, 0),                  # 24 Dec: a new one, arrows sidestep
-    (("left", "right"), True, 1),                  # mouse-look
-    (("num1", "num3"), True, 1)])                  # both
-def test_turn_check_finds_the_keys_that_turn_him(tmp_path, monkeypatch, facing, pair, looking, alts):
-    """Marc, 24 Dec: left 90 must swing the waypoint arrow 90 to the right, from any facing."""
-    from jedai.control.keys import load_turn_keys
-    r, world = _turn_runner(tmp_path, monkeypatch, facing, turning_pair=pair, looking=looking)
+@pytest.mark.parametrize("pair,looking,alts,rate", [
+    (("left", "right"), False, 0, 42.0),           # the old character
+    (("num1", "num3"), False, 0, 84.0),            # 24 Dec: a new one, arrows sidestep, twice as fast
+    (("num4", "num6"), False, 0, 42.0),            # its camera keys
+    (("left", "right"), True, 1, 30.0),            # mouse-look
+    (("num1", "num3"), True, 1, 130.0)])           # both
+def test_turn_check_finds_the_keys_and_the_rate(tmp_path, monkeypatch, facing, pair, looking, alts, rate):
+    """Marc, 24 Dec: left 90 must swing the waypoint arrow 90 to the right, from any facing. And
+    "90 deg" needs the rate of these keys: num1 at the old 42 deg/s turned him 180."""
+    from jedai.control.keys import load_turn_cal
+    r, world = _turn_runner(tmp_path, monkeypatch, facing, rate, turning_pair=pair, looking=looking)
     assert r.turn_check() is True
     assert r.keys.alts == alts and r.keys.looking is False
     assert abs(world.pos[0]) < 0.01                # every sidestep was walked back
-    if pair == ("num1", "num3"):
-        assert load_turn_keys(r.s) == {"LEFT": "num1", "RIGHT": "num3"}    # for the other skills
+    cal = load_turn_cal(r.s)                       # for the other skills
+    assert (cal["LEFT"], cal["RIGHT"]) == pair
+    assert cal["deg_s"] == pytest.approx(rate, rel=0.12)
+    assert r.cfg["standing_turn_deg_s"] == r.cfg["running_turn_deg_s"] == cal["deg_s"]
     before = world.h
     assert r.turn_check() is True and world.h == before                    # once per process
+    r._turn_ok = False                             # the next process only makes Marc's turn
+    assert r.turn_check() is True
+    assert math.degrees(before - world.h) == pytest.approx(90, abs=12)
+
+
+def test_turn_check_measures_again_when_the_saved_rate_is_wrong(tmp_path, monkeypatch):
+    from jedai.control.keys import load_turn_cal, save_turn_keys
+    r, _w = _turn_runner(tmp_path, monkeypatch, 10.0, 84.0, turning_pair=("num1", "num3"))
+    save_turn_keys(r.s, {"LEFT": "num1", "RIGHT": "num3"}, deg_s=42.0)
+    r.keys.set_turn_keys("num1", "num3")
+    assert r.turn_check() is True
+    assert load_turn_cal(r.s)["deg_s"] == pytest.approx(84.0, rel=0.12)
 
 
 def test_turn_check_gives_up_and_leaves_things_as_they_were(tmp_path, monkeypatch):
@@ -536,10 +552,38 @@ def test_turn_check_gives_up_and_leaves_things_as_they_were(tmp_path, monkeypatc
     r, _world = _turn_runner(tmp_path, monkeypatch, 0.0, turning_pair=("q", "e"))
     assert r.turn_check() is False
     assert r.keys.alts == 2 and r.keys.looking is False and r.keys.turn_keys == {}
-    assert load_turn_keys(r.s) == {}
+    assert load_turn_keys(r.s) == {} and r.cfg["standing_turn_deg_s"] == 42.0
 
 
 def test_turn_check_without_an_arrow_does_not_block_the_run(tmp_path, monkeypatch):
     r, _world = _turn_runner(tmp_path, monkeypatch, 0.0)
     r.target_status = lambda frame: (None, None, None)
     assert r.turn_check() is None and r.keys.alts == 0 and r.keys.turn_keys == {}
+
+
+@pytest.mark.parametrize("facing", [0.0, 37.0, 80.0, 151.0, 222.0, 300.0, 359.0])
+@pytest.mark.parametrize("pos", [(0.0, 0.0), (120.0, 330.0)])
+def test_heading_by_edge(tmp_path, monkeypatch, facing, pos):
+    """24 Dec: 5 deg at a time until the arrow jumps says which way he faces, without a scan."""
+    r, world = _turn_runner(tmp_path, monkeypatch, facing)
+    world.pos = pos
+    r.navigator.known_target = (0.0, 400.0)
+    assert r._heading_by_edge() is True
+    h = math.degrees(math.atan2(r.navigator.heading[0], r.navigator.heading[1]))     # clockwise from north
+    assert abs((h - math.degrees(world.h) + 180) % 360 - 180) <= 4.0
+
+
+def test_no_scans_on_ground_he_has_walked(tmp_path, monkeypatch):
+    r, _world = _turn_runner(tmp_path, monkeypatch, 0.0)
+    walked = {(0, z) for z in range(0, 30)}
+
+    class Ev:
+        def lived_in(self, n):
+            return 3.0 if n in walked else 0.0
+    path = [(0.5, z + 0.5) for z in range(0, 13)]
+    r.planner.evidence, r.planner_active = Ev(), True
+    monkeypatch.setattr(r.planner, "get_planned_path", lambda max_steps=0: path[:max_steps + 1])
+    monkeypatch.setattr(r.navigator, "_node", lambda x, z: (int(x), int(z)))
+    assert r._route_walked((0.0, 0.0)) is True
+    walked.discard((0, 9))
+    assert r._route_walked((0.0, 0.0)) is False                 # one cell he doesn't know: look
