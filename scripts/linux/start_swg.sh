@@ -32,10 +32,16 @@ trap cleanup EXIT
 # into the Xorg branch and wine died with no display). Fall back to the
 # wayland socket in the runtime dir.
 SESSION_TYPE="${XDG_SESSION_TYPE:-}"
-if [[ -z "$SESSION_TYPE" ]]; then
+# Over SSH it is "tty", not empty (24 Dec: started from Termius, the game opened on the
+# normal desktop and :2 never came up), so anything but wayland/x11 gets the same check.
+if [[ "$SESSION_TYPE" != "wayland" && "$SESSION_TYPE" != "x11" ]]; then
     rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     for s in "$rt"/wayland-*; do
-        [[ -S "$s" ]] && SESSION_TYPE=wayland && break
+        if [[ -S "$s" ]]; then
+            SESSION_TYPE=wayland
+            export XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-${s##*/}}"
+            break
+        fi
     done
 fi
 if [[ "$SESSION_TYPE" == "wayland" ]]; then
