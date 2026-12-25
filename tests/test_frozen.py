@@ -8,7 +8,7 @@ from test_chain_resume import _loop_rig, _paid
 from test_simulated_drive import Clock, SimHud, SimKeys, SimScreen, World
 
 from jedai.config import load_settings
-from jedai.harness.skill import Result
+from jedai.harness.skill import Result, Skill
 from jedai.harness.skills import boot as boot_mod
 from jedai.navigation import navigator as nav_mod
 from jedai.navigation import runner as runner_mod
@@ -151,3 +151,46 @@ def test_a_client_that_wont_come_back_ends_the_run(tmp_path):
                                run=lambda state, **a: Result("failed", "timeout")))
     res = chain.deliver_many(3)
     assert not res.ok and res.reason == "game_crashed" and res.data["tries"] == 1
+
+
+def _deaf_rig(tmp_path, looks, boot=Result("ok")):
+    title = "Inheritance Notification"
+    chain, calls, state = _loop_rig(tmp_path, [Result("ok", "picked_up"), _paid(90)], held=(title,))
+    chain.escalate = lambda *a, **k: None
+    boots, left = [], list(looks)
+    chain.registry.register(NS(name="boot", preconditions=lambda *a, **k: None, runner=NS(screen=None),
+                               run=lambda state, **a: boots.append(a) or boot))
+
+    class Clean(Skill):
+        name = "clean_waypoints"
+        runner = NS(keys=NS(tap=lambda *a, **k: None))
+
+        def run(self, state, **a):
+            return left.pop(0) if left else Result("ok", "", {})
+    chain.registry._skills["clean_waypoints"] = Clean()
+    return chain, boots, left
+
+
+def test_a_game_that_takes_no_clicks_is_started_afresh(tmp_path, monkeypatch):
+    """25 Dec 07:09 and 09:51: the picture went on, but the datapad took no click and no key, until a new start."""
+    monkeypatch.setattr("jedai.harness.chain.time.sleep", lambda s: None)
+    deaf = Result("failed", "anomaly", {"anomalies": ["could_not_close"]})
+    chain, boots, left = _deaf_rig(tmp_path, [deaf, deaf])
+    res = chain.clean_waypoints("start of the run")
+    assert res.ok and boots == [{"restart": True}] and not left
+
+
+def test_one_bad_look_or_another_failure_is_no_reason_to_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr("jedai.harness.chain.time.sleep", lambda s: None)
+    deaf = Result("failed", "anomaly", {"anomalies": ["could_not_close"]})
+    other = Result("failed", "anomaly", {"anomalies": ["confirm_mismatch"]})
+    chain, boots, left = _deaf_rig(tmp_path, [deaf, other, deaf])
+    assert chain.clean_waypoints("start of the run").ok and boots == []
+
+
+def test_a_restart_closes_our_game_first(monkeypatch, tmp_path):
+    pids, killed = [42], []
+    sk, launched = _boot(monkeypatch, tmp_path, [WORLD] * 9, pids)
+    monkeypatch.setattr("os.kill", lambda pid, sig: (killed.append(pid), pids.clear()))
+    monkeypatch.setattr("jedai.perception.mouse_mode.ensure_pointer_mode", lambda *a: True)
+    assert sk.run(NS(), restart=True).ok and killed == [42] and launched == [1]

@@ -685,8 +685,9 @@ class Navigator:
         """
         if pos is None or dist is None:
             return False
+        panel, self.panel_dist = self.panel_dist, None
         if self.known_target is not None and self.known_by_estimate and not self.dist_reckoned:
-            self._check_known_estimate(pos, dist)
+            self._check_known_estimate(pos, dist if panel is None else panel)
         if self.known_target is not None:
             # real coordinates given (wiki knowledge): no estimating needed
             if not self.r.planner_active or self._goal_xy != self.known_target:
@@ -741,6 +742,7 @@ class Navigator:
     # 25 Dec: this tick's distance was worked out from where he takes the target to be (the panel couldn't be read).
     # Such distances were taken as readings: they agreed perfectly with a place that was 33 m wrong.
     dist_reckoned = False
+    panel_dist = None               # what the panel itself was read as this tick
 
     def _estimate_is_known(self, e=None) -> bool:
         lim, e = float(self.cfg.get("estimate_known_m", 0.0)), e or self.estimator

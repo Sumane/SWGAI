@@ -318,7 +318,8 @@ class BootToGame(CleanWaypoints):
     in_game_reads = 2
 
     def run(self, state, character: str | None = None, launch: bool | None = None,
-            timeout_s: float | None = None, **_) -> Result:
+            timeout_s: float | None = None, restart: bool = False, **_) -> Result:
+        """restart: close our own running game first (it no longer listens: Chain._deaf)."""
         cfg = self.settings.raw.get("boot", {})
         want = character or cfg.get("character")
         launch = cfg.get("launch", True) if launch is None else launch
@@ -333,6 +334,11 @@ class BootToGame(CleanWaypoints):
 
         if not want:
             print("[boot] no boot.character in settings: taking whichever character is selected")
+        if restart and self._client_pids():
+            print("[boot] closing our game to start it afresh")
+            if not self._end_client([]):
+                return Result("failed", "client_wont_close", {"seen": seen})
+            self.sleep(3.0)
 
         while self.clock() - t0 < timeout_s:
             # 1. the game and its display

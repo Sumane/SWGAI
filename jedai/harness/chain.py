@@ -59,6 +59,15 @@ class Chain:
             self.say(f"[chain] the game has crashed ({self.reboots})")
             up = self.reboots <= self.MAX_REBOOTS and self.boot().ok
             return Result("failed", "game_crashed", {**(res.data or {}), "failed_step": skill, "recovered": up})
+        self._deaf_looks = self._deaf_looks + 1 if self._is_deaf(res) else 0 if skill in self.WINDOW_SKILLS else self._deaf_looks
+        if self._deaf_looks >= 2 and self.reboots < self.MAX_REBOOTS and "boot" in self.registry.names():
+            # 25 Dec, twice: right after the second character's game was started this one's took no click and no
+            # key any more (the picture went on). Nothing woke it, a fresh start did. The caller tries again.
+            self.reboots, self._deaf_looks = self.reboots + 1, 0
+            self.say(f"[chain] the game doesn't react to mouse or keys: starting it afresh ({self.reboots})")
+            up = self.boot(restart=True)
+            if not up.ok:
+                return Result("failed", "game_deaf", {**(res.data or {}), "failed_step": skill})
         if not res.ok and skill != "recover_from_death" and self._died(res):
             # a step failed because we died: clone and walk out, then report the failure
             self.state.set("dead", True)
@@ -68,6 +77,13 @@ class Chain:
         return res
 
     MAX_REBOOTS = 2
+    WINDOW_SKILLS = ("held_missions", "abort_missions", "clean_waypoints")
+    _deaf_looks = 0                                 # window skills in a row whose window took no click and no key
+
+    @staticmethod
+    def _is_deaf(res: Result) -> bool:
+        return not res.ok and (res.reason == "data_tab_wont_open" or "could_not_close" in ((res.data or {}).get("anomalies") or []))
+
 
     def _crashed(self, res: Result) -> bool:
         """Only asked when a step has failed: is the game itself gone? (The picture stands still, to the pixel.)"""
@@ -810,7 +826,7 @@ class Chain:
                 if d > 150 and h.get("mount_key") and not self.state.get("mounted", False):
                     self.step("mount", f"{d} m to go")
                 res = self.step("follow_waypoint", f"'{title}' ({leg}), {d} m" + (" (again: close_in was blocked)" if attempt else ""),
-                                expect=None if attempt else d, label=title, stop=near, **({"sights": sights} if sights else {}))
+                                expect=None if attempt else d, label=title, stop=4.0 if attempt else near, **({"sights": sights} if sights else {}))
                 target = res.data.get("target") or target
                 if res.data.get("seen_from"):
                     self.state.set("mission_sights", {"title": title, "leg": leg, "at": res.data["seen_from"]})

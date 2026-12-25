@@ -838,3 +838,40 @@ def test_an_unreadable_panel_doesnt_stop_him(tmp_path, monkeypatch, capsys):
     res = r.navigate(target_name="Theed Starport", expect_dist=180)
     assert res == "arrived", res
     assert blind and "Lost for" not in capsys.readouterr().out
+
+
+def test_a_panel_read_as_1_all_the_time_is_not_an_arrival(tmp_path, monkeypatch):
+    """25 Dec 09:34, Kaadara: 33 m, 24 m, 23 m all read as "1"; the eighth was believed: "arrived", 18 m short."""
+    clock = Clock()
+    for mod in (nav_mod, runner_mod):
+        monkeypatch.setattr(mod.time, "time", clock.time)
+        monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+    world = World(clock, target=(150.0, 100.0), walls=[(60.0, 70.0, -40.0, 75.0)], right_is_clockwise=True)
+    world.dismounts, world.SPEED = 1, 5.4
+
+    class Hud(SimHud):
+        def _distance(self):
+            d = self.w.dist()
+            return 1 if 12 <= d < 60 and r.navigator.known_target is not None else d
+
+    s = load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    r = NavigationRunner(s, hud=Hud(world), keys=SimKeys(world, clock), screen=SimScreen(world, clock))
+    r.apply_vehicle("running")
+    r.mounted = False
+    r.vel_tracker._clock = clock.time
+    r.should_stop = lambda: clock.t > 1000 + 600
+    res = r.navigate(target_name="Theed Starport", expect_dist=180, stop_dist=10.0)
+    assert res == "arrived" and world.dist() <= 12
+
+
+def test_a_name_with_a_letter_misread_is_still_that_name(tmp_path, monkeypatch):
+    s = load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    clock = Clock()
+    world = World(clock, target=(50.0, 0.0))
+    r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=SimScreen(world, clock))
+    rows = [{"name": "ecret Passcodes", "distance": 19}, {"name": "route_npc", "distance": 40}, {"name": None, "distance": 7}]
+    monkeypatch.setattr(r, "scan_for_waypoints", lambda: rows)
+    assert r.choose_waypoint("secret passcodes") == {"name": "secret passcodes", "distance": 19}
+    assert r.choose_waypoint("hand-canry yital") is None

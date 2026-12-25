@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from difflib import SequenceMatcher
 import os
 import sys
 import time
@@ -1182,6 +1183,11 @@ class NavigationRunner:
             for wp in waypoints:
                 if name.lower() in (wp["name"] or "").lower():      # a row whose name wasn't read is None
                     return wp
+            # 25 Dec 09:38: 'ecret Passcodes' (19 m) stood there and 'secret passcodes' was "not found"
+            like = [(SequenceMatcher(None, name.lower(), (wp["name"] or "").lower()).ratio(), i) for i, wp in enumerate(waypoints)]
+            fit, i = max(like)
+            if fit >= 0.75 and sum(f >= fit - 0.1 for f, _ in like) == 1:
+                return {**waypoints[i], "name": name}
             print(f"Waypoint '{name}' not found in {[w['name'] for w in waypoints]}")
             return None
         print("\n--- WAYPOINTS FOUND ---")
@@ -1396,6 +1402,21 @@ class NavigationRunner:
             print(f"[EST] by what was said about it elsewhere it is at ({est[0]:.0f},{est[1]:.0f}) "
                   f"±{e.sigma_m:.0f}m{'' if ok else ': not sure enough, on the way it gets better'}")
         return (float(est[0]), float(est[1])) if ok else None
+
+    def _panel_misread(self, panel, reckoned) -> bool:
+        """
+        25 Dec 09:34, Kaadara: the panel said 33 m, 24 m, 23 m and was read as "1" every time. The eighth 1 was believed
+        and he had "arrived", 18 m short, with a wall in between. When many readings of this walk agree on the place, one
+        that is far off them is a misread. (A place that really changed shows in _check_known_estimate all the same.)
+        """
+        e = self.navigator.estimator
+        if e.sigma_m is None or e.sigma_m > 8.0 or len(e.readings) - e.sights < 8 or self.mounted:
+            return False
+        # (a lone digit is what a misread two-digit number looks like: held to a tighter limit)
+        if abs(panel - reckoned) <= (max(5.0, e.sigma_m) if panel < 10 else max(8.0, 2.0 * e.sigma_m)):
+            return False
+        self.rec.event("panel_misread", panel=panel, reckoned=reckoned)
+        return True
 
     _end_reason = "stopped"
     _hopping = False                # the last step was a hop: FORWARD is up
@@ -2432,7 +2453,7 @@ class NavigationRunner:
                     self.rec.event("elsewhere", was=was, pos=pos)
                     self._end_reason = "elsewhere"
                     return False
-            kt, nav.dist_reckoned = self.navigator.known_target, dist is None
+            kt, nav.dist_reckoned, nav.panel_dist = self.navigator.known_target, dist is None, dist
             if dist is not None:
                 panel_t = time.time()
             if kt is not None and pos is not None:
@@ -2442,7 +2463,10 @@ class NavigationRunner:
                 # so it never registered arriving and wandered off.
                 wp_dist, dist = dist, int(round(math.hypot(kt[0] - pos[0], kt[1] - pos[1])))
                 if wp_dist is not None and self.navigator.known_by_estimate:
-                    dist = wp_dist                  # worked out from the panel: the panel has the last word
+                    if self._panel_misread(wp_dist, dist):
+                        nav.dist_reckoned = wp_dist < 10        # (a lone digit says nothing about the place either)
+                    else:
+                        dist = wp_dist              # worked out from the panel: the panel has the last word
                 elif wp_dist is not None and abs(wp_dist - dist) > 25 + 0.05 * dist:
                     # two readings disagree: believe the one nearer the last good distance
                     last = self.last_valid_dist
