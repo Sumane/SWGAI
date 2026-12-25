@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 STOP = ("not enough money", "short_funds", "unknown_destination", "port_not_interplanetary", "'dead'", "kill key",
-        "stopped_by_user", "turn_keys_dead", "badge_outside_city", "badge_too_far", "unknown_badge", "wrong_planet")
+        "stopped_by_user", "turn_keys_dead", "badge_outside_city", "badge_too_far", "unknown_badge", "wrong_planet", "stopped_by_file")
 
 
 def parse_leg(text: str) -> dict:

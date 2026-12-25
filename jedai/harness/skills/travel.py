@@ -33,7 +33,7 @@ from ...data import load_travel_ports, load_world_points
 from ...navigation.places import locate, parse_target, spread
 from ...navigation.route import RouteFollower
 from ..skill import Result, Skill
-from .datapad import find_phrase, find_text, ocr_boxes
+from .datapad import find_phrase, find_text, ocr_boxes, step_files
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -187,7 +187,7 @@ class TravelTo(Skill):
         d = root / f"{stamp}_travel_{reason}"
         d.mkdir(parents=True, exist_ok=True)
         if self._dir().exists():
-            for f in sorted(self._dir().glob("[0-9][0-9]_*")):
+            for f in step_files(self._dir()):
                 shutil.copy2(f, d / f.name)
         rec = {"time": stamp, "skill": self.name, "reason": reason, "dir": str(d), **info}
         (d / "anomaly.json").write_text(json.dumps(rec, indent=1, default=str))
@@ -591,8 +591,21 @@ class TravelTo(Skill):
         """
         if pos is None or self._left_from is None:
             return False
-        return math.hypot(pos[0] - dest["x"], pos[1] - dest["z"]) < 200 and \
-            math.hypot(pos[0] - self._left_from[0], pos[1] - self._left_from[1]) > 300
+        return math.hypot(pos[0] - dest["x"], pos[1] - dest["z"]) < 200 and self._flown(pos, self._left_from, dest)
+
+    @staticmethod
+    def _flown(pos, start, dest) -> bool:
+        """
+        Has the shuttle moved him? A jump of more than 300 m, or, when the other port is close by, out of
+        where he stood and to the far end. 25 Dec 01:05: Theed Spaceport to Theed Shuttle B is 230 m. He
+        landed, nobody noticed ("no answer: walking a different side of the port"), and he walked all the
+        way back to the shuttle he had come from. 18 pairs of ports are that close.
+        """
+        moved = math.hypot(pos[0] - start[0], pos[1] - start[1])
+        if moved > 300:
+            return True
+        apart = math.hypot(dest["x"] - start[0], dest["z"] - start[1])
+        return apart <= 600 and moved > 60 and math.hypot(pos[0] - dest["x"], pos[1] - dest["z"]) < 0.4 * apart
 
     def _board_once(self, dest, start, tag):
         """One /boardShuttle attempt and the game's verdict. Returns (pos, err): err is None
@@ -608,7 +621,7 @@ class TravelTo(Skill):
         while self.clock() - t1 < 25:
             self.sleep(2.0)
             pos = self._raw_pos()
-            if pos is not None and math.hypot(pos[0] - start[0], pos[1] - start[1]) > 300:
+            if pos is not None and self._flown(pos, start, dest):
                 if math.hypot(pos[0] - dest["x"], pos[1] - dest["z"]) < 200:
                     return pos, None
                 # 24 Dec 21:41: one misread position beside the shuttle was "arrived elsewhere", and the

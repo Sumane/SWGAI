@@ -1289,6 +1289,14 @@ class NavigationRunner:
         finally:
             print("\n\n🧹  Shutting down...")
             self.shutdown()
+            if result in ("arrived", "arrived_goal"):
+                try:
+                    new = self.navigator.remember_way(self._run_track)
+                    if new:
+                        print(f"[map] the way he came: {new} steps that weren't on the map yet")
+                        self.rec.event("way_remembered", steps=new, track=len(self._run_track))
+                except Exception as e:  # noqa: BLE001 - never lose an arrival over the map
+                    print(f"[map] the way not remembered: {type(e).__name__}: {e}")
             if self.vision is not None:
                 if self._fp:
                     self._vision_first_person(False)
@@ -2263,7 +2271,7 @@ class NavigationRunner:
             pos = (px, pz) if px is not None else None
             if pos is not None:
                 was, self._was_at = self._was_at, pos
-                if was is not None and math.dist(was, pos) > 400.0:
+                if was is not None and math.dist(was, pos) > (400.0 if self.mounted else 150.0):
                     # (the coordinate gate has believed it, so several readings agree)
                     print(f"\n[NAV] From ({was[0]:.0f},{was[1]:.0f}) to ({pos[0]:.0f},{pos[1]:.0f}) at once: a shuttle has "
                           f"taken him, or he was cloned. This walk is over")

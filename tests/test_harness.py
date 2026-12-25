@@ -1287,6 +1287,22 @@ def test_travel_buys_and_boards_from_lake_retreat(tmp_path, monkeypatch):
     assert any(t[0] == "FORWARD" for t in world.taps)
 
 
+def test_travel_notices_a_flight_across_town(tmp_path, monkeypatch):
+    """25 Dec 01:05: Theed Shuttle B is 230 m from Theed's starport. He landed there, 230 m wasn't "somewhere
+    else", and he walked back to the shuttle he had come from."""
+    from jedai.harness.skills.travel import TravelTo
+    run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-4991, 4072), shuttle_after=2)
+    s = WorldState(":memory:")
+    res = run(s, "Theed Spaceport")
+    assert res.ok, res
+    assert world.typed.count("/boardShuttle") == 2 and s.get("travel_point") == "Theed Spaceport"
+    b = {"x": -5005.0, "z": 4072.0}
+    assert TravelTo._flown((-5002, 4071), (-4811, 4203), b)
+    assert not TravelTo._flown((-4811, 4203), (-4811, 4203), b)
+    assert not TravelTo._flown((-4840, 4185), (-4811, 4203), b)         # walked a little that way
+    assert not TravelTo._flown((-4811, 420), (-4811, 480), b)
+
+
 def test_travel_dry_run_unknown_and_failures(tmp_path, monkeypatch):
     run, world, _ = _travel_rig(tmp_path, monkeypatch, start=(-4991, 4072))
     res = run(WorldState(":memory:"), "The Lake Retreat", dry_run=True)
@@ -2034,6 +2050,34 @@ def test_find_nearest_works_out_where_the_thing_is_and_walks_up(tmp_path, monkey
     place, d = places.nearest("naboo", "mission", (5277, 6682), tmp_path / "learned.json")
     assert place["source"] == "found" and d < 60                       # remembered for next time
     assert s.position()[0] == "naboo"
+
+
+def test_find_nearest_three_metres_off_with_an_unreadable_distance(tmp_path, monkeypatch):
+    """25 Dec 00:52, Theed: he stood 3 m from the mission terminal, the bar said "(&m)", and the delivery
+    ended with "not reached"."""
+    from jedai.navigation import places
+    skill, world = _find_rig(tmp_path, monkeypatch, start=(5254, 6700), thing=(5240, 6712))
+    good, said = skill._target, []
+    def target(label="target"):
+        said.append(label)
+        got = good(label)
+        return got if got and got[1] > 6 else None                       # near it, nothing can be read
+    skill._target = target
+    s = WorldState(":memory:")
+    res = skill.run(s, what="mission")
+    assert res.ok, res
+    assert math.hypot(world.x - 5240, world.z - 6712) <= 5
+    assert any(x.startswith("after_turn") for x in said)
+    assert places.nearest("naboo", "mission", (5254, 6700), tmp_path / "learned.json")[1] < 30
+
+
+def test_find_nearest_goes_to_the_spot_it_used_before(tmp_path, monkeypatch):
+    skill, world = _find_rig(tmp_path, monkeypatch, start=(5251, 6712), thing=(5240, 6712))
+    from jedai.navigation import places
+    places.learn("naboo", "mission", "mission terminal", (5243, 6712), learned_path=tmp_path / "learned.json")
+    res = skill.run(WorldState(":memory:"), what="mission")
+    assert res.ok and math.hypot(world.x - 5243, world.z - 6712) <= 3.5
+    assert len([t for t in world.typed if t.startswith("/tar")]) == 2       # one look, one walk, there
 
 
 def test_find_nearest_dry_run_only_reports(tmp_path, monkeypatch):

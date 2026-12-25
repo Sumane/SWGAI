@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 from .channel import CommandChannel
 
@@ -14,9 +15,26 @@ from .channel import CommandChannel
 _key_state = None
 
 
+# 25 Dec: a run goes on until it ends or someone at the PC stops it. He was off to the wrong end of Theed,
+# and the word to stop took four minutes to get through. This file, written after a run began, stops that run
+# (and no later one): it can be written from anywhere that can write files.
+STOP_FILE = Path(__file__).resolve().parents[2] / "data" / "live" / "agent" / "stop_run"
+_started = time.time()
+
+
+def stop_file(path=None) -> bool:
+    try:
+        return (path or STOP_FILE).stat().st_mtime > _started
+    except OSError:
+        return False
+
+
 def kill_pressed(kill_key: str, settings=None) -> bool:
-    """True if the kill key was pressed since the last check (watched on a background thread)."""
+    """True if the kill key was pressed since the last check (watched on a background thread),
+    or the stop file was written since this run began."""
     global _key_state
+    if stop_file():
+        return True
     if _key_state is None:
         if settings is None:
             from ..config import settings

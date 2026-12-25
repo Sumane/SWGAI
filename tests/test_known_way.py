@@ -248,3 +248,78 @@ def test_a_straight_line_may_run_beside_his_track_but_not_near_a_bump(tmp_path):
     pl.evidence.add_fail((3, 1), (3, 0))                             # that's why he went round it
     pl.evidence.add_fail((2, 0), (3, 0))
     assert n._line_as_good_as_route(a, b) is False
+
+
+def test_the_way_he_came_is_on_the_map_when_he_arrives(tmp_path):
+    """25 Dec, Theed: he had felt his way through the alleys in hops, which wrote nothing down, and on the
+    way back it was "no way he knows"."""
+    import math
+    import types
+    from jedai.navigation.navigator import Navigator
+    from jedai.navigation.reach import known_way
+    ev = MoveEvidence(NavDatabase(str(tmp_path / "n.db"), resolution=1), "naboo", 1.0)
+    nav = types.SimpleNamespace(_evidence=lambda: ev, mounted=False, cell=1.0,
+                                _node=lambda x, z: (int(math.floor(x)), int(math.floor(z))))
+    # east 20 m, into a dead end to the north and back, on to the east; readings 2-4 m apart
+    pts = [(float(x), 0.0) for x in range(0, 21, 4)] + [(20.0, 6.0), (20.0, 12.0), (20.0, 5.0), (20.0, 0.0)] \
+        + [(float(x), 0.0) for x in range(23, 45, 3)]
+    assert Navigator.remember_way(nav, pts) >= 40
+    w = ev.walked()
+    assert (10, 0) in w and (30, 0) in w and (20, 9) not in w
+    assert known_way(ev, (0, 0), (43, 0), slack=0) is not None
+    assert Navigator.remember_way(nav, pts) == 0                        # nothing new the second time
+    ev2 = MoveEvidence(NavDatabase(str(tmp_path / "n2.db"), resolution=1), "naboo", 1.0)
+    nav._evidence = lambda: ev2
+    assert Navigator.remember_way(nav, [(0.0, 0.0), (3.0, 0.0), (90.0, 0.0), (93.0, 0.0)]) == 3
+    assert (50, 0) not in ev2.walked()                                  # no readings there: nothing made up
+
+
+def test_old_walks_go_on_the_map_from_their_logs(tmp_path):
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+    db = tmp_path / "nav.db"
+    MoveEvidence(NavDatabase(str(db), resolution=1), P, 1)
+    for name, end, mounted in (("2026-12-24_120000_a", "arrived", False), ("2026-12-24_130000_b", "stuck", False),
+                               ("2026-12-24_140000_c", "arrived", True), ("2026-12-01_120000_d", "arrived", False)):
+        d = tmp_path / "logs" / name
+        d.mkdir(parents=True)
+        z = 10.0 * len(list((tmp_path / "logs").iterdir()))
+        (d / "ticks.jsonl").write_text("\n".join(json.dumps(
+            {"pos": [float(x), z], "layer": P, "mounted": mounted}) for x in range(0, 31, 3)))
+        (d / "events.jsonl").write_text(json.dumps({"kind": "start"}) + "\n" + json.dumps({"kind": "end", "result": end}))
+    root = Path(__file__).resolve().parents[1]
+
+    def tool(*a):
+        r = subprocess.run([sys.executable, str(root / "tools" / "remember_ways.py"), "--db", str(db), "--logs",
+                            str(tmp_path / "logs"), *a], capture_output=True, text=True, cwd=root)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.strip().splitlines()[-1]
+    assert tool() == "30 steps would be added (dry run)"
+    assert MoveEvidence(NavDatabase(str(db), resolution=1), P, 1).walked() == set()
+    assert tool("--apply") == "30 steps added" and tool() == "0 steps would be added (dry run)"
+    assert (15, 10) in MoveEvidence(NavDatabase(str(db), resolution=1), P, 1).walked()
+
+
+def test_the_same_bump_twice_on_ground_he_knows_is_no_guess(tmp_path):
+    """25 Dec, simulator, Theed: he stopped at a cell he had walked through before; "suspect, 1st bump", 12 times
+    in a row, because the old passes outweighed a guess, and gave up as trapped."""
+    from jedai.navigation.grid_db import SUSPECT
+    from jedai.navigation.navigator import Navigator
+    pl = _planner(tmp_path, w_now=60.0)
+    _track(pl.evidence, [(x, 0) for x in range(0, 12)])
+    for _ in range(5):
+        pl.evidence.add_pass((4, 0), (5, 0))
+    n = Navigator.__new__(Navigator)
+    n.cfg, n._blamed, n._last_mark_pos, n.r = {}, {}, None, NS(planner=pl, mounted=False)
+    n._evidence, n._ev = (lambda: pl.evidence), (lambda *a, **k: None)
+    n._node = lambda x, z: (int(x // 1), int(z // 1))
+    price = lambda: pl._edge_cost((4, 0), (5, 0))
+    first = price()
+    n._record_fail(5.5, 0.5, SUSPECT, (4.5, 0.5))
+    assert price() == pytest.approx(first, abs=2.0)              # once: his old steps say it's a way
+    n._record_fail(5.5, 0.5, SUSPECT, (4.5, 0.5))
+    assert price() > first + 20                                  # twice: not now, go round
+    n._record_passes([(4.5, 0.5), (5.5, 0.5)])                   # he got through: forgotten
+    assert price() == pytest.approx(first, abs=2.0) and n._blamed == {}

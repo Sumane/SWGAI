@@ -26,7 +26,7 @@ import time
 from pathlib import Path
 
 from ..skill import Result, Skill
-from .datapad import find_text, ocr_boxes
+from .datapad import find_text, ocr_boxes, step_files
 from .interact import use_target
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -270,7 +270,7 @@ class TakeMission(Skill):
         d = root / f"{stamp}_mission_{reason}"
         d.mkdir(parents=True, exist_ok=True)
         if self._dir().exists():
-            for f in sorted(self._dir().glob("[0-9][0-9]_*")):
+            for f in step_files(self._dir()):
                 shutil.copy2(f, d / f.name)
         rec = {"time": stamp, "skill": self.name, "reason": reason, "dir": str(d), **info}
         (d / "anomaly.json").write_text(json.dumps(rec, indent=1, default=str))

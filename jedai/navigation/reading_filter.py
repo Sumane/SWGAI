@@ -32,6 +32,7 @@ class MotionGate:
         self.slack = slack
         self.recover_after = recover_after
         self.recover_secs = recover_secs    # rejected readings must keep agreeing this long
+        self.one_side_secs = 10.0           # ... and this long when only one of the two numbers jumped
         self.clock = clock
         self.reset()
 
@@ -49,6 +50,16 @@ class MotionGate:
 
     def _allowed(self, dt: float) -> float:
         return self.base_tol + self._max_speed() * self.slack * max(0.0, dt)
+
+    def _one_side(self, value, allowed: float) -> bool:
+        """Only one of the two numbers jumped: that's a misread, nobody travels due east by exactly his
+        own coordinate. 25 Dec 00:35, climbing out below Theed: (-4670, 4260) was read three times running
+        as (4671, 4260), the minus sign lost in front of the bright falls (he stood still, so every picture
+        was the same), the gate believed it, and the walk ended with "a shuttle has taken him"."""
+        if not isinstance(value, (tuple, list)) or not isinstance(self.last, (tuple, list)):
+            return False
+        a, b = abs(value[0] - self.last[0]), abs(value[1] - self.last[1])
+        return min(a, b) <= allowed < max(a, b)
 
     def check(self, value):
         """Returns the value if plausible (and remembers it), else None."""
@@ -68,7 +79,10 @@ class MotionGate:
             if self._diff(v1, v0) > self._allowed(t1 - t0):
                 break
             chain.append((v0, t0))
-        if len(chain) >= self.recover_after and now - chain[-1][1] >= self.recover_secs:
+        held = self.recover_secs
+        if self._one_side(value, self._allowed(now - self.t_last)):
+            held = max(held, self.one_side_secs)
+        if len(chain) >= self.recover_after and now - chain[-1][1] >= held:
             # several readings agree with each other (and nothing plausible
             # came in between): the old one was wrong
             self.last, self.t_last = value, now

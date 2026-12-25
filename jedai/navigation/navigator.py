@@ -90,6 +90,7 @@ class Navigator:
             min_spacing_m=float(self.cfg.get("estimate_spacing_m", 5.0)),
             dist_sigma_m=float(self.cfg.get("estimate_dist_sigma_m", 3.0)),
             right_turn_sign=int(self.cfg.get("right_turn_sign", -1)))
+        self._blamed = {}                  # {cell: how often it stopped him since he last got through it}
         # CLEAR interpolation
         self._last_mark_pos = None
         self._last_mark_time = 0.0
@@ -181,7 +182,14 @@ class Navigator:
         lived = ev.lived_in(step) >= float(self.cfg.get("evidence_lived_in", 1.0))
         if lived:
             w *= 0.5
-        if ev.add_fail(a, step, w):
+        # 25 Dec, simulator, his own way through Theed: a stop on the run was blamed on a cell he had walked
+        # through, as a guess ("suspect", 0.15 of a bump), and the old passes outweighed it. So D* sent him
+        # into the same step again, 12 times, until he gave up as trapped. The second time it's no guess.
+        n = self._blamed[step] = self._blamed.get(step, 0) + 1
+        again = n >= 2 and bool(self.cfg.get("blame_twice", True))
+        if again:
+            w = max(w, float(getattr(self, "_fail_share", 1.0)))
+        if ev.add_fail(a, step, w, sure=again):
             self.r.planner.evidence_changed(step)
             f, p = ev.tally(a, step)
             self._ev("move_fail", frm=a, to=step, weight=w, fails=round(f, 2), passes=round(p, 2))
@@ -204,9 +212,47 @@ class Navigator:
         for x, z in points:
             n = self._node(x, z)
             if prev is not None and n != prev and max(abs(n[0] - prev[0]), abs(n[1] - prev[1])) == 1:
+                self._blamed.pop(n, None)
                 if ev.add_pass(prev, n):
                     self.r.planner.evidence_changed(n)
             prev = n
+
+    def remember_way(self, points) -> int:
+        """
+        He has arrived: the way he came, without its loops and dead ends, is walked ground. Returns the
+        number of steps that weren't on the map yet.
+
+        25 Dec, Theed: passes are only written down while he keeps moving, and a hop starts from standing.
+        Where he had felt his way along, on the first walk through a place, his track was full of holes,
+        and on the way back through the same alleys, minutes later, it was "no way he knows, exploring".
+        (Writing hops down while he is still looking for the way made first walks worse: a dead end he
+        has walked in is cheap ground, and he went on trying in there. Simulator, 40 towns.)
+        """
+        ev = self._evidence()
+        if ev is None or self.mounted:
+            return 0
+        way, at, last = [], {}, None
+        for p in points:
+            if last is not None and math.dist(p, last) > 8.0:
+                way, at = [], {}                        # a hole in the readings: only the way from here on
+                last = None
+            n = 1 if last is None else max(1, int(math.ceil(max(abs(p[0] - last[0]), abs(p[1] - last[1])) / self.cell)))
+            for i in range(1, n + 1):
+                q = p if last is None else (last[0] + i / n * (p[0] - last[0]), last[1] + i / n * (p[1] - last[1]))
+                c = self._node(*q)
+                if c in at:                             # been here: what lies between was a loop
+                    for d in way[at[c] + 1:]:
+                        del at[d]
+                    del way[at[c] + 1:]
+                    continue
+                at[c] = len(way)
+                way.append(c)
+            last = p
+        new = 0
+        for a, b in zip(way, way[1:]):
+            if ev.lived_in(b) < 1.0 and not ev.failed(b) and ev.add_pass(a, b):
+                new += 1
+        return new
 
     def mark(self, wx, wz, state, replan_now=False, from_pos=None):
         """

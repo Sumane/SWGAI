@@ -98,3 +98,37 @@ def test_gate_seeded_from_the_list_rejects_a_misread_one():
     g.last_pos = (-4868.0, 4185.0)
     raw = repair_extra_digit(40, g.last, g.allowed((-4876.0, 4191.0)))
     assert raw == 40 and g.check(raw, (-4876.0, 4191.0)) == 40     # the true 40 after 10 m walked
+
+
+# --- 25 Dec 00:35: the climb out below Theed ended with "a shuttle has taken him" -----------------
+def test_a_lost_minus_sign_is_not_a_journey():
+    t = [100.0]
+    g = MotionGate(10.0, 5.8, clock=lambda: t[0])
+    assert g.check((-4670.0, 4260.0))
+    for raw in ((4673.0, 4260.0), (673.0, 4260.0)):          # as it was read that night
+        t[0] += 0.2
+        assert g.check(raw) is None
+    t[0] += 0.2
+    assert g.check((-4670.0, 4260.0))
+    for _ in range(25):                                     # 5 s of the same picture, the same misreading
+        t[0] += 0.2
+        assert g.check((4671.0, 4260.0)) is None
+    t[0] += 0.2
+    assert g.check((-4671.0, 4260.0)) == (-4671.0, 4260.0)
+
+
+def test_a_real_journey_is_believed_at_once_and_a_wrong_start_in_the_end():
+    t = [100.0]
+    g = MotionGate(10.0, 5.8, clock=lambda: t[0])
+    g.check((-181.0, -4704.0))
+    got = []
+    for _ in range(3):                                      # the shuttle: both numbers change
+        t[0] += 0.2
+        got.append(g.check((1371.0, 2747.0)))
+    assert got[-1] == (1371.0, 2747.0)
+    g.reset((4671.0, 4260.0))                               # the OLD reading was the wrong one
+    for _ in range(60):
+        t[0] += 0.2
+        if g.check((-4671.0, 4260.0)):
+            break
+    assert g.last == (-4671.0, 4260.0)

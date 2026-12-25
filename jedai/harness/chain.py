@@ -15,6 +15,7 @@ import re
 import time
 
 from ..data import load_terminals, load_travel_ports, load_world_points
+from ..control.keys import stop_file
 from .skill import Result
 from .skills.datapad import title_match
 from .skills.travel import match_point, nearest_point
@@ -34,6 +35,9 @@ class Chain:
         self.steps: list[tuple[str, Result]] = []
 
     def step(self, skill: str, why: str, **args) -> Result:
+        if stop_file():
+            self.say(f"[chain] stop file: not starting {skill}")
+            return Result("failed", "stopped_by_file")
         self.say(f"[chain] {len(self.steps) + 1}. {skill}: {why}")
         res = self.log.run_logged(self.registry.get(skill), self.state, "chain", **args)
         self.steps.append((skill, res))
@@ -178,6 +182,8 @@ class Chain:
             showing = [nm for nm in self._showing() if nm != "?"] if all_active else []
             res = self.step("clean_waypoints", why if n == 0 else f"{why} (try {n + 1}, turned for a different background)",
                             extra=showing)
+            if res.reason == "stopped_by_file":
+                return res
             if res.ok and all_active:
                 left = [nm for nm in self._showing()
                         if nm != "?" and not any(title_match(nm, t) for t in keep)]
@@ -561,7 +567,10 @@ class Chain:
             leg0 = "pickup"
         else:
             title, leg0 = resume["title"], resume.get("leg", "pickup")
-            mission = {"title": title}
+            # what the terminal said about it when it was taken (how far, which way)
+            mission = next((dict(m) for m in reversed(self.state.get("missions", []) or [])
+                            if title_match(m.get("title"), title)), {})
+            mission["title"] = title
             self.state.set("active_missions", [t for t in (self.state.get("active_missions", []) or [])
                                                if not title_match(t, title)] + [title])
             self.say(f"[chain] resuming {title!r} at the {leg0} leg (taken on an earlier run)")
@@ -624,6 +633,8 @@ class Chain:
             if self.is_dead() or res.reason == "dead":
                 self.state.set("dead", True)
                 break
+            if stop_file():
+                break
             if row >= self.FAILS_IN_A_ROW:
                 self.say(f"[chain] {row} failures in a row: stopping")
                 break
@@ -644,11 +655,34 @@ class Chain:
             return Result("ok", "", data)
         return Result("failed", last.reason if last is not None else "no_time", data)
 
+    def _fits_the_mission(self, d: int, mission: dict, leg: str) -> int:
+        """
+        The panel's distance against what the terminal said when he took it. 25 Dec 01:01, Theed: pickup 189 m
+        to the east, the panel's "189m" read as 1898 (the arrow beside it taken for an 8), and off he went to
+        fly to the other side of the city. The terminal's list is read off a dark window, and it counts.
+        """
+        exp, at, pos = mission.get("start_m" if leg == "pickup" else "destination_m"), mission.get("taken_at"), self._pos()
+        if not exp or not at or pos is None:
+            return d
+        tol = 40.0 + 0.1 * exp + math.hypot(pos[0] - at["x"], pos[1] - at["z"])     # he has moved since
+        if abs(d - exp) <= tol:
+            return d
+        s = str(d)
+        cut = [int(s[:i] + s[i + 1:]) for i in range(len(s))] if len(s) > 1 else []
+        cut = [c for c in cut if abs(c - exp) <= tol]
+        if cut:
+            fixed = min(cut, key=lambda c: abs(c - exp))
+            self.say(f"[chain] the panel says {d} m, the terminal said {exp}: that's {fixed} with a digit too many")
+            return fixed
+        self.say(f"[chain] the panel says {d} m, the terminal said {exp}")
+        return d
+
     def _mission_leg(self, title: str, mission: dict, leg: str, walk_limit_m: float, hopped: bool = False) -> Result:
         npc = self.registry.get("mission_npc")
         d = npc.panel_dist(title)
         if not isinstance(d, int):
             return Result("failed", "mission_waypoint_not_read", {"title": title, "leg": leg, "panel": d})
+        d = self._fits_the_mission(d, mission, leg)
         self.say(f"[chain] {leg}: '{title}' waypoint {d} m")
         if d > walk_limit_m:
             if hopped:

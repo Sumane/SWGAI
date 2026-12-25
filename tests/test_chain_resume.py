@@ -285,3 +285,50 @@ def test_a_row_of_his_own_that_will_not_go_does_not_end_the_run(tmp_path):
     assert chain.start() is not None
     chain = rig([("route_a", 12), ("route_b", 40), ("badge_c", 90)])
     assert chain.start() is not None
+
+
+def test_a_digit_too_many_on_the_panel_is_not_a_flight(tmp_path):
+    """25 Dec 01:01, Theed: pickup 189 m to the east, read off the panel as 1898, and he set off to fly there."""
+    chain, _calls, _state = make_chain(tmp_path)                            # he stands at (-4939, 4129)
+    m = {"title": "Into the hot zone", "start_m": 189, "destination_m": 106,
+         "taken_at": {"planet": "naboo", "x": -4939, "z": 4129}}
+    fits = chain._fits_the_mission
+    assert fits(1898, m, "pickup") == 189
+    assert fits(191, m, "pickup") == 191
+    assert fits(1068, {**m, "taken_at": {"x": -4800, "z": 4129}}, "destination") in (106, 168)
+    assert fits(3333, m, "pickup") == 3333                                  # no digit to drop: left as it is
+    assert fits(1898, {"title": "x"}, "pickup") == 1898                     # nothing to compare it with
+    assert fits(6937, {**m, "destination_m": 6900}, "destination") == 6937  # another city, really
+
+
+def test_a_mission_taken_up_again_knows_what_the_terminal_said(tmp_path):
+    title = "Inheritance Notification"
+    chain, _calls, state = make_chain(tmp_path, held=(title,), active=[title],
+                                      npc_queue=[Result("ok", ""), Result("ok", "completed", {"reward": 120})])
+    state.set("missions", [{"title": "Something else", "start_m": 5}, {"title": title, "start_m": 77}])
+    seen = []
+    chain._fits_the_mission = lambda d, mission, leg: seen.append(mission.get("start_m")) or d
+    assert chain.deliver(resume={"title": "inheritance notificatlon", "leg": "pickup"}).ok
+    assert seen == [77, 77]
+
+
+def test_the_stop_file_ends_this_run_and_no_later_one(tmp_path, monkeypatch):
+    """25 Dec: he was flying to the wrong side of the city, and there was no way to stop him from outside."""
+    import os
+    import time
+    from jedai.control import keys
+    f = tmp_path / "stop_run"
+    monkeypatch.setattr(keys, "STOP_FILE", f)
+    chain, calls, _ = make_chain(tmp_path)
+    assert not keys.stop_file()
+    f.write_text("")
+    os.utime(f, (time.time() - 3600,) * 2)                  # left over from an earlier run
+    monkeypatch.setattr(keys, "_started", time.time() - 60)
+    assert not keys.stop_file()
+    os.utime(f, (time.time(),) * 2)
+    assert keys.stop_file() and keys.kill_pressed("f12")
+    calls.clear()
+    chain.settings.path = lambda name: tmp_path
+    res = chain.deliver_many(3)
+    assert not res.ok and res.data["tries"] == 1 and calls == []
+    assert chain.clean_waypoints("x").reason == "stopped_by_file" and calls == []

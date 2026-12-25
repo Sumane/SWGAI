@@ -291,3 +291,37 @@ def test_preconditions_refuse_without_the_disabled_flag():
     assert sk.preconditions(s, force=True) is None
     s2 = WorldState(":memory:")
     assert sk.preconditions(s2, force=True) is None
+
+
+# --- 25 Dec: a delivery stopped before its first step, four tries in a row -------------------------
+CONFIRM = [("really destroy badge_", (1143, 699, 1283, 717)), ("theed", (1287, 701, 1329, 715)),
+           ("falls", (1333, 701, 1365, 715)), ("bottom", (1369, 701, 1419, 715)),
+           ("badge_theed_falls", (2345, 309, 2439, 323)), ("no", (1197, 724, 1211, 736))]
+PREFIXES = ["badge_", "route_", "bot_"]
+
+
+def test_the_box_names_what_goes_not_the_label():
+    """The icon of badge_theed_falls_bottom was found by its second line, "bott"."""
+    from jedai.harness.skills.datapad import asked_name, is_own_name
+    assert asked_name(CONFIRM) == "badge_ theed falls bottom"
+    assert is_own_name(asked_name(CONFIRM), PREFIXES)
+
+
+def test_a_waypoint_of_someone_else_is_never_own():
+    from jedai.harness.skills.datapad import asked_name, is_own_name
+    for name in ("Bottom of the falls", "botanical garden", "Routes", "Badges here", "", "home"):
+        assert not is_own_name(name, PREFIXES), name
+    assert asked_name([("really destroy bottom", (1143, 699, 1283, 717)), ("falls ?", (1287, 701, 1329, 715))]) == "bottom falls"
+    assert not is_own_name("bot_goal_1", PREFIXES, keep=["bot_goal_1"])
+
+
+def test_an_anomaly_takes_only_this_runs_pictures(tmp_path):
+    """25 Dec: 150 pictures since 7 November went along every time, 60 MB on a disk with 2 GB left."""
+    import os
+    import time
+    from jedai.harness.skills.datapad import step_files
+    for name, age in (("01_old.jpg", 40 * 86400), ("02_now.jpg", 5), ("reads.txt", 5)):
+        (tmp_path / name).write_text("x")
+        os.utime(tmp_path / name, (time.time() - age,) * 2)
+    assert [f.name for f in step_files(tmp_path)] == ["02_now.jpg"]
+    assert step_files(tmp_path / "nothing") == []

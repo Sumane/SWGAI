@@ -25,7 +25,7 @@ from pathlib import Path
 from ...data import load_clone_routes
 from ...navigation.route import RouteFollower
 from ..skill import Result, Skill
-from .datapad import find_text, ocr_boxes
+from .datapad import find_text, ocr_boxes, step_files
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -147,7 +147,7 @@ class RecoverFromDeath(Skill):
         root = ROOT / "data" / "live" / "anomalies"
         d = root / f"{stamp}_recover_{reason}"
         d.mkdir(parents=True, exist_ok=True)
-        for f in sorted(self._dir().glob("[0-9][0-9]_*")):
+        for f in step_files(self._dir()):
             shutil.copy2(f, d / f.name)
         rec = {"time": stamp, "skill": self.name, "reason": reason, "dir": str(d), **info}
         (d / "anomaly.json").write_text(json.dumps(rec, indent=1, default=str))

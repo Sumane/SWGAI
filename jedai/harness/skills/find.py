@@ -217,7 +217,14 @@ class FindNearest(TravelTo):
                 return True
             return False
         est, done = None, False
-        for i in range(2):
+        if place is not None and far <= 40:
+            # 25 Dec: he stood 4 m from the spot he had used before, read "6 m", and went off to measure
+            # where the terminal is. First the spot he knows.
+            self._walk([(place["x"], place["z"])], f"where he used the {place['name']} before")
+            p, g = self._reading(info, "known_spot", readings)
+            if in_reach(p, g):
+                pos, got, done = p, g, True
+        for i in range(0 if done else 2):
             keys.tap("FORWARD", 1.4)
             self.sleep(0.4)
             p, g = self._reading(info, f"spot{i + 2}", readings)
@@ -242,6 +249,17 @@ class FindNearest(TravelTo):
             print(f"[find] {got[0]} worked out at ({est[0]:.1f}, {est[1]:.1f}), fit {est[2]:.1f} m, from {len(readings)} readings")
             self._walk([(est[0], est[1])], f"{what} at ({est[0]:.0f}, {est[1]:.0f})")
             pos, g = self._reading(info, f"after_walk{attempt}", readings)
+            if g is None:
+                # 25 Dec: 3 m from the mission terminal, the bar's "(3m)" read as "(&m)" twice over the pink
+                # marble behind it, and a delivery ended with "not reached". Turn a little: another
+                # background. If that doesn't help, what he worked out will do, when it fits.
+                self._turn(35.0)
+                pos, g = self._reading(info, f"after_turn{attempt}", readings)
+            if g is None and pos is not None and est[2] <= 1.5:
+                off = math.hypot(est[0] - pos[0], est[1] - pos[1])
+                if off <= use_range - 1.0:
+                    print(f"[find] the distance can't be read here; by his own measuring it's {off:.0f} m away")
+                    g = (got[0], int(round(off)))
             if g is None:
                 break
             got = g

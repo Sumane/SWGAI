@@ -54,6 +54,14 @@ def ocr_boxes(ocr, img, x0=0, y0=0):
     return out
 
 
+def step_files(folder: Path, max_age_s: float = 1800.0) -> list[Path]:
+    """The numbered step pictures of this run, for an anomaly folder. 25 Dec: the travel, find and mission
+    folders are never emptied, so every anomaly took along 150 pictures since 7 November, 60 MB a time, on
+    a disk with 2 GB left."""
+    newest = time.time() - max_age_s
+    return [f for f in sorted(folder.glob("[0-9][0-9]_*")) if f.stat().st_mtime >= newest] if folder.exists() else []
+
+
 def norm(s: str) -> str:
     """Compare names despite OCR: lower-case, '_' and '-' and spaces alike."""
     return re.sub(r"[\s_\-.]+", "_", (s or "").lower()).strip("_")      # a panel row can have no name read
@@ -153,6 +161,27 @@ def confirm_ok_xy(boxes, frame_shape, *words):
     return qcx + int(71 * sx), ask[1] + int(24 * sy)
 
 
+def asked_name(boxes) -> str:
+    """The whole name in "Really destroy <name> ?", joined from the boxes of that line. The OCR cuts it
+    up at every underscore: "really destroy badge_" | "theed" | "falls" | "bottom" (25 Dec)."""
+    ask = next(((t, b) for t, b in boxes if "really destroy" in t), None)
+    if ask is None:
+        return ""
+    t0, a = ask
+    hh = max(a[3] - a[1], 1)
+    rest = sorted((b[0], t) for t, b in boxes if b is not a and b[0] >= a[2] - 2
+                  and abs((b[1] + b[3]) - (a[1] + a[3])) / 2 <= 0.5 * hh and b[0] - a[2] <= 40 * hh)
+    return " ".join([t0.split("really destroy", 1)[1].strip()] + [t for _x, t in rest]).strip(" ?")
+
+
+def is_own_name(name, prefixes, keep=()) -> bool:
+    """Is this one of the bot's own waypoints (its prefix, underscore and all), and not one to keep?"""
+    n = norm(name)
+    if any(n.startswith(k) or k.startswith(n) for k in map(norm, keep) if k):
+        return False
+    return any(n.startswith(norm(p) + "_") for p in prefixes)
+
+
 def waypoint_labels(boxes, region, prefixes, keep=(), names=()):
     """
     Labels under waypoint icons that start with one of `prefixes` (the bot's
@@ -232,7 +261,7 @@ class CleanWaypoints(Skill):
         root = self._dir().parent / "anomalies"
         d = root / f"{stamp}_{self.name}_{reason}"
         d.mkdir(parents=True, exist_ok=True)
-        for f in sorted(self._dir().glob("[0-9][0-9]_*")):
+        for f in step_files(self._dir()):
             shutil.copy2(f, d / f.name)
         rec = {"time": stamp, "skill": self.name, "reason": reason, "dir": str(d), **info}
         (d / "anomaly.json").write_text(json.dumps(rec, indent=1, default=str))
@@ -397,7 +426,12 @@ class CleanWaypoints(Skill):
                 import difflib
                 named = any(difflib.SequenceMatcher(None, _letters(said), _letters(nm)).ratio() >= 0.7 and reads_like(label, nm)
                             for nm in names)       # the box names a waypoint from the panel, and that's the one we clicked
-                if ask is None or len(said) < 3 or not (named or said.startswith(want[:8]) or want.startswith(said[:8])):
+                # 25 Dec: a long name is written on two lines under its icon, and "badge_theed_" / "falls_bott..."
+                # was found by its second line ("bott" ~ "bot_"). The box asked for badge_theed_falls_bottom, the
+                # check wanted "bott", and a delivery stopped before it began. What counts is what the box says it
+                # will destroy: one of the bot's own waypoints may go, whichever line of its label was clicked.
+                own = is_own_name(asked_name(boxes), prefixes, keep)
+                if ask is None or len(said) < 3 or not (own or named or said.startswith(want[:8]) or want.startswith(said[:8])):
                     print(f"[datapad] confirm box didn't check out for {label}: asked={asked!r}")
                     # not the box we expected, or it names another waypoint: back out
                     self._anomaly("confirm_mismatch", label=label, asked=asked)
