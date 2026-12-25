@@ -424,3 +424,44 @@ def test_a_thin_wall_he_always_walked_past_is_not_tried_cell_by_cell(tmp_path):
     assert pl._edge_cost((-1, 0), (0, 0)) == pytest.approx(before + 48.0)
     ev2.add_pass((-1, 0), (0, 0))                                # he did cross it: ordinary ground
     assert pl._edge_cost((-1, 0), (0, 0)) < before + 1.0
+
+
+# --- 25 Dec, Theed: 90 m of wall at 45 degrees, 16 bumps, and he tried every gap of 5 m between them ---
+def _wall(tmp_path, bumps):
+    from jedai.navigation.grid_db import NavDatabase
+    ev = MoveEvidence(NavDatabase(str(tmp_path / "w.db"), resolution=1), "naboo", 1.0)
+    for a, b in bumps:
+        ev.add_fail(a, b)
+    return ev
+
+
+def test_between_bumps_into_one_wall_is_more_wall(tmp_path):
+    from jedai.navigation.dstar_lite import DStarLite
+    from jedai.navigation.grid_db import NavDatabase
+    ev = _wall(tmp_path, [((0, 1), (0, 0)), ((8, 1), (8, 0))])                 # pushed south, twice
+    assert ev.line[(4, 0)] == 2 and (4, 1) not in ev.line and (12, 0) not in ev.line
+    ev.add_fail((16, 1), (16, 0))
+    assert ev.line[(12, 0)] == 3                                            # the more, the surer
+    assert (4, 0) in ev.zone and ev.line_new                                 # D* must price it again
+    pl = DStarLite(NavDatabase(str(tmp_path / "w.db"), resolution=1), "naboo", resolution=1)
+    pl.evidence = ev
+    before = pl._edge_cost((12, 1), (12, 0))
+    pl.ev["line"] = 5.0
+    assert pl._edge_cost((12, 1), (12, 0)) == before + 15.0
+    ev.add_pass((12, 1), (12, 0))                                            # there was a gap after all
+    assert pl._edge_cost((12, 1), (12, 0)) <= before
+
+
+def test_no_line_where_it_is_not_one_wall(tmp_path):
+    assert not _wall(tmp_path, [((0, 1), (0, 0)), ((8, -1), (8, 0))]).line       # from two sides: two things
+    (tmp_path / "b").mkdir()
+    assert not _wall(tmp_path / "b", [((0, 1), (0, 0)), ((0, 9), (0, 8))]).line  # pushed along it
+    (tmp_path / "c").mkdir()
+    ev = _wall(tmp_path / "c", [((0, 1), (0, 0))])
+    ev.add_pass((4, 1), (4, 0))
+    ev.add_fail((8, 1), (8, 0))
+    assert not ev.line                                                       # he has walked through there
+    (tmp_path / "d").mkdir()
+    ev = _wall(tmp_path / "d", [((0, 1), (0, 0)), ((8, 1), (8, 0))])
+    ev.lend({(-5, -5), (20, 20)}, set())                                     # a port's building: short walls, doors
+    assert not ev.line

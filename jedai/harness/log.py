@@ -3,6 +3,11 @@ One JSON line per skill call: state before/after, who decided, outcome, time.
 This is the future training data for a learned System 2, so it records
 everything, including precondition refusals and exceptions.
 Real use: SkillLog(settings.data_path("harness_logs")).
+
+25 Dec (ROLES task A3): decisions too, in decisions.jsonl beside it. A decision is a choice between options somebody
+could have made otherwise: which mission, which port, what to do after a failure. One line when it is made (state,
+options, choice, who and why), one when it's known how it went. tools/decisions.py reads them back; whoever takes a
+rule over later (the small model) is measured against these lines.
 """
 
 from __future__ import annotations
@@ -16,6 +21,20 @@ from .skill import Result, Skill
 from .state import WorldState
 
 
+class Decision:
+    """One choice, waiting for its outcome."""
+
+    def __init__(self, log: "SkillLog", ident: str, name: str):
+        self.log, self.id, self.name, self.t0, self.ended = log, ident, name, log.clock(), False
+
+    def end(self, ok: bool, reason: str = "", **info) -> None:
+        if self.ended:                             # (the first word on it counts)
+            return
+        self.ended = True
+        self.log._write_decision({"t": self.log.clock(), "type": "outcome", "id": self.id, "name": self.name, "ok": bool(ok),
+                                  "reason": reason, "secs": round(self.log.clock() - self.t0, 1), **info})
+
+
 class SkillLog:
     def __init__(self, folder: str | Path, clock=time.time):
         self.clock = clock
@@ -27,6 +46,7 @@ class SkillLog:
             n += 1
         self._dir.mkdir(parents=True)
         self._f = open(self._dir / "skills.jsonl", "a")
+        self._n = 0
 
     @property
     def session_dir(self) -> Path:
@@ -35,6 +55,22 @@ class SkillLog:
     def _write(self, rec: dict) -> None:
         self._f.write(json.dumps(rec, default=str) + "\n")
         self._f.flush()
+
+    def _write_decision(self, rec: dict) -> None:
+        try:
+            with open(self._dir / "decisions.jsonl", "a") as f:
+                f.write(json.dumps(rec, default=str) + "\n")
+        except OSError:                            # a log is never worth a run (the disk is nearly full)
+            pass
+
+    def decide(self, name: str, options: list, choice: int | None, state: WorldState, why: str = "", by: str = "rule",
+               margin: float | None = None) -> Decision:
+        """`choice` is the option's place in `options` (None: none of them would do)."""
+        self._n += 1
+        d = Decision(self, f"{self._dir.name}#{self._n}", name)
+        self._write_decision({"t": d.t0, "type": "decision", "id": d.id, "name": name, "options": list(options), "choice": choice,
+                              "by": by, "why": why, "margin": margin, "state": state.snapshot()})
+        return d
 
     def note(self, kind: str, **fields) -> None:
         self._write({"t": self.clock(), "type": kind, **fields})

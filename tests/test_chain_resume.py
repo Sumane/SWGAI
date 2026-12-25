@@ -332,3 +332,34 @@ def test_the_stop_file_ends_this_run_and_no_later_one(tmp_path, monkeypatch):
     res = chain.deliver_many(3)
     assert not res.ok and res.data["tries"] == 1 and calls == []
     assert chain.clean_waypoints("x").reason == "stopped_by_file" and calls == []
+
+
+def test_a_mission_walk_is_told_what_is_known_of_the_place(tmp_path):
+    chain, calls, state = make_chain(tmp_path)
+    m = {"title": "Into the hot zone", "start_m": 189, "start_dir": "e", "destination_m": 106, "destination_dir": "sw",
+         "taken_at": {"planet": "naboo", "x": -4838, "z": 4158}}
+    chain.settings.planet = "naboo"
+    assert chain._sights("into te hot zone", m, "pickup") == [(-4838, 4158, 189, "e")]
+    assert chain._sights("into te hot zone", m, "destination") == [(-4838, 4158, 106, "sw")]
+    state.set("mission_sights", {"title": "into the hot zone", "leg": "pickup", "at": [(-4799.0, 4240.0, 200.0)]})
+    assert chain._sights("into te hot zone", m, "pickup")[1] == (-4799.0, 4240.0, 200.0, None)
+    assert len(chain._sights("into te hot zone", m, "destination")) == 1       # the other leg is another place
+    assert chain._sights("x", {}, "pickup") == []
+
+
+def test_what_the_first_delivery_paid(tmp_path):
+    """25 Dec 02:12, Theed: paid 84, and the log said "reward None": the chat line reads badly."""
+    from jedai.harness.skills.deliver import MissionNpc
+    lines = ["longer awayfrom keydoard", "start following vese i-ze,", "comp yout eda 0f 84 has weem placer vour bank account",
+             "amotner copy otthe antidote compounds vese t-ze says jumane larif; fortunately"]
+    npc = MissionNpc.__new__(MissionNpc)
+    npc.runner = types.SimpleNamespace(chat_since=lambda mark: lines)
+    npc.panel_dist = lambda title, reads=3: "gone"
+    out = npc._outcome("into the hot zone", 4, 0)
+    assert out["result"] == "completed" and out["reward"] == 84
+    lines[2] = "nothing to read here"                                   # then what the terminal promised
+    assert npc._outcome("into the hot zone", 4, 0)["result"] == "completed"
+    chain, _calls, state = make_chain(tmp_path, npc_queue=[Result("ok", ""), Result("ok", "completed", {"reward": None})])
+    state.set("missions", [{"title": "Inheritance Notification", "payment": 177}])
+    res = chain.deliver(resume={"title": "Inheritance Notification", "leg": "pickup"})
+    assert res.data["reward"] == 177 and res.data["reward_from"] == "terminal"

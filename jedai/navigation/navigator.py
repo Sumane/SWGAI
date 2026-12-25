@@ -217,6 +217,17 @@ class Navigator:
                     self.r.planner.evidence_changed(n)
             prev = n
 
+    def forget_since(self, since: float) -> int:
+        """The game stood still from then on (crashed): the bumps he has had since are nothing he walked into."""
+        ev = self._evidence()
+        if ev is None:
+            return 0
+        cells = ev.take_back(since)
+        for c in cells:
+            self.r.planner.evidence_changed(c)
+        self._ev("bumps_taken_back", n=len(cells))
+        return len(cells)
+
     def remember_way(self, points) -> int:
         """
         He has arrived: the way he came, without its loops and dead ends, is walked ground. Returns the
@@ -664,7 +675,8 @@ class Navigator:
         lim, e = float(self.cfg.get("estimate_known_m", 0.0)), self.estimator
         if lim <= 0 or e.sigma_m is None or e.rms is None or self.mounted:
             return False
-        return (len(e.readings) >= int(self.cfg.get("estimate_known_readings", 8)) and e.sigma_m <= lim
+        enough = 3 if e.sights else int(self.cfg.get("estimate_known_readings", 8))
+        return (len(e.readings) >= enough and e.sigma_m <= lim
                 and e.rms <= 2.0 and e.baseline() >= 30.0)
 
     def _check_known_estimate(self, pos, dist):
@@ -938,6 +950,19 @@ class Navigator:
         if h is None or want < 0.8 or self._evidence() is None:
             return True
         gx, gz = pos[0] - start[0], pos[1] - start[1]
+        # 25 Dec, live, 43 walks: after a turn, a 1 m hop didn't move him at all 31% of the time, a 2 m hop 9%:
+        # he hadn't got going yet. On an avenue in Theed he had walked three times that wrote down "blocked"
+        # to the south, west and east of one spot, and he then ran straight off across it. So the first
+        # time a short hop does nothing, nothing is written down: the same again, pushed longer.
+        if want < 1.8 and math.hypot(gx, gz) < 0.5 and self.cfg.get("hop_try_twice", True):
+            here = (self._node(*start), int(round(math.atan2(h[1], h[0]) / (math.pi / 4.0))) % 8)
+            if self._stood != here:
+                self._stood, self._hop_more = here, float(self.cfg.get("hop_again_s", 0.35))
+                return True
+            self._stood = None
+            self._blame_step(start, h, 1.0)
+            return False
+        self._stood = None
         along, side = gx * h[0] + gz * h[1], abs(gx * h[1] - gz * h[0])
         # Pushed well to the side is a slide even if it also took him forwards. 24 Dec 16:52, Coronet
         # hall: aimed north-east he ended 3 m east and 1 m south, half the hop "along", so nothing was
@@ -956,6 +981,7 @@ class Navigator:
             self._ev("slide", pos=pos, into=(round(mx, 1), round(mz, 1)), metres=round(math.hypot(gx, gz), 1))
         return False
 
+    _stood = None                    # (cell, direction) of a short hop that did nothing, waiting for its second go
     _missed = None                   # {(from cell, aimed cell): short hops that ended in another cell}
 
     def _missed_again(self, start, pos, want, h):

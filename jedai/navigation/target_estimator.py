@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import math
 
+# the mission terminal's "189m to the E": x is east, z is north
+COMPASS_DEG = {"e": 0, "ne": 45, "n": 90, "nw": 135, "w": 180, "sw": 225, "s": 270, "se": 315}
 ARROW_DEG = {"N": 0, "NE": 45, "E": 90, "SE": 135, "S": 180, "SW": 225, "W": 270, "NW": 315}
 
 
@@ -56,15 +58,28 @@ class TargetEstimator:
         self.sign = right_turn_sign
         self.huber_k = 2.5        # residuals beyond 2.5 sigma count as outliers
         self.readings = []   # (x, z, d, bearing or None)
+        self.sights = 0      # how many of them come from before this walk (add_sight)
         self.estimate = None
         self.rms = None
         self.sigma_m = None  # honest 1-sigma position uncertainty (worst direction), metres
 
     def reset(self):
         self.readings.clear()
+        self.sights = 0
         self.estimate = None
         self.rms = None
         self.sigma_m = None
+
+    def add_sight(self, x, z, dist, direction=None):
+        """
+        What is known about the target from somewhere else, before this walk: "189 m to the E" of the mission
+        terminal, or the distance on the panel at another spot. 25 Dec: a mission's waypoint has no coordinates,
+        but the terminal says how far it is and which way, and the panel says how far from here: two circles and
+        a direction are a place.
+        """
+        b = COMPASS_DEG.get(str(direction or "").lower())
+        self.readings.insert(self.sights, (float(x), float(z), float(dist), None if b is None else math.radians(b)))
+        self.sights += 1
 
     def add(self, pos, dist, arrow=None, heading=None) -> bool:
         """Record a reading if we've moved far enough since the last one. Returns True if added."""
@@ -77,7 +92,8 @@ class TargetEstimator:
         self.readings.append((pos[0], pos[1], float(dist), arrow_bearing(heading, arrow, self.sign)))
         if len(self.readings) > self.max_readings:
             # keep the first reading (widest baseline) and the most recent ones
-            self.readings = self.readings[:1] + self.readings[-(self.max_readings - 1):]
+            keep = max(1, self.sights)
+            self.readings = self.readings[:keep] + self.readings[-(self.max_readings - keep):]
         return True
 
     def baseline(self) -> float:
@@ -166,7 +182,7 @@ class TargetEstimator:
         if guess is None or not self.readings:
             return None
         lx, lz, ld = self.readings[-1][:3]
-        if len(self.readings) < 3:
+        if len(self.readings) < (2 if self.sights and self.baseline() >= 30.0 else 3):
             self.estimate, self.rms = guess, None
             self.sigma_m = ld * math.tan(self.half_width)
             return guess
@@ -175,7 +191,8 @@ class TargetEstimator:
         # started exactly on the line can sit there.
         g_ang = math.atan2(guess[1] - lz, guess[0] - lx)
         sols = []
-        for a in (0, -30, -15, -6, 6, 15, 30):
+        # (a sight's direction was seen from somewhere else: from here it can be anywhere)
+        for a in (0, -30, -15, -6, 6, 15, 30) if not self.sights else (0, -30, -15, 15, 30, 60, -60, 90, -90, 135, -135, 180):
             ang = g_ang + math.radians(a)
             sols.append(self._solve_from(lx + ld * math.cos(ang), lz + ld * math.sin(ang)))
         sols.sort(key=lambda t: t[3])

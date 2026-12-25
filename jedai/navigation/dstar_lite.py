@@ -161,7 +161,7 @@ class DStarLite:
                        per_unit=1.0, ceiling=30.0, vision_clear_step=0.6, vision_clear_floor=1.3,
                        legacy_blocked=1.0, legacy_suspect=0.3, near_fail=10.0, beyond_ceiling=0.1,
                        region=3.0, region_r=2, clearance=0.0, w_now=0.0,
-                       between=0.0, between_max=10.0, known_factor=1.0,
+                       between=0.0, between_max=10.0, known_factor=1.0, line=0.0,
                        twin_cost=1.5, twin_wall=0.0)     # = config/settings.yaml planner.move_evidence
 
 
@@ -422,6 +422,9 @@ class DStarLite:
             extra += e["region"] * self.evidence.near_failed(b, int(e["region_r"]))
         if e["twin_wall"] > 0 and passes < 1.0 and not walked and b in getattr(self.evidence, "twin_wall", ()):
             extra += e["twin_wall"]                      # he bumped into it in the same building elsewhere
+        if e["line"] > 0 and passes < 1.0 and not walked:
+            # between bumps into one long wall: the more there are, the surer
+            extra += e["line"] * getattr(self.evidence, "line", {}).get(b, 0.0)
         # never crossed, though he often walked past on both sides: probably not by chance
         if e["between"] > 0 and passes < 1.0 and not walked and hasattr(self.evidence, "between"):
             extra += e["between"] * min(e["between_max"], self.evidence.between(b))
@@ -712,6 +715,9 @@ class DStarLite:
             flips.discard(tuple(node))
             r = 1 + (int(self.ev["region_r"]) if self.ev["region"] > 0 else 1)
         self._update_around(node, r=r)
+        new = getattr(self.evidence, "line_new", None)
+        while new:
+            self._update_around(new.pop(), r=1)
         self._dirty = True
 
     def _update_around(self, node, r: int = 2):

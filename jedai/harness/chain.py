@@ -16,6 +16,7 @@ import time
 
 from ..data import load_terminals, load_travel_ports, load_world_points
 from ..control.keys import stop_file
+from .cards import next_steps
 from .skill import Result
 from .skills.datapad import title_match
 from .skills.travel import match_point, nearest_point
@@ -33,6 +34,9 @@ class Chain:
         self.registry, self.state, self.log, self.settings = registry, state, log, settings
         self.read_position, self.say = read_position, say
         self.steps: list[tuple[str, Result]] = []
+        self.reboots = 0
+        self._waiting = None                       # (skill, the decision whose outcome it is)
+        self._mission_choice = None                # the mission he's on, as a decision that waits for its outcome (log.py)
 
     def step(self, skill: str, why: str, **args) -> Result:
         if stop_file():
@@ -41,7 +45,19 @@ class Chain:
         self.say(f"[chain] {len(self.steps) + 1}. {skill}: {why}")
         res = self.log.run_logged(self.registry.get(skill), self.state, "chain", **args)
         self.steps.append((skill, res))
+        if self._waiting is not None and self._waiting[0] == skill:
+            self._waiting[1].end(res.ok, res.reason)
+            self._waiting = None
         self.say(f"[chain]    -> {res.status} {res.reason}")
+        if not res.ok and res.data is not None and next_steps(skill, res.reason):
+            res.data.setdefault("next", next_steps(skill, res.reason))      # (a hint for whoever decides; cards.py)
+        if not res.ok and skill != "boot" and self._crashed(res):
+            # 25 Dec 02:47: the client crashed half-way through a delivery. Start it again; what he was on
+            # is still held on the server, and whoever called carries on from there.
+            self.reboots += 1
+            self.say(f"[chain] the game has crashed ({self.reboots})")
+            up = self.reboots <= self.MAX_REBOOTS and self.boot().ok
+            return Result("failed", "game_crashed", {**(res.data or {}), "failed_step": skill, "recovered": up})
         if not res.ok and skill != "recover_from_death" and self._died(res):
             # a step failed because we died: clone and walk out, then report the failure
             self.state.set("dead", True)
@@ -49,6 +65,30 @@ class Chain:
             self.state.set("dead", not rec.ok)
             return Result("failed", "dead", {**(res.data or {}), "failed_step": skill, "recovered": rec.ok})
         return res
+
+    MAX_REBOOTS = 2
+
+    def _crashed(self, res: Result) -> bool:
+        """Only asked when a step has failed: is the game itself gone? (The picture stands still, to the pixel.)"""
+        if res.reason == "game_frozen":
+            return True
+        if "boot" not in self.registry.names() or str(res.reason).startswith("precondition"):
+            return False
+        try:
+            s = self.registry.get("boot").runner.screen
+            if s.still_for() < 1.0:                    # (it has just been looking at a moving one)
+                s.grab()
+                if s.still_for() == 0.0:
+                    return False
+            return bool(self.registry.get("boot")._picture_is_dead())
+        except Exception:
+            return False
+
+    def _then(self, skill: str, reason: str, choice: str) -> None:
+        """What he does after a step has failed, as a decision. The next step of that name is its outcome."""
+        options = next_steps(skill, reason)
+        options = options if choice in options else options + [choice]
+        self._waiting = (choice, self.log.decide(f"after {skill}: {reason}", options, options.index(choice), self.state))
 
     def _died(self, res: Result) -> bool:
         """Only asked when a step has failed: did it fail because we're dead?"""
@@ -451,6 +491,11 @@ class Chain:
         wp, place = data.get("waypoint"), data.get("nearest_known")
         pos = self._pos()
         known_near = place is not None and place.get("dist", 1e9) <= walk_limit_m
+        pick = None
+        if res.ok and known_near:
+            pick = self.log.decide("which_place", [f"known: {place['name']}, {place['dist']:.0f} m",
+                                                   f"/find: {(wp or {}).get('name')}, {(wp or {}).get('dist')} m"],
+                                   1 if _avoid_known else 0, self.state, why=what)
         if res.ok and known_near and not _avoid_known:
             # 16 Nov: /find led to a wall with no terminal behind it. A place we've stood at and
             # used ourselves is better ground truth than /find's waypoint: go there.
@@ -461,7 +506,9 @@ class Chain:
             if res.ok:
                 res = self.step("find_nearest", f"closest {what}, at the place we know", what=what, near=True)
                 if res.ok:
+                    pick.end(True)
                     return res
+            pick.end(False, res.reason)
             self.say(f"[chain] the known {what} didn't work out ({res.reason}): trying /find's waypoint")
             return self.find(what, walk_limit_m=walk_limit_m, _hopped=_hopped, _avoid_known=True)
         if res.ok:
@@ -482,6 +529,7 @@ class Chain:
             if dist > 150 and h.get("mount_key") and not self.state.get("mounted", False):
                 self.step("mount", f"{dist} m to go")          # a failed mount isn't fatal: walk
             res = self.step("follow_waypoint", f"the /find waypoint, {dist} m", expect=dist, stop=8.0)
+            pick.end(res.ok, res.reason) if pick is not None else None
             self.runner_chat("/find clear")
         elif place is not None:
             self.say(f"[chain] no {what} found from here; nearest known: {place['name']} "
@@ -508,6 +556,15 @@ class Chain:
             self.state.set("find_duds", duds[-50:])
             self.say(f"[chain] /find's waypoint for {what} had nothing to target ({res.reason}): logged as a dud")
         return res
+
+    def talk(self, what: str, say=()) -> Result:
+        """Go to the closest <what> (junk, trainer_artisan ...) and talk: see what he offers, or give these answers."""
+        res = self.find(what)
+        if not res.ok:
+            return res
+        from ..navigation.places import kind_info
+        return self.step("converse", f"talk to the {what}" + (f": {', '.join(say)}" if say else ": see what he offers"),
+                         who=kind_info(what)["target"] or what, say=list(say))
 
     def port_in(self, city: str, dist: float, pos, known: dict | None = None) -> dict | None:
         """The travel point in `city` (from the waypoint's name) to shuttle to. A city can have
@@ -561,6 +618,11 @@ class Chain:
                 return res
             mission = (res.data or {}).get("mission") or {}
             title = mission.get("title", "")
+            rows = (res.data or {}).get("missions") or []
+            self._mission_choice = self.log.decide(
+                "which_mission", rows, next((i for i, r in enumerate(rows) if r.get("title") == title
+                                             and r.get("payment") == mission.get("payment")), None), self.state,
+                why=self.settings.raw.get("harness", {}).get("mission_prefer", "short"))
             self.state.set("active_missions", (self.state.get("active_missions", []) or []) + [title])
             self.state.set("mission_resume", {"title": title, "leg": "pickup"})
             self.say(f"[chain] mission: {title!r}, destination {mission.get('destination_m')} m {mission.get('destination_dir')}")
@@ -582,6 +644,8 @@ class Chain:
             self.state.set("mission_resume", {"title": title, "leg": "destination"})
             res = self._mission_leg(title, mission, "destination", walk_limit_m)
         if res.ok and res.reason == "completed":
+            if (res.data or {}).get("reward") is None and mission.get("payment"):
+                res = Result(res.status, res.reason, {**(res.data or {}), "reward": mission["payment"], "reward_from": "terminal"})
             self.say(f"[chain] mission complete: {title!r}, reward {(res.data or {}).get('reward')} cr")
             self.state.set("missions_done", int(self.state.get("missions_done", 0) or 0) + 1)
             self.state.set("active_missions", [t for t in (self.state.get("active_missions", []) or [])
@@ -601,7 +665,7 @@ class Chain:
         through a mission). Every try is a line in data/live/missions/deliveries.jsonl."""
         t0, paid, done, tries, row, last = self.clock(), 0, 0, 0, 0, None
         path = self.settings.path("data_dir") / "live" / "missions" / "deliveries.jsonl"
-        resumed_before = False
+        resumed_before, going_on = False, None
         while done < count:
             if max_min is not None and self.clock() - t0 >= max_min * 60.0:
                 self.say(f"[chain] {max_min:.0f} minutes are up")
@@ -610,12 +674,17 @@ class Chain:
             self.say(f"[chain] delivery {done + 1} of {count} (try {tries}, {paid} credits so far)")
             res = self.deliver(resume=resume, walk_limit_m=walk_limit_m)
             d = res.data or {}
+            going_on.end(res.ok, res.reason) if going_on is not None else None
+            going_on = None
             ok = res.ok and res.reason == "completed"
             secs = self.clock() - t1
             if ok:
                 done, row, paid = done + 1, 0, paid + int(d.get("reward") or 0)
             else:
                 row += 1
+            if self._mission_choice is not None and (ok or resumed_before):       # (failed once: it gets a second go)
+                self._mission_choice.end(ok, res.reason, credits=d.get("reward") if ok else 0)
+                self._mission_choice = None
             rec = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "planet": self.settings.planet, "pos": self._pos(),
                    "ok": ok, "reason": res.reason, "paid": d.get("reward") if ok else None, "secs": round(secs),
                    "resumed": bool(resume), "title": (d.get("mission") or {}).get("title") or d.get("title")}
@@ -635,11 +704,17 @@ class Chain:
                 break
             if stop_file():
                 break
+            if res.reason == "game_crashed":
+                if not d.get("recovered"):
+                    break
+                row, resumed_before = row - 1, False         # not the mission's fault
             if row >= self.FAILS_IN_A_ROW:
                 self.say(f"[chain] {row} failures in a row: stopping")
                 break
             resume = None if resumed_before else self.resume_of()
             resumed_before = resume is not None
+            going_on = self.log.decide("after_a_failed_delivery", ["the same mission again", "drop it, take another"],
+                                       0 if resume else 1, self.state, why=res.reason)
             if resume is None:
                 self.state.set("mission_resume", None)
                 blocked = self.start()                   # drops the mission and cleans up, as a new run does
@@ -654,6 +729,19 @@ class Chain:
         if done >= count or (done and row == 0):
             return Result("ok", "", data)
         return Result("failed", last.reason if last is not None else "no_time", data)
+
+    def _sights(self, title: str, mission: dict, leg: str) -> list:
+        """What is known of where this leg goes: [(x, z, metres, direction or None)]. The terminal said how far
+        and which way, and an earlier try read the distance from a few spots (25 Dec: after 15 minutes he knew
+        the place to 2 m, and the next run started from nothing)."""
+        out, at = [], mission.get("taken_at")
+        far, way = ("start_m", "start_dir") if leg == "pickup" else ("destination_m", "destination_dir")
+        if at and mission.get(far) and at.get("planet", self.settings.planet) == self.settings.planet:
+            out.append((at["x"], at["z"], mission[far], mission.get(way)))
+        old = self.state.get("mission_sights") or {}
+        if old.get("leg") == leg and title_match(old.get("title"), title):
+            out += [(x, z, d, None) for x, z, d in old.get("at", [])]
+        return out
 
     def _fits_the_mission(self, d: int, mission: dict, leg: str) -> int:
         """
@@ -691,23 +779,33 @@ class Chain:
             if port is None:
                 return Result("failed", "no_port_for_mission", {"title": title, "leg": leg, "dist": d})
             self.say(f"[chain] {leg} is {d} m away: shuttle to {port['name']}")
+            names = [p["name"] for p in load_world_points().get(self.settings.planet, {}).get("travel", [])]
+            pick = self.log.decide("which_port", names, names.index(port["name"]) if port["name"] in names else None, self.state,
+                                   why=f"{leg} {d} m away")
             res = self.travel(port["name"])
             if not res.ok:
+                pick.end(False, res.reason)
                 return res
+            left = npc.panel_dist(title)
+            pick.end(isinstance(left, int) and left <= walk_limit_m, "" if isinstance(left, int) else "not_read", left_m=left)
             return self._mission_leg(title, mission, leg, walk_limit_m, hopped=True)
         # 16 Nov (Marc): the navigator brings us to 10 m (D* round whatever is in the way); the
         # last stretch is close_in's: stop-and-go by the arrow. If close_in can't get round
         # something, the navigator has one more go from where we are, then close_in again.
         near = 10.0
         h = self.settings.raw.get("harness", {})
+        sights = self._sights(title, mission, leg)
         target = None
         for attempt in range(2):
             if d > near + 4 or attempt:
                 if d > 150 and h.get("mount_key") and not self.state.get("mounted", False):
                     self.step("mount", f"{d} m to go")
                 res = self.step("follow_waypoint", f"'{title}' ({leg}), {d} m" + (" (again: close_in was blocked)" if attempt else ""),
-                                expect=None if attempt else d, label=title, stop=near)
+                                expect=None if attempt else d, label=title, stop=near, **({"sights": sights} if sights else {}))
                 target = res.data.get("target") or target
+                if res.data.get("seen_from"):
+                    self.state.set("mission_sights", {"title": title, "leg": leg, "at": res.data["seen_from"]})
+                    sights = self._sights(title, mission, leg)
                 if not res.ok:
                     return res
             if self.state.get("mounted", False) and "dismount" in self.registry.names():
@@ -719,6 +817,7 @@ class Chain:
                 break
             if res.reason not in ("blocked", "too_far") or attempt:
                 return res
+            self._then("close_in", res.reason, "follow_waypoint")
         res = self.step("mission_npc", f"talk to the {leg} NPC", title=title)
         if res.ok or res.reason != "npc_not_talked" or target is None:
             return res
@@ -737,6 +836,7 @@ class Chain:
                     return again
         if self.state.get("mounted", False) and "dismount" in self.registry.names():
             self.step("dismount", "D* to the NPC on foot")
+        self._then("mission_npc", res.reason, "navigate_to")
         nv = self.step("navigate_to", f"something between us and the {leg} NPC: D* to his spot "
                        f"({target[0]:.0f}, {target[1]:.0f})", x=target[0], z=target[1], label="route_npc", stop=3.0)
         if not nv.ok:

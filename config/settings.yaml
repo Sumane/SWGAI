@@ -161,6 +161,9 @@ navigation:
   hop_settle_max_s: 0.9         #   ... at most this long (the HUD runs behind)
   hop_back_s: 0.35              # after a bump: a short step back (the old 0.7 s from the 4th bump at one spot)
   hop_look_m: 14                # look this far along the route for the furthest point in a straight line
+  hop_try_twice: true           # 25 Dec: a hop of 1 m that did nothing is pushed again, hop_again_s longer, before it is
+  hop_again_s: 0.35             #   written down as a bump (after a turn 31% of them hadn't got going yet; 2 m: 9%)
+  frozen_s: 12                  # 25 Dec: the same picture to the pixel for this long = the client has crashed
   stand_to_arrive: true         # on foot, stand still while counting verify_readings at the goal
   pivot_by_reach: true          # 24 Dec: stop and turn on the spot when the next point lies inside the circle it can
   reach_min_deg: 30             #   run (5.4 m/s at 42 deg/s = 7.4 m radius) and is at least this far off the nose.
@@ -324,6 +327,8 @@ planner:
     twin_cost: 1.5              # 24 Dec: 15 of 16 starports are one building, and so are the outposts. Ground he walked
     twin_wall: 45.0             #   in the same building elsewhere costs this many times walked ground here, and what he
                                 #   bumped into there this many units (navigation/twins.py). 0 = every port from scratch
+    line: 5.0                   # 25 Dec: units on a cell that lies between bumps into one long wall, per bump on that line
+                                #   (Theed, 90 m of wall, 16 bumps: he tried every gap of 5 m between them). Outdoors only
     clearance: 0.7              # 24 Dec: per bumped cell right beside this one (3 at most), walked ground too:
                                 #   he keeps to the middle of a door instead of brushing its frame
     region: 6.0                 # units per OTHER failed cell within region_r cells (uncapped): failures

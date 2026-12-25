@@ -201,14 +201,24 @@ class LatchedKeyState:
             self._inner = self._make_inner()   # X connections aren't shared across threads
         finally:
             self._ready.set()
+        bad = 0
         while True:
             for k in self._keys:
                 try:
-                    if self._inner.is_pressed(k):
+                    if self._inner is not None and self._inner.is_pressed(k):
                         with self._lock:
                             self._seen.add(k)
+                    bad = 0
                 except Exception:
-                    pass
+                    # 25 Dec: the game's display goes down with a crashed client and comes up again with the
+                    # next one. On the old connection the kill key would never be seen again.
+                    bad += 1
+                    if bad * self._poll >= 1.0:
+                        bad = 0
+                        try:
+                            self._inner = self._make_inner()
+                        except Exception:
+                            time.sleep(1.0)
             time.sleep(self._poll)
 
     def is_pressed(self, key: str) -> bool:

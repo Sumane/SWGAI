@@ -242,6 +242,18 @@ class NavigateTo(Skill):
         return Result("stuck", outcome, data)
 
 
+def spread_out(readings, n=4):
+    """n of these (x, z, metres), as far apart as they go: enough to work out the place again."""
+    left, out = [tuple(float(v) for v in r) for r in readings], []
+    while left and len(out) < n:
+        best = left[0] if not out else max(left, key=lambda r: min(math.dist(r[:2], q[:2]) for q in out))
+        if out and min(math.dist(best[:2], q[:2]) for q in out) < 5.0:
+            break
+        out.append(best)
+        left.remove(best)
+    return out
+
+
 class FollowWaypoint(Skill):
     """Drive to a waypoint that is already set (e.g. by /find) when its position isn't known:
     the navigator picks it by the distance it shows and estimates where it is as it goes."""
@@ -250,10 +262,12 @@ class FollowWaypoint(Skill):
     def __init__(self, runner, settings, sleep=time.sleep):
         self.runner, self.settings, self.sleep = runner, settings, sleep
 
-    def run(self, state, expect: float | None = None, label: str | None = None, stop: float | None = None, **_) -> Result:
+    def run(self, state, expect: float | None = None, label: str | None = None, stop: float | None = None,
+            sights=(), **_) -> Result:
         try:
             # target_name=None makes navigate() ask on the console for a vehicle (16 Nov): never pass None
-            outcome = self.runner.navigate(target_name=label or "", expect_dist=expect, target_xz=None, stop_dist=stop)
+            more = {"sights": list(sights)} if sights else {}
+            outcome = self.runner.navigate(target_name=label or "", expect_dist=expect, target_xz=None, stop_dist=stop, **more)
         finally:
             _sync_mount(self.runner, state)
         pos = self.runner.read_position()
@@ -264,6 +278,9 @@ class FollowWaypoint(Skill):
         tx, tz = getattr(nav, "target_wx", None), getattr(nav, "target_wz", None)
         if tx is not None and tz is not None:
             data["target"] = (float(tx), float(tz))      # the navigator's estimate of the waypoint
+        seen = getattr(getattr(nav, "estimator", None), "readings", None)
+        if seen:
+            data["seen_from"] = spread_out([r[:3] for r in seen])     # for the next try: where he read which distance
         if outcome == "arrived":
             return Result("ok", "", data)
         if outcome in ("dead", "no_waypoint", "lost_waypoint") or outcome.startswith("crashed"):

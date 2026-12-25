@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import time
+import zlib
+
 import cv2
 import numpy as np
 
@@ -16,6 +19,7 @@ class Screen:
         self.monitor_index = monitor_index
         self.display = display
         self._sct = None
+        self._seen = None                  # (fingerprint, first seen, last seen) of the present picture
 
     @classmethod
     def from_settings(cls, settings):
@@ -34,7 +38,33 @@ class Screen:
         if self.monitor_index >= len(mons):
             raise RuntimeError(f"screen.monitor_index {self.monitor_index} doesn't exist; "
                                f"this display has monitors 1..{len(mons) - 1}")
-        return cv2.cvtColor(np.array(sct.grab(mons[self.monitor_index])), cv2.COLOR_BGRA2BGR)
+        frame = cv2.cvtColor(np.array(sct.grab(mons[self.monitor_index])), cv2.COLOR_BGRA2BGR)
+        self.note(frame)
+        return frame
+
+    def close(self) -> None:
+        """Let go of the display (the next grab opens it again). Before the game's display goes down with a
+        crashed client: Xlib ends the whole program when a display it holds disappears."""
+        sct, self._sct, self._seen = self._sct, None, None
+        if sct is not None:
+            try:
+                sct.close()
+            except Exception:  # noqa: BLE001 - gone is gone
+                pass
+
+    def note(self, frame, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        mark = zlib.crc32(np.ascontiguousarray(frame[::8, ::8]).tobytes())
+        first = self._seen[1] if self._seen is not None and self._seen[0] == mark else now
+        self._seen = (mark, first, now)
+
+    def still_for(self) -> float:
+        """
+        How long every grab has shown exactly the same picture, in seconds. A running game never does that for
+        long: he breathes, people walk about. 25 Dec 02:47: the client crashed on the way to the shuttle, its last
+        picture stayed up with the coordinates on it, and he "walked" against it for five minutes, nine bumps.
+        """
+        return 0.0 if self._seen is None else self._seen[2] - self._seen[1]
 
 
 def safe_crop(img, x1, y1, x2, y2):

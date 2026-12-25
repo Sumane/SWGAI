@@ -387,7 +387,7 @@ class TakeMission(Skill):
         mission = {k: pick[k] for k in ("creator", "title", "payment", "start_m", "start_dir")}
         if detail:
             mission.update({k: detail[k] for k in ("start_m", "start_dir", "destination_m", "destination_dir", "reward")
-                            if k in detail})
+                            if detail.get(k) is not None})          # (not read here: what the list said stays)
             mission["fields"] = detail["fields"]
             print(f"[mission] details: {detail['fields']}")
         pos = state.position()

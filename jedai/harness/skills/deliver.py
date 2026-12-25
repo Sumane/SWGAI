@@ -209,6 +209,9 @@ class MissionNpc(FindNearest):
     def _outcome(self, title, d0, mark):
         lines = [ln.lower() for ln in (self.runner.chat_since(mark) if mark is not None else [])]
         done = next((ln for ln in lines if "mission complete" in ln), None)
+        # 25 Dec, the first delivery: "comp... yout ... eda 0f 84 has weem placer vour bank account"
+        paid = next((m for m in (re.search(r"(?:reward of|\bof|0f)\s*([\d,]+)\s+[hn]as\b", ln) for ln in lines) if m), None)
+        done = done or (paid.string if paid else None)
         # 17 Nov: picked up on the first talk ("This speech needs to be delivered...", Bine Enane
         # says to Sumane Larif) but not recognised: the chat OCR read "says sumane larif", without
         # the "to", and the waypoint distance before the talk wasn't read. Any "says" line after
@@ -218,7 +221,7 @@ class MissionNpc(FindNearest):
         d1 = self.panel_dist(title, reads=3)
         out = {"chat": lines[-4:], "waypoint_after": d1, "result": None}
         if done:
-            m = re.search(r"reward of\s*([\d,]+)", done)
+            m = re.search(r"reward of\s*([\d,]+)", done) or paid
             out.update(result="completed", reward=int(m.group(1).replace(",", "")) if m else None)
         elif again:
             out["result"] = "picked_up"            # "why are you still here? go deliver that item"

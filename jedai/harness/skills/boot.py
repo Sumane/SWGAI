@@ -53,10 +53,12 @@ def _has(texts, *words):
 
 
 def classify_screen(boxes) -> str:
-    """One of: windowed_dialog, login_error, connecting, login, char_select, splash,
+    """One of: crashed, windowed_dialog, login_error, connecting, login, char_select, splash,
     loading, other. 'other' is anything else, including the game world (checked
     with the HUD, not text)."""
     texts = [t for t, _ in boxes]
+    if _has(texts, "serious problem", "needs to close", "sorry for the inconv") or _has(texts, "has encountered a"):
+        return "crashed"                   # Wine's box, over the last picture (HUD and all) of the dead client
     if _has(texts, "could not run", "windowed mode"):
         return "windowed_dialog"
     login_ui = _has(texts, "log in", "username", "password", "login server")
@@ -173,6 +175,75 @@ class BootToGame(CleanWaypoints):
     def _running(pattern: str) -> bool:
         return subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode == 0
 
+    @staticmethod
+    def _controller_pids() -> list[int]:
+        out = []
+        for p in Path("/proc").glob("[0-9]*"):
+            try:
+                args = (p / "cmdline").read_bytes().decode(errors="replace").split("\0")
+            except OSError:
+                continue
+            if "python" in args[0] and any(a.endswith("run_controller.py") for a in args[1:3]):
+                out.append(int(p.name))
+        return out
+
+    def _client_pids(self) -> list[int]:
+        """The game client's own processes: started as SWGEmu.exe, not merely mentioning it."""
+        out = []
+        for p in Path("/proc").glob("[0-9]*"):
+            try:
+                arg0 = (p / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
+                comm = (p / "comm").read_text().strip()
+            except OSError:
+                continue
+            if re.split(r"[\\/]", arg0)[-1].lower() == "swgemu.exe" or comm.lower() == "swgemu.exe":
+                out.append(int(p.name))
+        return out
+
+    def _picture_is_dead(self, looks: int = 6, gap_s: float = 1.6) -> bool:
+        """The same picture to the last pixel for eight seconds: a client that has hung or crashed."""
+        s = getattr(self.runner, "screen", None)
+        if not hasattr(s, "still_for"):
+            return False
+        for _ in range(looks):
+            s.grab()
+            if s.still_for() == 0.0 and _:
+                return False
+            self.sleep(gap_s)
+        return s.still_for() >= 0.6 * looks * gap_s
+
+    def _end_client(self, boxes) -> bool:
+        """Get rid of a crashed client: the box's own Close button, and if that isn't enough, its process."""
+        import os
+        import signal
+        btn = [b for t, b in boxes if t.strip(" .[]|").lower() == "close"]
+        if btn:
+            self.runner.keys.click(*_centre(btn[-1]))
+        # the display goes down with the client: nothing of ours may hang on to it
+        if hasattr(getattr(self.runner, "screen", None), "close"):
+            self.runner.screen.close()
+        for sig in (None, signal.SIGTERM, signal.SIGKILL):
+            if sig is not None:
+                for pid in self._client_pids():
+                    print(f"[boot] ending the crashed client (pid {pid})")
+                    try:
+                        os.kill(pid, sig)
+                    except OSError:
+                        pass
+            for _ in range(5):
+                if not self._client_pids():
+                    break
+                self.sleep(1.0)
+            else:
+                continue
+            for pid in self._controller_pids():        # (it still talks to the old display; run() starts another)
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+            return True
+        return False
+
     def _launch_game(self):
         d = self._dir()
         d.mkdir(parents=True, exist_ok=True)
@@ -258,6 +329,7 @@ class BootToGame(CleanWaypoints):
     # --- the loop ----------------------------------------------------------------------
     clear_chars = 32
     max_logins = 2
+    max_crashes = 2
     in_game_reads = 2
 
     def run(self, state, character: str | None = None, launch: bool | None = None,
@@ -271,7 +343,7 @@ class BootToGame(CleanWaypoints):
         for f in d.glob("[0-9][0-9]_*"):
             f.unlink()
         self._step, self.anomalies = 0, []
-        seen, logins, launched, hud_ok = [], 0, False, 0
+        seen, logins, launched, hud_ok, crashes = [], 0, False, 0, 0
         t0 = self.clock()
 
         if not want:
@@ -294,6 +366,20 @@ class BootToGame(CleanWaypoints):
             # 2. which screen
             frame, boxes = self._look("screen")
             screen = classify_screen(boxes)
+            if screen == "other" and hud_ok + 1 >= self.in_game_reads and crashes == 0 and self._picture_is_dead():
+                screen = "crashed"                          # hung, with no box to say so
+            if screen == "crashed":
+                crashes += 1
+                self._anomaly("client_crashed", n=crashes)
+                print("[boot] the game client has crashed: closing it")
+                if crashes > self.max_crashes or not self._end_client(boxes):
+                    return Result("failed", "client_wont_stay_up" if crashes > self.max_crashes else "crashed_client_wont_close",
+                                  {"seen": seen})
+                seen.append(screen)
+                launched, hud_ok, logins = False, 0, 0
+                t0 = self.clock()                           # a fresh start gets the full time
+                self.sleep(3.0)
+                continue
             if not seen or seen[-1] != screen:
                 print(f"[boot] {screen}")
                 seen.append(screen)

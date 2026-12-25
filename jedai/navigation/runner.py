@@ -23,6 +23,7 @@ from .grid_db import BLOCKED, CLEAR, NavDatabase
 from .navigator import Navigator
 from .reading_filter import DistanceGate, MotionGate
 from .recorder import RunRecorder
+from .target_estimator import TargetEstimator
 from .velocity import VelocityTracker
 
 MAP_EDGE_M = 8192.0        # every planet runs from -8192 to 8192
@@ -1139,7 +1140,8 @@ class NavigationRunner:
         return waypoints[int(choice)]
 
     def navigate(self, target_name: str | None = None, expect_dist: float | None = None,
-                 target_xz: tuple[float, float] | None = None, stop_dist: float | None = None) -> str:
+                 target_xz: tuple[float, float] | None = None, stop_dist: float | None = None,
+                 sights=()) -> str:
         """
         Drive to a waypoint. Returns the outcome string:
         "arrived", "no_waypoint", "stopped", a stop reason, or "crashed: ...".
@@ -1149,6 +1151,8 @@ class NavigationRunner:
         wiki knowledge). D* heads straight there; no estimating, no cross
         exploration. The waypoint is still used for the arrival distance.
         stop_dist: arrive closer than the usual stop distance (a badge's radius).
+        sights: what is known of a target without coordinates, from elsewhere: [(x, z, metres, "e" or None)]
+        (a mission: what the terminal said). With the panel's distance here that is often a place already.
         """
         c = self.cfg
         if target_name is None:
@@ -1169,6 +1173,10 @@ class NavigationRunner:
             target = self.choose_waypoint(target_name, expect_dist)
         if target is None:
             return "no_waypoint"
+        by_sights = False
+        if target_xz is None and sights:
+            target_xz = self._place_by_sights(sights, target["distance"])
+            by_sights = target_xz is not None
 
         self.target_name = target["name"]
         # 28 Nov: where the HUD waypoint the arrow points at really is (the compass needs it).
@@ -1188,7 +1196,9 @@ class NavigationRunner:
             self.planner = self._make_planner(self.base_planet, prior=True)
         self.navigator.reset()
         self.navigator.known_target = tuple(target_xz) if target_xz is not None else None
-        self.navigator.known_by_estimate = False
+        self.navigator.known_by_estimate = by_sights      # (then the panel's distance keeps an eye on it)
+        for x, z, d, way in sights:
+            self.navigator.estimator.add_sight(x, z, d, way)
         if target_xz is not None:
             self.borrow_map(self.player[::2] if self.player[0] is not None else None, tuple(target_xz))
         self._stop_override = stop_dist
@@ -1305,6 +1315,24 @@ class NavigationRunner:
         if arrived:
             print("\n\n🏁  SUCCESS!")
         return result
+
+    def _place_by_sights(self, sights, dist):
+        """(x, z) of the target if what is known of it from elsewhere and its distance here pin it down."""
+        pos = self.read_position()
+        if pos is None or not dist or self.mounted:
+            return None
+        # (on foot the panel is good to a metre: 60 readings in Theed, 1.2 m off at the most)
+        e = TargetEstimator(dist_sigma_m=1.5, right_turn_sign=int(self.cfg.get("right_turn_sign", -1)))
+        for x, z, d, way in sights:
+            e.add_sight(x, z, d, way)
+        e.add(pos, float(dist))
+        est = e.solve()
+        lim = float(self.cfg.get("estimate_known_m", 0.0))
+        ok = est is not None and lim > 0 and e.rms is not None and e.rms <= 2.0 and e.sigma_m <= lim and e.baseline() >= 30.0
+        if est is not None:
+            print(f"[EST] by what was said about it elsewhere it is at ({est[0]:.0f},{est[1]:.0f}) "
+                  f"±{e.sigma_m:.0f}m{'' if ok else ': not sure enough, on the way it gets better'}")
+        return (float(est[0]), float(est[1])) if ok else None
 
     _end_reason = "stopped"
     _hopping = False                # the last step was a hop: FORWARD is up
@@ -1432,6 +1460,13 @@ class NavigationRunner:
         Returns (heading now, sector width deg) or (None, why).
         """
         cands = [c for c in (getattr(self, "_wp_cands", None) or [self._wp_xz]) if c is not None]
+        if not cands:
+            # 25 Dec 01:25, Theed, a mission's waypoint: he knew where it was to 2 m, by his own measuring, and
+            # still "no waypoint position", so not one of 14 looks round was taken. Good to 6 degrees will do.
+            nav, e = self.navigator, self.navigator.estimator
+            t, d = (nav.target_wx, nav.target_wz), self.last_valid_dist
+            if t[0] is not None and t[1] is not None and e.sigma_m is not None and d and e.sigma_m <= 0.1 * d:
+                cands = [t]
         if not cands or self._yaw is None:
             return None, "no waypoint position" if not cands else "no tracker"
         pos = self.read_position()
@@ -2266,6 +2301,14 @@ class NavigationRunner:
                 return False
 
             frame = self.screen.grab()
+            still = self.screen.still_for() if hasattr(self.screen, "still_for") else 0.0
+            if still >= float(c.get("frozen_s", 12.0)):
+                k.key_up("FORWARD")
+                print(f"\n🧊  The picture hasn't changed for {still:.0f} s: the game has frozen or crashed. Stopping")
+                self.rec.event("game_frozen", frame=frame, secs=round(still, 1))
+                nav.forget_since(time.time() - still)
+                self._end_reason = "game_frozen"
+                return False
             px, _, pz = self.update_coords(frame)
             arrow, dist, _ = self.target_status(frame)
             pos = (px, pz) if px is not None else None
