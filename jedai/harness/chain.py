@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import time
 
@@ -134,6 +135,8 @@ class Chain:
         keep_missions (20 Nov, Marc: "continue from mid-way"): titles a resume run is about to
         continue; they are not aborted and their waypoint row doesn't count as a stale one.
         Returns a failed Result if the waypoints couldn't be cleaned (the run must not go on), else None."""
+        if self.settings.raw.get("harness", {}).get("wait_for_quiet_pc", False):
+            self.wait_for_a_quiet_pc()
         # dead from the last run (16 Nov: killed, then Ctrl+C)? One look for the clone window;
         # recovery only runs if it's really up.
         if self.is_dead():
@@ -153,6 +156,23 @@ class Chain:
         # action is never a self-heal (rule 10, AGENTS.md): it comes back only on Marc's
         # explicit OK. The skill itself (datapad.DestroyVehicle) stays, unused.
         return None
+
+    def wait_for_a_quiet_pc(self, limit_s: float = 600.0, every_s: float = 15.0, sleep=time.sleep) -> float:
+        """25 Dec, deliver_20: the test suite ran beside the walk and every key came late. Heavy work first, then the
+        run. Waits while the load is over 60% of the cores (at most limit_s); returns the seconds waited."""
+        cores, waited = os.cpu_count() or 1, 0.0
+        while waited < limit_s:
+            try:
+                load = os.getloadavg()[0]
+            except OSError:
+                break
+            if load <= 0.6 * cores or stop_file():
+                break
+            if waited == 0.0:
+                self.say(f"[chain] the PC is busy (load {load:.1f} on {cores} cores): waiting until it is quiet")
+            sleep(every_s)
+            waited += every_s
+        return waited
 
     def resume_of(self) -> dict | None:
         """The previous run's unfinished delivery, if it's still held on the datapad:

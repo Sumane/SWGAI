@@ -79,3 +79,22 @@ def test_somebody_switched_the_mode_on_the_way():
     for _ in range(2):
         assert abs(m.turn(60.0)) < 5
     assert m.on and g.look and m.turn(60.0) == pytest.approx(60.0, abs=4.0)
+
+
+def test_a_late_switch_is_waited_for():
+    """25 Dec, deliver_20: on a busy PC the mode changed after more than 0.4 s; he pressed ALT again and it ended up wrong."""
+    g = Game()
+    real, due = g.press, []
+
+    def press(k):
+        due.append(ml.time.time() + 1.1)                        # the client gets round to it a second later
+    grab0 = g.grab
+
+    def grab():
+        while due and ml.time.time() >= due[0]:
+            due.pop(0)
+            real("alt")
+        return grab0()
+    g.press, g.grab = press, grab
+    m = ml.MouseLook(g, {})
+    assert m._mode(True) and g.look and not due and g.presses == 1

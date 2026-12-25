@@ -44,7 +44,13 @@ class MouseLook:
             if pointer != look:
                 return True
             self.r.keys.press("alt")
-            time.sleep(0.4)
+            # 25 Dec, deliver_20: on a busy PC the switch came later than the 0.4 s it was given. He pressed again, and
+            # walked in mouse-look with everybody thinking the pointer was on. So: look until it has switched.
+            t0 = time.time()
+            while time.time() - t0 < 2.0:
+                time.sleep(0.2)
+                if pointer_mode(self.r.screen.grab()) is (not look):
+                    return True
         return pointer_mode(self.r.screen.grab()) is (not look)
 
     def start(self) -> bool:

@@ -15,8 +15,9 @@ import time
 
 from ..control.channel import CommandChannel
 from ..control.keys import KeyClient, kill_pressed, load_turn_cal, load_turn_keys, save_turn_keys
-from ..perception import blips, target
+from ..perception import blips, chat_box, target
 from ..perception.health import Hurt, bars
+from ..perception.pixel_font import PixelHud
 from ..perception.depth_columns import column_rays
 from ..perception.depth_model import DepthModel
 from ..perception.screen import Screen
@@ -974,6 +975,9 @@ class NavigationRunner:
         try:
             shot = self.screen.grab()
             read = target.read_target(shot, ocr)
+            px = PixelHud.target_of(self, shot)      # n57 (Claude 122.3): the target bar off the pixels
+            if px is not None:
+                read["distance_m"], read["distance_src"] = px, "pixels"
         except Exception as e:  # noqa: BLE001 - a note only: never let it stop a walk
             read = {"error": f"{type(e).__name__}: {e}"}
         self.rec.event("tar_blip", shot, pos=pos, radar_m=metres, bearing=bearing, **read)
@@ -1118,6 +1122,33 @@ class NavigationRunner:
             return (None if moved <= 2.5 else 0.0), moved
         rate = _rate_from_sectors(pts)
         return rate, moved
+
+    _chat_looked = None
+
+    def _shut_chat(self, why, every_s=0.0):
+        """25 Dec: with the chat line open his keys are typed instead of pressed (perception/chat_box.py)."""
+        now = time.time()
+        if every_s and self._chat_looked is not None and now - self._chat_looked < every_s:
+            return
+        self._chat_looked = now
+        try:
+            was = chat_box.close(self.screen.grab, self.keys, time.sleep)
+        except Exception as e:                          # (a runner without a screen or keys, in tests)
+            print(f"[chat] not looked: {e}")
+            return
+        if was is not False:
+            self.rec.event("chat_line", why=why, closed=was is True)
+
+    def _note_load(self):
+        """How busy the PC is. 25 Dec: the test suite ran beside a walk, every key came late, and a turn of 90 degrees
+        became anything from 69 to 342. The report should say so by itself."""
+        try:
+            load, cores = os.getloadavg()[0], os.cpu_count() or 1
+        except OSError:
+            return
+        self.rec.event("load", load=round(load, 1), cores=cores)
+        if load > 0.6 * cores:
+            print(f"[load] the PC is busy: load {load:.1f} on {cores} cores. Keys may come late")
 
     def turn_check(self):
         """
@@ -1479,6 +1510,8 @@ class NavigationRunner:
             print(f"⏳  Resuming in {c['tab_in_pause']}s...")
             time.sleep(c["tab_in_pause"])
         self._tabbed_in = True
+        self._note_load()
+        self._shut_chat("the walk starts")
         if self.turn_check() is False:
             self._end_reason = "turn_keys_dead"
             print("\n[NAV] LEFT/RIGHT don't turn the character: not starting the run")
@@ -2379,6 +2412,7 @@ class NavigationRunner:
         the map fills in wherever it meets an obstacle). Once per spot: not within stuck_gap_m
         (default min_gap_m) of an earlier scan."""
         c = self._scan_cfg()
+        self._shut_chat("stuck", every_s=60.0)
         if not c.get("on_stuck", True) or self.vision is None or self._yaw is None or pos is None:
             return
         if self.navigator._recal_cycles < int(c.get("after_stucks", 1)):
