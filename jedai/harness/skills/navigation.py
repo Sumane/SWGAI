@@ -263,14 +263,15 @@ class FollowWaypoint(Skill):
         self.runner, self.settings, self.sleep = runner, settings, sleep
 
     def run(self, state, expect: float | None = None, label: str | None = None, stop: float | None = None,
-            sights=(), **_) -> Result:
+            sights=(), mission: bool = False, **_) -> Result:
         try:
             # target_name=None makes navigate() ask on the console for a vehicle (16 Nov): never pass None
             more = {"sights": list(sights)} if sights else {}
-            self.runner.danger_goals = True              # (a mission can be dropped; a terminal or a port he needs)
+            # a mission can be dropped when it leads into danger; a terminal or a port he needs. And its row is the orange one
+            self.runner.danger_goals = self.runner.mission_walk = bool(mission)
             outcome = self.runner.navigate(target_name=label or "", expect_dist=expect, target_xz=None, stop_dist=stop, **more)
         finally:
-            self.runner.danger_goals = False
+            self.runner.danger_goals = self.runner.mission_walk = False
             _sync_mount(self.runner, state)
         pos = self.runner.read_position()
         if pos is not None:

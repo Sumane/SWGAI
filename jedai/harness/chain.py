@@ -881,7 +881,7 @@ class Chain:
                 if d > 150 and h.get("mount_key") and not self.state.get("mounted", False):
                     self.step("mount", f"{d} m to go")
                 res = self.step("follow_waypoint", f"'{title}' ({leg}), {d} m" + (" (again: close_in was blocked)" if attempt else ""),
-                                expect=None if attempt else d, label=title, stop=4.0 if attempt else near, **({"sights": sights} if sights else {}))
+                                expect=None if attempt else d, label=title, mission=True, stop=4.0 if attempt else near, **({"sights": sights} if sights else {}))
                 target = res.data.get("target") or target
                 if res.data.get("seen_from"):
                     self.state.set("mission_sights", {"title": title, "leg": leg, "at": res.data["seen_from"]})

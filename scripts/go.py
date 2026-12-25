@@ -64,6 +64,11 @@ def main():
     q.add_argument("--leave", type=int, default=512, help="the range to leave it at, in metres")
     tk = sub.add_parser("talk", help="go to the closest one (junk, trainer_artisan, ...) and see what he offers")
     tk.add_argument("what"); tk.add_argument("--say", nargs="*", default=[], help="answers to give, in order (never one that costs)")
+    td = sub.add_parser("tend", help="support character only: first aid on a friend standing near")
+    td.add_argument("who"); td.add_argument("--kind", choices=("wound", "damage"), default="wound")
+    td.add_argument("--casts", type=int, default=8)
+    fr = sub.add_parser("frog", help="support character only: the blue frog's windows (stand at it)")
+    fr.add_argument("who"); fr.add_argument("--say", nargs="*", default=[], help="lines to pick, in order; none: only look")
     m = sub.add_parser("mission"); m.add_argument("--dry-run", action="store_true")
     ab = sub.add_parser("abort"); ab.add_argument("--dry-run", action="store_true")
     dl = sub.add_parser("deliver"); dl.add_argument("--dry-run", action="store_true")
@@ -179,6 +184,10 @@ def main():
             res = chain.find(a.what, dry_run=a.dry_run)
         elif a.goal == "talk":
             res = chain.talk(a.what, a.say)
+        elif a.goal == "tend":
+            res = chain.step("tend", f"first aid ({a.kind}) for {a.who}", who=a.who, kind=a.kind, casts=a.casts)
+        elif a.goal == "frog":
+            res = chain.step("frog", "the blue frog: " + (", ".join(a.say) or "only look"), who=a.who, say=a.say)
         elif a.goal == "mission":
             res = chain.mission(dry_run=a.dry_run)
         elif a.goal == "abort":

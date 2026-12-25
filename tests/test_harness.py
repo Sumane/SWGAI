@@ -444,7 +444,7 @@ def test_mount_refuses_a_disabled_vehicle():
 
 def test_registry():
     reg = default_registry(FakeRunner(), WorldState(":memory:"), FakeSettings())
-    assert reg.names() == ["abort_missions", "boot", "clean_waypoints", "close_in", "converse", "destroy_vehicle", "dismount", "find_nearest", "follow_waypoint", "held_missions", "level_route", "mission_npc", "mount", "navigate_to", "recover_from_death", "take_mission", "travel_to"]
+    assert reg.names() == ["abort_missions", "boot", "clean_waypoints", "close_in", "converse", "destroy_vehicle", "dismount", "find_nearest", "follow_waypoint", "frog", "held_missions", "level_route", "mission_npc", "mount", "navigate_to", "recover_from_death", "take_mission", "tend", "travel_to"]
     with pytest.raises(ValueError):
         reg.register(Mount(None, None))
     with pytest.raises(KeyError):

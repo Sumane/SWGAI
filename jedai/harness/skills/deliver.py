@@ -43,6 +43,9 @@ class MissionNpc(FindNearest):
             if sure is not None:                             # read off the pixels (25 Dec): nothing to vote on
                 self.panel_exact = True
                 return sure
+            if self._only_blue:                                  # only waypoints of his own: the mission's is gone
+                self.sleep(0.5)
+                continue
             wps = self._hud_waypoints()
             for n, d in wps:
                 if title_match(n, title) or (not self._ours(n) and sum(not self._ours(x) for x, _ in wps) == 1):   # the only row that isn't ours is the mission's (see _row)
@@ -62,6 +65,7 @@ class MissionNpc(FindNearest):
         self._evidence("mission_panel", [], wps, title)          # screenshot + what was read, for review
         return None if seen else "gone"
 
+    _only_blue = False              # the last _row() saw rows, and none was a mission's
     panel_exact = False             # the last panel_dist() was read digit by digit off the pixels
 
     def _exact_dist(self, title):
@@ -78,6 +82,14 @@ class MissionNpc(FindNearest):
             print(f"[mission] waypoint panel not read: {e}")
             return None
         self._last_rows = [(getattr(w, "name", None), getattr(w, "distance", None), getattr(w, "arrow", None)) for w in rows]
+        # 25 Dec (deliver_26): the colour of the name tells, whatever the OCR makes of it: a mission's is orange
+        orange = [w for w in rows if getattr(w, "mission", None)]
+        self._only_blue = bool(rows) and not orange and all(getattr(w, "mission", None) is False for w in rows)
+        if len(orange) == 1:
+            return orange[0]
+        if self._only_blue:
+            return None                                          # none of them is a mission's
+        rows = orange or rows
         for w in rows:
             if title_match(w.name, title):
                 return w

@@ -286,6 +286,22 @@ class PixelHud:
         m = (c.max(axis=2) - c.min(axis=2)) > 105
         return m if 15 <= int(m.sum()) <= 1200 else None
 
+    def is_mission(self, frame, row: Row) -> bool | None:
+        """
+        A mission's name is orange, every other waypoint's light blue; None when it's neither for sure. 25 Dec (deliver_26): his
+        own "route_mission" was read "117m", so it wasn't his any more; he took it for the mission, a paid delivery counted as
+        failed, and another was given up 3 m from the NPC. In 22 rows: 200 to 280 orange pixels and no blue, or 126 and 0.
+        """
+        x0, y0 = row.right - 215, row.top - 3
+        c = frame[y0:y0 + 16, max(0, x0):row.right - 50].astype(np.int16)
+        if x0 < 0 or c.shape[0] != 16:
+            return None
+        lit = c.max(axis=2) > 110
+        orange, blue = int((lit & (c[..., 2] > c[..., 0] + 40)).sum()), int((lit & (c[..., 0] > c[..., 2] + 25)).sum())
+        if orange >= 40 and orange > 4 * blue:
+            return True
+        return False if blue >= 40 and blue > 4 * orange else None
+
     def _row(self, green, part, x, y):
         """The digits to the left of an "m" whose top left corner is (x, y): cells of 7."""
         luma = None

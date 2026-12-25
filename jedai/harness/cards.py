@@ -68,6 +68,9 @@ SKILLS = {
                   "no_such_answer": "what we wanted to say isn't among the choices (they are in the result)"},
         "then": {"nobody_there": ["find_nearest"], "he_didnt_answer": ["converse"]},
     },
+    "tend": {"does": "First aid on a friend.", "args": {}, "never": "only for a support character, by scripts/go.py tend"},
+    "frog": {"does": "Pick lines in the blue frog's windows.", "args": {},
+             "never": "the bot never uses a blue frog (Marc, 25 Dec); a support character does, by scripts/go.py frog"},
     "take_mission": {
         "does": "Open the mission terminal he stands at, choose a delivery and accept it.",
         "args": {"prefer": arg("string", "short = lowest pay, in this city; rich = highest pay, another city", choices=["short", "rich"]),

@@ -870,10 +870,18 @@ class NavigationRunner:
         """(arrow, distance, screen_pos) of the waypoint matching target_name."""
         candidates = []
         self.last_row_exact, self.last_deg = False, None
-        for wp in self.hud.waypoints(frame, self.should_stop):
+        rows = list(self.hud.waypoints(frame, self.should_stop))
+        walk = getattr(self, "mission_walk", False)
+        orange = [w for w in rows if getattr(w, "mission", None)] if walk else []
+        if walk and rows and not orange and all(getattr(w, "mission", None) is False for w in rows):
+            return None, None, None                              # only his own are up: the mission's isn't there
+        for wp in rows:
             if self.should_stop():
                 return None, None, None
-            if fuzzy_match(self.target_name, wp.name, self.cfg["fuzzy_threshold"]):
+            if len(orange) == 1:                                 # (its colour says so, however its name reads)
+                if wp is orange[0]:
+                    candidates.append((0, wp))
+            elif fuzzy_match(self.target_name, wp.name, self.cfg["fuzzy_threshold"]):
                 diff = abs(wp.distance - self.last_valid_dist) if wp.distance else 99999
                 candidates.append((diff, wp))
         if not candidates:
@@ -902,6 +910,7 @@ class NavigationRunner:
             self.rec.event("dist_rejected", raw=best.distance, last=self.dist_gate.last)
         return arrow, dist, best.center
 
+    mission_walk = False            # this walk goes to a mission: its row on the panel is the orange one
     last_row_exact = False          # the last distance came digit by digit off the pixels: it is what the panel says
     last_deg = None                 # and its arrow in degrees, clockwise from ahead (None: only one of 8, or not read)
 
@@ -1436,7 +1445,8 @@ class NavigationRunner:
                           abs(s["distance"] - wp.distance) < 50 for s in seen)
                 if not dup:
                     print(f"  Found: '{wp.name}' ({wp.distance}m)")
-                    seen.append({"name": wp.name, "distance": wp.distance})
+                    kind = getattr(wp, "mission", None)
+                    seen.append({"name": wp.name, "distance": wp.distance, **({} if kind is None else {"mission": kind})})
             if sure and seen:
                 break                       # (the turning is for a different background behind the letters)
             self.keys.tap("RIGHT", duration=self.cfg["scan_turn_time"])
@@ -1471,6 +1481,9 @@ class NavigationRunner:
         if not waypoints:
             print("No waypoints found.")
             return None
+        orange = [w for w in waypoints if w.get("mission")] if getattr(self, "mission_walk", False) else []
+        if len(orange) == 1:
+            return {**orange[0], "name": name or orange[0]["name"]}
         if expect_dist is not None:
             tol = 25.0 + 0.03 * expect_dist
             close = [wp for wp in waypoints if abs(wp["distance"] - expect_dist) <= tol]

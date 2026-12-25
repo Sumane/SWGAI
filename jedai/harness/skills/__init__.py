@@ -11,12 +11,13 @@ from .navigation import Dismount, FollowWaypoint, Mount, NavigateTo
 from .find import FindNearest
 from .mission import TakeMission
 from .recover import RecoverFromDeath
+from .support import Frog, Tend
 from .travel import TravelTo
 
 
 def default_registry(runner, state, settings) -> SkillRegistry:
     reg = SkillRegistry()
     for cls in (NavigateTo, Mount, Dismount, CleanWaypoints, DestroyVehicle, RecoverFromDeath, TravelTo, TakeMission, FindNearest, FollowWaypoint,
-                MissionNpc, AbortMissions, HeldMissions, CloseIn, LevelRoute, Converse, BootToGame):
+                MissionNpc, AbortMissions, HeldMissions, CloseIn, LevelRoute, Converse, BootToGame, Tend, Frog):
         reg.register(cls(runner, settings))
     return reg

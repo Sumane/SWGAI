@@ -181,6 +181,7 @@ class Waypoint:
     box: tuple[int, int, int, int] | None = None    # (x1, y1, x2, y2) of the row, frame coords
     deg: float | None = None     # the arrow exactly: degrees clockwise from straight ahead, good to about 2
     exact: bool = False          # the distance was read digit by digit off the pixels: it is what the panel says
+    mission: bool | None = None  # by the colour of its name: a mission's (orange), another's (blue), or not known
 
 
 class WaypointReader:
@@ -275,7 +276,7 @@ class WaypointReader:
             arrow = sector(w.deg) if w.deg is not None else (
                 o.arrow if o is not None else self.arrow_direction(safe_crop(frame, *box)))
             yield Waypoint(name, w.distance, o.center if o is not None else ((box[0] + box[2]) // 2, w.top + 4), arrow,
-                           box=box, deg=w.deg, exact=True)
+                           box=box, deg=w.deg, exact=True, mission=self.pixels.is_mission(frame, w))
         yield from old
 
     def waypoints_by_model(self, frame, should_stop: Callable[[], bool] = lambda: False) -> Iterator[Waypoint]:
