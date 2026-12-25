@@ -97,3 +97,21 @@ def test_nothing_of_it_is_saved(two):
     ev = MoveEvidence(db, "talus", 1)
     ev.lend(*borrowed(db, "talus", other, ports, 1.0)[:2])
     assert len(MoveEvidence(db, "talus", 1)) == 0 and not MoveEvidence(db, "talus", 1).walked()
+
+
+def test_a_starport_without_a_walk_borrows_kerens():
+    """25 Dec, deliver_26: 13 minutes round Kaadara's starport with the ticket terminal inside."""
+    from jedai.data import load_travel_ports
+    ports = load_travel_ports()
+    k = ports["naboo"]["Kaadara Starport"]
+    assert k["indoor"] and k["walks_from"] == "Keren Starport" and k["entrance"] == [5211, 6679]
+    assert k["terminal"] == [5247, 6685] and math.dist(k["to_entrance"][-1], k["terminal"]) < 4      # its own spots stay
+    assert math.dist(k["to_board"][-1], k["board"]) < 7
+    assert all(math.dist(a, b) < 9 for a, b in zip(k["to_entrance"], k["to_entrance"][1:]))
+    # he had stood in this doorway: (5215..5221, 6677..6680)
+    assert min(math.dist((5218, 6677), q) for q in k["to_entrance"]) < 1.5
+    # who has a walk keeps it, who is another building gets none
+    assert "walks_from" not in ports["naboo"]["Keren Starport"] and "walks_from" not in ports["corellia"]["Coronet Starport"]
+    assert "walks_from" not in ports["naboo"]["Theed Spaceport"] and "walks_from" not in ports["naboo"]["Kaadara Shuttleport"]
+    got = [n for ps in ports.values() for n, e in ps.items() if e.get("walks_from")]
+    assert len(got) == 13, got

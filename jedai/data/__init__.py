@@ -75,7 +75,37 @@ def load_clone_routes() -> dict:
 def load_travel_ports() -> dict:
     """{planet: {point name: {"terminal": [x, z], "board": [x, z], ...}}} from travel_ports.json."""
     d = json.loads(Path(__file__).with_name("travel_ports.json").read_text())
-    return {k: v for k, v in d.items() if not k.startswith("_")}
+    return _borrow_walks({k: v for k, v in d.items() if not k.startswith("_")})
+
+
+def _borrow_walks(ports: dict) -> dict:
+    """
+    All starports but one are the same building, turned (navigation/twins.py). Where nobody has recorded the way in, take it
+    from one where somebody has: Keren's doorway, hall and the walk to the shuttle, laid over this one. 25 Dec, deliver_26:
+    Kaadara, the ticket terminal behind the wall, 13 minutes round the building; he had stood in the doorway and turned in
+    2 m too early. The fit: his terminal and Keren's 3 m apart, the shuttles 4 m. Only ports without a walk of their own.
+    """
+    import math
+    from ..navigation.twins import turn_between
+    full = [(n, e) for ps in ports.values() for n, e in ps.items()
+            if e.get("to_entrance") and e.get("entrance") and "capture" in str(e.get("recorded", "")) and e.get("transport")]
+    for ps in ports.values():
+        for name, e in list(ps.items()):
+            if any(e.get(k) for k in ("entrance", "to_entrance", "to_terminal", "to_board")) or len(e.get("terminals") or ()) < 2:
+                continue
+            for src, w in full:
+                turn = turn_between(w, e)
+                if turn is None:
+                    continue
+                c, s_, (ax, az), (bx, bz) = math.cos(turn), math.sin(turn), w["transport"][:2], e["transport"][:2]
+
+                def over(q, c=c, s_=s_, ax=ax, az=az, bx=bx, bz=bz):
+                    return [round(bx + c * (q[0] - ax) - s_ * (q[1] - az)), round(bz + s_ * (q[0] - ax) + c * (q[1] - az))]
+                ps[name] = {**e, "indoor": True, "entrance": over(w["entrance"]), "walks_from": src,
+                            **{k: [over(q) for q in w[k]] for k in ("to_entrance", "to_terminal", "to_board") if w.get(k)},
+                            "recorded": f"{e.get('recorded', '')} | walks laid over from {src} ({w['recorded']})"}
+                break
+    return ports
 
 
 def load_terminals() -> dict:
