@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import subprocess
 import sys
 import time
 
@@ -77,8 +76,10 @@ def parse_step(step):
     raise ValueError(step)
 
 
-def running(pattern):
-    return subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode == 0
+def running(name):
+    """Does this repo's own scripts/<name> run? (25 Dec: the second character's bot is not in our way.)"""
+    from jedai.procs import scripts
+    return bool(scripts(name))
 
 
 _reader = None
@@ -132,7 +133,7 @@ def main(argv=None):
         sys.exit(f"bad step: {e}")
     failed = None
     if steps:
-        if running(r"python[0-9.]* .*scripts/(go|find_entrance)\.py"):
+        if running("go.py") or running("find_entrance.py"):
             sys.exit("a bot run is active: one at a time")
         if not running("run_controller.py"):
             sys.exit("the key controller isn't running: start scripts/run_controller.py")

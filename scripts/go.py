@@ -82,13 +82,14 @@ def main():
     from jedai.harness.state import WorldState
     from jedai.navigation.runner import NavigationRunner
     from jedai.perception.hud import cpu_fallbacks
+    from jedai.procs import controllers
 
     root = Path(__file__).resolve().parents[1]
     controller = None
     booting = a.goal == "boot" or a.boot
     if booting:
         pass                                   # the boot skill starts the controller once the game's display is up
-    elif subprocess.run(["pgrep", "-f", "run_controller.py"], capture_output=True).returncode != 0:
+    elif not controllers(root):                # ours: the second character's repo has its own (25 Dec)
         print("[go] starting the key controller")
         controller = subprocess.Popen([sys.executable, str(root / "scripts" / "run_controller.py")],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

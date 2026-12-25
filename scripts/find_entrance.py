@@ -72,10 +72,11 @@ def main():
 
     from jedai.config import settings
     from jedai.navigation.runner import NavigationRunner
+    from jedai.procs import controllers
 
     root = Path(__file__).resolve().parents[1]
     controller = None
-    if subprocess.run(["pgrep", "-f", "run_controller.py"], capture_output=True).returncode != 0:
+    if not controllers(root):
         print("[entrance] starting the key controller")
         controller = subprocess.Popen([sys.executable, str(root / "scripts" / "run_controller.py")],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

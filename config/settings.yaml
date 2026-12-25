@@ -550,7 +550,8 @@ harness:
 # Username and password: ~/.config/jedai/credentials (see config/credentials.example).
 boot:
   character: ""                  # name on the character select screen; set in settings.local.yaml
-  launch: true                   # start the game (scripts/linux/start_swg.sh) if it isn't running
+  launch: true                   # start the game if it isn't running on platform.x_display, with this script:
+  start_script: scripts/linux/start_swg.sh    # (a second character: its own script, in ITS settings.local.yaml)
   timeout_s: 300
 
 walk_frames:                    # 29 Nov (Marc): training data for a collision model ("walk on and I'll hit

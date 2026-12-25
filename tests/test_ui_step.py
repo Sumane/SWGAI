@@ -44,7 +44,7 @@ def test_shot_sends_nothing(ui):
 def test_refuses_off_picture_clicks_and_a_running_bot(ui):
     with pytest.raises(SystemExit):
         ui.main(["click", "2000", "360"])
-    ui.procs = {"run_controller.py", "find_entrance"}
+    ui.procs = {"run_controller.py", "find_entrance.py"}
     with pytest.raises(SystemExit):
         ui.main(["key", "ENTER"])
     assert ui.sent == []

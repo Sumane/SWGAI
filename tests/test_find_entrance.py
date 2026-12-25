@@ -85,7 +85,8 @@ def test_walks_round_the_building_and_finds_the_door(tmp_path, monkeypatch, star
     import jedai.navigation.runner as R
     monkeypatch.setattr(R, "NavigationRunner", _fake_runner(start, door))
     monkeypatch.setitem(C.settings.raw.setdefault("paths", {}), "debug_dir", str(tmp_path))
-    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr("jedai.procs.controllers", lambda *a, **k: [1])             # never start a real one from a test
+    monkeypatch.setattr(fe.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("started a controller")))
     monkeypatch.setattr(fe.time, "sleep", lambda s: None)
     monkeypatch.setattr(sys, "argv", ["find_entrance.py", "0", "0", "--stop", "3", "--mode", "ring"])
     fe.main()
@@ -116,7 +117,8 @@ def test_a_leg_that_passes_the_goal_ends_the_search(tmp_path, monkeypatch):
             return super().navigate(name, target_xz, stop_dist)
     monkeypatch.setattr(R, "NavigationRunner", PassesBy)
     monkeypatch.setitem(C.settings.raw.setdefault("paths", {}), "debug_dir", str(tmp_path))
-    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr("jedai.procs.controllers", lambda *a, **k: [1])             # never start a real one from a test
+    monkeypatch.setattr(fe.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("started a controller")))
     monkeypatch.setattr(fe.time, "sleep", lambda s: None)
     monkeypatch.setattr(sys, "argv", ["find_entrance.py", "0", "0", "--stop", "6", "--mode", "ring"])
     fe.main()
@@ -134,7 +136,8 @@ def _load_fe(monkeypatch, tmp_path, runner_cls, argv):
     import jedai.navigation.runner as R
     monkeypatch.setattr(R, "NavigationRunner", runner_cls)
     monkeypatch.setitem(C.settings.raw.setdefault("paths", {}), "debug_dir", str(tmp_path))
-    monkeypatch.setattr(fe.subprocess, "run", lambda *a, **k: types.SimpleNamespace(returncode=0))
+    monkeypatch.setattr("jedai.procs.controllers", lambda *a, **k: [1])             # never start a real one from a test
+    monkeypatch.setattr(fe.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("started a controller")))
     monkeypatch.setattr(fe.time, "sleep", lambda s: None)
     monkeypatch.setattr(sys, "argv", ["find_entrance.py", *argv])
     fe.main()

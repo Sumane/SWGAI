@@ -30,12 +30,14 @@ Settings (config/settings.local.yaml):
 from __future__ import annotations
 
 import difflib
+import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+from ... import procs
 from ...perception.hud import cpu_fallbacks
 from ..skill import Result
 from .datapad import CleanWaypoints, find_text, ocr_boxes
@@ -171,34 +173,17 @@ class BootToGame(CleanWaypoints):
             return True
         return Path(f"/tmp/.X11-unix/X{self._display().lstrip(':')}").exists()
 
-    @staticmethod
-    def _running(pattern: str) -> bool:
-        return subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode == 0
+    def _running(self, what: str) -> bool:
+        """Is OUR game / OUR controller running? 25 Dec: a second character plays on the same PC (procs.py)."""
+        return bool(self._client_pids() if what == "SWGEmu.exe" else self._controller_pids())
 
     @staticmethod
     def _controller_pids() -> list[int]:
-        out = []
-        for p in Path("/proc").glob("[0-9]*"):
-            try:
-                args = (p / "cmdline").read_bytes().decode(errors="replace").split("\0")
-            except OSError:
-                continue
-            if "python" in args[0] and any(a.endswith("run_controller.py") for a in args[1:3]):
-                out.append(int(p.name))
-        return out
+        return procs.controllers(ROOT)
 
     def _client_pids(self) -> list[int]:
-        """The game client's own processes: started as SWGEmu.exe, not merely mentioning it."""
-        out = []
-        for p in Path("/proc").glob("[0-9]*"):
-            try:
-                arg0 = (p / "cmdline").read_bytes().split(b"\0")[0].decode(errors="replace")
-                comm = (p / "comm").read_text().strip()
-            except OSError:
-                continue
-            if re.split(r"[\\/]", arg0)[-1].lower() == "swgemu.exe" or comm.lower() == "swgemu.exe":
-                out.append(int(p.name))
-        return out
+        """The processes of the game on our display, never the other character's."""
+        return procs.clients(self._display())
 
     def _picture_is_dead(self, looks: int = 6, gap_s: float = 1.6) -> bool:
         """The same picture to the last pixel for eight seconds: a client that has hung or crashed."""
@@ -214,7 +199,6 @@ class BootToGame(CleanWaypoints):
 
     def _end_client(self, boxes) -> bool:
         """Get rid of a crashed client: the box's own Close button, and if that isn't enough, its process."""
-        import os
         import signal
         btn = [b for t, b in boxes if t.strip(" .[]|").lower() == "close"]
         if btn:
@@ -247,10 +231,11 @@ class BootToGame(CleanWaypoints):
     def _launch_game(self):
         d = self._dir()
         d.mkdir(parents=True, exist_ok=True)
-        print("[boot] starting the game (scripts/linux/start_swg.sh)")
+        script = str((self.settings.raw.get("boot") or {}).get("start_script") or "scripts/linux/start_swg.sh")
+        print(f"[boot] starting the game ({script}) on {self._display()}")
         log = open(d / "game.log", "a")
-        subprocess.Popen(["bash", str(ROOT / "scripts" / "linux" / "start_swg.sh")],
-                         stdout=log, stderr=log, start_new_session=True, cwd=str(ROOT))
+        subprocess.Popen(["bash", str(ROOT / script)], stdout=log, stderr=log, start_new_session=True, cwd=str(ROOT),
+                         env={**os.environ, "JEDAI_DISPLAY": self._display()})
 
     def _ensure_controller(self) -> bool:
         """The controller sends keys to the game's display, so it can only start once that

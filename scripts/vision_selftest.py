@@ -30,7 +30,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 import sys
 import time
 import traceback
@@ -40,6 +39,7 @@ import _bootstrap  # noqa: F401
 import cv2
 import numpy as np
 
+from jedai import procs
 from jedai.config import settings
 
 H = settings.raw.get("harness", {}) or {}
@@ -136,9 +136,9 @@ def run(a, rep: Report):
     from vision_capture import Rig
 
     # 1. nothing else driving the game
-    out = subprocess.run(["pgrep", "-af", "scripts/go.py"], capture_output=True, text=True).stdout.strip()
+    out = procs.scripts("go.py")
     if out:
-        rep.add("no other bot run", "FAIL", running=out[:200])
+        rep.add("no other bot run", "FAIL", running=f"pid {out}")
         raise Stop("a go.py run is active")
     rep.add("no other bot run", "PASS")
 

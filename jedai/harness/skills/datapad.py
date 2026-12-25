@@ -714,11 +714,25 @@ class HeldMissions(AbortMissions):
             x0, y0, x1, y1 = region
             k = frame.shape[0] / 1440
             tab = next((b for t, b in boxes if t.strip(" .|/") == "data" and b[1] < y0 + 70 * k), None)
-            keys.click(*(((tab[0] + tab[2]) // 2, (tab[1] + tab[3]) // 2) if tab else (x0 + int(328 * k), y0 + int(34 * k))))
-            self.sleep(0.8)
-            missions, checked = [], []
-            for _ in range(max_check):
-                frame, boxes = self._look("data_tab")
+            at = ((tab[0] + tab[2]) // 2, (tab[1] + tab[3]) // 2) if tab else (x0 + int(328 * k), y0 + int(34 * k))
+            missions, checked, clicks = [], [], 0
+            for n in range(max_check):
+                if n == 0:
+                    # 25 Dec 07:09: his clicks went nowhere (no key controller of his own), the Waypoints tab stayed up,
+                    # no mission on it: "no longer held". A mission worth 1076 was nearly dropped over that. As long as
+                    # the Waypoints tab's own words are there, the Data tab isn't, and nothing is known.
+                    while clicks < 3:
+                        keys.click(*at)
+                        clicks += 1
+                        self.sleep(0.8)
+                        frame, boxes = self._look("data_tab")
+                        if not any("only show waypoints" in t or "activate a single" in t for t, _b in boxes):
+                            break
+                    else:
+                        self._anomaly("data_tab_wont_open")
+                        return Result("failed", "data_tab_wont_open", {"missions": []})
+                else:
+                    frame, boxes = self._look("data_tab")
                 todo = [ic for ic in self._icons(boxes, region, k) if norm(ic[0]) not in checked]
                 if not todo:
                     break

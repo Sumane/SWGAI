@@ -24,13 +24,13 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 import sys
 import time
 
 import _bootstrap  # noqa: F401
 import cv2
 
+from jedai import procs
 from jedai.config import settings
 
 HUD_KEYS = list(settings.raw.get("game", {}).get("hud_toggle_keys", ["shift", "ctrl", "h"]))
@@ -38,11 +38,8 @@ H = settings.raw.get("harness", {}) or {}
 
 
 def go_running() -> bool:
-    try:
-        out = subprocess.run(["pgrep", "-af", "scripts/go.py"], capture_output=True, text=True).stdout
-        return any("vision_capture" not in ln for ln in out.splitlines() if ln.strip())
-    except Exception:  # noqa: BLE001
-        return False
+    """A run of THIS bot is on (a second bot's own run doesn't matter: it has its own game)."""
+    return bool(procs.scripts("go.py"))
 
 
 class Rig:
