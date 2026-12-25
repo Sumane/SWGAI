@@ -228,8 +228,9 @@ navigation:
   reckon_s: 60.0                # 25 Dec: the panel can't be read (a bright wall behind it): go on by the estimate for this long
   estimate_confident_m: 25.0    # D* follows the estimate once it's this sure (or 4% of the range)
   goal_move_m: 20.0             # move the D* goal when the estimate shifts more than this (or 2%)
-  feel_walls: false             # 25 Dec, TRIAL: run along a wall pushing into it instead of trying gap after gap (navigation/wall_feel.py).
-                                #   Works in the simulator but saves nothing there yet, so off
+  feel_walls: true              # 25 Dec, LIVE TRIAL: run along a wall pushing into it instead of trying gap after gap (navigation/wall_feel.py).
+                                #   deliver_22 went round Kaadara's biggest building with 191 bumps. Simulator, off -> on, time: a huge
+                                #   building -12%, rooms -22%, hospitals -21%, yards -15%, open ground +9%; as many arrive (66 and 65 of 70)
   blips_every_s: 3.0            # 25 Dec: write down the red-ringed dots on the radar this often, and watch his health. 0 = off (then no flee)
   flee: true                    # 25 Dec (deliver_22, killed in Kaadara): hit twice, or once hard: back over the ground he has just
   flee_m: 80                    #   walked, this far as the crow flies (navigation/flee.py). Down: wait, then run
