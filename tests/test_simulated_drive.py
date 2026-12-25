@@ -777,3 +777,31 @@ def test_no_bumps_in_an_open_field(tmp_path, monkeypatch, dist, yaw):
     counted as running without getting anywhere. Every one was saved as a wall."""
     res, _w, events = _open_field(tmp_path, monkeypatch, SlowScreen, dist, yaw)
     assert res == "arrived" and not {"stuck", "move_fail", "circling"} & set(events)
+
+
+def test_a_walk_ends_when_he_is_suddenly_somewhere_else(tmp_path, monkeypatch):
+    """24 Dec 23:46: the shuttle took him while he was walking. The walk went on, 7.6 km from its goal."""
+    clock = Clock()
+    for mod in (nav_mod, runner_mod):
+        monkeypatch.setattr(mod.time, "time", clock.time)
+        monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+    world = World(clock, target=(200.0, 0.0), right_is_clockwise=True)
+    s = load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    s.raw["vision"]["enabled"] = False
+    s.raw["navigation"]["turn_check"] = False
+    r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=SimScreen(world, clock))
+    r.vel_tracker._clock = clock.time
+    r.apply_vehicle("running")
+    r.mounted = False
+    flown = []
+
+    def stop():
+        if clock.t > 1020 and not flown:
+            flown.append(clock.t)
+            world.x, world.z = 5371.0, 2752.0
+            world.history = [(clock.t, world.x, world.z)] if hasattr(world, "history") else []
+        return clock.t > 1000 + 600
+    r.should_stop = stop
+    res = r.navigate(target_name="Theed Starport", expect_dist=200.0, target_xz=(200.0, 0.0), stop_dist=3.0)
+    assert flown and res == "elsewhere" and clock.t - flown[0] < 30

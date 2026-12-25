@@ -702,6 +702,8 @@ class NavigationRunner:
     # =========================================================================
     # Vision
     # =========================================================================
+    _was_at = None                  # the last position the main loop saw
+
     def update_coords(self, frame):
         """Read coords; reject jumps > max_coord_jump. Returns last accepted (x, y, z)."""
         x, y, z = self.hud.read_coords(frame)
@@ -1198,6 +1200,7 @@ class NavigationRunner:
         self.planner_active = False
         # per-run fields: the harness calls navigate() many times on one runner
         self._end_reason = "stopped"
+        self._was_at = None
         self._turn_dead = False
         self._hopping = False
         self._approaching = False
@@ -2258,6 +2261,15 @@ class NavigationRunner:
             px, _, pz = self.update_coords(frame)
             arrow, dist, _ = self.target_status(frame)
             pos = (px, pz) if px is not None else None
+            if pos is not None:
+                was, self._was_at = self._was_at, pos
+                if was is not None and math.dist(was, pos) > 400.0:
+                    # (the coordinate gate has believed it, so several readings agree)
+                    print(f"\n[NAV] From ({was[0]:.0f},{was[1]:.0f}) to ({pos[0]:.0f},{pos[1]:.0f}) at once: a shuttle has "
+                          f"taken him, or he was cloned. This walk is over")
+                    self.rec.event("elsewhere", was=was, pos=pos)
+                    self._end_reason = "elsewhere"
+                    return False
             kt = self.navigator.known_target
             if kt is not None and pos is not None:
                 # FIX (7 Nov): with the target's real coordinates the distance comes

@@ -135,3 +135,31 @@ def test_the_misc_tab_is_found_when_it_reads_hisc():
     assert abs(x - 458) <= 4 and abs(y - 398) <= 5
     assert hm.misc_tab([], shape) is None
     assert hm.misc_tab([("chat", (445, 1225, 475, 1237)), ("combat", (900, 198, 950, 206))], shape) is None
+
+
+def test_done_is_clicked_even_when_it_reads_wone(tmp_path, monkeypatch):
+    """24 Dec 23:50: he ticked the box, closed Options with ESC, and ESC is Cancel: the monitor stayed off."""
+    g = Game(monitor_on=False)
+    read = g.boxes
+    g.boxes = lambda: [("wone", (910, 1174, 936, 1182)) if t == "done" else (t, b) for t, b in read()]
+    opened_with = {}
+
+    class ClientKeys(Keys):
+        def combo(self, *k, duration=0.08):
+            super().combo(*k)
+            opened_with["on"] = g.monitor_on
+
+        def click(self, x, y, button="left"):
+            if g.options and abs(x - 923) < 20 and abs(y - 1178) < 10:       # Done
+                self.log.append(("done",))
+                g.options, g.tab = False, None
+            else:
+                super().click(x, y, button)
+
+        def press(self, k, state=None):
+            if k == "ESC" and g.options:                                      # Cancel
+                g.monitor_on = opened_with["on"]
+            super().press(k, state)
+    monkeypatch.setitem(globals(), "Keys", ClientKeys)
+    res, r = _run(g, tmp_path, monkeypatch)
+    assert res["ok"] and g.monitor_on and not g.options and ("done",) in r.keys.log

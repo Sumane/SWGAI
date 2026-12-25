@@ -2880,3 +2880,39 @@ def test_badge_counts_though_he_never_got_to_the_middle():
     r.chats = [OLD, OLD]
     res = NavigateTo(r, FakeSettings(), sleep=lambda _: None).run(s, x=300.0, z=400.0, label="b", radius=30)
     assert not res.ok
+
+
+def test_travel_the_shuttle_takes_him_in_the_middle_of_a_walk():
+    """24 Dec 23:46: three minutes in Keren (Naboo) on the way to a spot in Coronet (Corellia)."""
+    import types
+    from jedai.harness.skills.travel import TravelTo
+    reads, drives = [(-70.0, -4729.0)], []
+
+    def navigate(**kw):
+        drives.append(kw)
+        reads[0] = (1371.0, 2752.0)
+        return "elsewhere"
+    r = types.SimpleNamespace(
+        keys=types.SimpleNamespace(chat=lambda s: None, release_all=lambda: None), also_arrive=None,
+        hud=types.SimpleNamespace(read_coords=lambda f: (reads[0][0], 28.0, reads[0][1])),
+        screen=types.SimpleNamespace(grab=lambda: None), should_stop=lambda: False, navigate=navigate)
+    s = types.SimpleNamespace(raw={"harness": {"travel_drive": True, "waypoint_command": None}}, nav={})
+    t = TravelTo(r, s, sleep=lambda _: None, world_points={}, ports={})
+    pos, out = t._drive((-40.0, -4726.0), 12.0, "board", stand=(-40.5, -4726.5))
+    assert out == "landed" and pos == (1371.0, 2752.0) and len(drives) == 1
+
+
+def test_travel_waits_when_he_is_surely_in_reach_of_the_shuttle():
+    import types
+    from jedai.harness.skills.travel import TravelTo
+    r = types.SimpleNamespace(hud=None, screen=None, should_stop=lambda: False)
+    t = TravelTo(r, types.SimpleNamespace(raw={"harness": {}}, nav={}), sleep=lambda _: None, world_points={}, ports={})
+    for patience, tries_before_walking in ((2, 2), (6, 6)):
+        n, walked = [0], []
+
+        def once(dest, cur, label):
+            n[0] += 1
+            return (cur, "nothing") if not walked else ((1371.0, 2752.0), None)
+        t._board_once, t._raw_pos = once, lambda: (0.0, 0.0)
+        assert t._board((0.0, 0.0), {}, 1e9, on_too_far=lambda: walked.append(n[0]), patience=patience)[1] is None
+        assert walked == [tries_before_walking]

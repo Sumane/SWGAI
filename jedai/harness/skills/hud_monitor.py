@@ -141,11 +141,20 @@ class WaypointMonitor:
             pass
         return frame, boxes
 
-    def _close(self, boxes):
+    def _close(self, boxes, shape=None):
         from .datapad import find_text
         done = find_text(boxes, "done")
         if done:
             self.runner.keys.click(*_centre(done))
+        elif shape is not None:
+            # 24 Dec 23:50: "Done" wasn't read, ESC closed the window, and ESC is Cancel: the box he had just
+            # ticked was empty again. Done is where it was measured (2560x1440, fractions of the screen).
+            fx, fy = tuple(self.h.get("options_done_button", (0.3607, 0.8175)))
+            self.runner.keys.click(int(fx * shape[1]), int(fy * shape[0]))
+            self.sleep(0.8)
+            _f, again = self._look("closed")
+            if misc_tab(again, shape) is not None:
+                self.runner.keys.press("ESC")               # still open: don't leave it in the way
         else:
             self.runner.keys.press("ESC")
         self.sleep(1.0)
@@ -178,7 +187,7 @@ class WaypointMonitor:
         keys.click(*pt)
         self.sleep(0.6)
         frame, boxes = self._look("clicked")
-        self._close(boxes)
+        self._close(boxes, frame.shape)
         return how
 
     def _anomaly(self, reason, **info):

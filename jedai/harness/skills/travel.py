@@ -284,6 +284,11 @@ class TravelTo(Skill):
                 self.runner.keys.release_all()
             pos = self._raw_pos() or pos
             d = math.hypot(spot[0] - pos[0], spot[1] - pos[1]) if pos else None
+            if d is not None and d > 400.0 and (expect is None or expect < 200.0):
+                # 24 Dec 23:46: the shuttle took him while he was walking to another side of the pad, and he
+                # spent 3 minutes in Keren on the way to a spot in Coronet
+                print(f"[travel] drive {leg + 1} to the {why}: that's {d:.0f} m from here now, so the shuttle has taken him")
+                return pos, "landed"
             if str(outcome).startswith("arrived") and d is not None and d > limit_m:
                 # 24 Dec 21:57, Coronet: he was there, one position was misread (41 m off), and he set off again
                 for _ in range(3):
@@ -492,7 +497,7 @@ class TravelTo(Skill):
                 new, outcome = pos, f"crashed: {e}"
             if new is not None:
                 pos = new
-            if outcome == "arrived":
+            if outcome in ("arrived", "landed"):
                 return pos, None
             if outcome == "stopped" or self.runner.should_stop():
                 return pos, f"{why}_stopped"
@@ -636,7 +641,7 @@ class TravelTo(Skill):
             return self._raw_pos(), v
         return self._raw_pos(), "not_boarded"
 
-    def _board(self, start, dest, wait_s, on_too_far=None):
+    def _board(self, start, dest, wait_s, on_too_far=None, patience=2):
         """Type /boardShuttle until the position jumps to the destination. Returns (pos, error).
         on_too_far: at an unrecorded port the shuttle pad isn't mapped; if the game says the
         shuttle is out of reach, call it to walk a different side of the port, then retry.
@@ -675,7 +680,9 @@ class TravelTo(Skill):
                 self.sleep(15.0)
                 continue
             idle += 1
-            if on_too_far is not None and idle >= 2:
+            # (patience: 24 Dec 23:45, Coronet, 19.6 m from the shuttle, where it reaches 25: it was on its way,
+            # he walked off to another side and it took him in the middle of that)
+            if on_too_far is not None and idle >= patience:
                 # no error text the OCR matched at all: at an unmapped pad, standing still
                 # only waits on our own distance - walk a different side of the port
                 print(f"[travel] no answer (try {n}): walking a different side of the port")
@@ -973,7 +980,8 @@ class TravelTo(Skill):
             def nearer():
                 self._go_to(self._raw_pos() or pos, port.get("board") or port.get("near_pad"),
                             port.get("to_board"), "board", 12.0)
-            new, err = self._board(pos, dest, wait_s, on_too_far=nearer)
+            in_reach = ship[1] and math.hypot(ship[1][0] - pos[0], ship[1][1] - pos[1]) <= self.BOARD_M
+            new, err = self._board(pos, dest, wait_s, on_too_far=nearer, patience=6 if in_reach else 2)
         else:
             new, err, res = self._board_the_old_way(pos, port, dest, wait_s, src, plan)
             if res is not None:
