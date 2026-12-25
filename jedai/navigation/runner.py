@@ -15,7 +15,7 @@ import time
 
 from ..control.channel import CommandChannel
 from ..control.keys import KeyClient, kill_pressed, load_turn_cal, load_turn_keys, save_turn_keys
-from ..perception import blips
+from ..perception import blips, target
 from ..perception.health import Hurt, bars
 from ..perception.depth_columns import column_rays
 from ..perception.depth_model import DepthModel
@@ -919,6 +919,7 @@ class NavigationRunner:
         return Exact(math.atan2(heading[1], heading[0]) - math.radians(self.last_deg))
 
     _blips_t, _hurt = 0.0, None
+    _tar_prev, _tar_t = None, 0.0
 
     def _note_danger(self, frame, pos, heading):
         """
@@ -937,6 +938,7 @@ class NavigationRunner:
             self._blips_t = now
             facing = None if heading is None else math.degrees(math.atan2(heading[0], heading[1]))
             seen = blips.around(frame, facing)
+            self._tar_blip(seen, pos)
             if lost is not None:
                 print(f"\n[danger] he has lost {lost}% of his health; ringed on the radar: {seen or 'nobody'}")
                 self.rec.event("hurt", frame, pos=pos, lost=lost, bars=bars(frame), ringed=seen)
@@ -945,6 +947,36 @@ class NavigationRunner:
         except Exception as e:  # noqa: BLE001 - it only takes notes: never let it stop a walk
             print(f"\n[danger] not read: {type(e).__name__}: {e}")
             self.cfg["blips_every_s"] = 0.0
+
+    def _tar_blip(self, seen, pos):
+        """
+        25 Dec proposal (docs/proposals/tar_blip.md, OFF by default): when a ringed radar dot is within
+        tar_blip_range_m and he stands still, press the target key (tar_blip_key) once and write down
+        what the target frame says. It never attacks, never follows, never opens a window: one press,
+        one read, one event - so the runs can say WHO the red rings are before combat is built.
+        """
+        if not self.cfg.get("tar_blip", False):
+            return
+        now = time.time()
+        moved = math.dist(pos, self._tar_prev[0]) if self._tar_prev and pos is not None and self._tar_prev[0] else 0.0
+        self._tar_prev = (pos, now)
+        if not target.due(seen, float(self.cfg.get("tar_blip_range_m", 60.0)), moved,
+                          now - self._tar_t, float(self.cfg.get("tar_blip_cooldown_s", 30.0))):
+            return
+        self._tar_t = now
+        bearing, metres = min(seen, key=lambda g: g[1])
+        key = str(self.cfg.get("tar_blip_key", "tab"))
+        print(f"\n[tar] a ringed dot {metres} m off and he stands still: one {key}, then read the target")
+        self.keys.tap(key)
+        time.sleep(0.6)
+        ocr = getattr(getattr(self.hud, "waypoint_reader", None), "ocr", None)
+        shot, read = None, {"error": "no screen"}
+        try:
+            shot = self.screen.grab()
+            read = target.read_target(shot, ocr)
+        except Exception as e:  # noqa: BLE001 - a note only: never let it stop a walk
+            read = {"error": f"{type(e).__name__}: {e}"}
+        self.rec.event("tar_blip", shot, pos=pos, radar_m=metres, bearing=bearing, **read)
 
     def _heading_by_panel(self, pos):
         """No compass (25 Dec, the second client: no radar ring, 23 wrong headings on one leg): the target's place is
