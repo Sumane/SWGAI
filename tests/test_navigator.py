@@ -491,6 +491,31 @@ def test_a_known_target_the_panel_does_not_agree_with_is_dropped(nav, capsys):
     assert nav.known_target is None and not nav.known_by_estimate
 
 
+def test_the_panel_on_this_walk_beats_what_was_said_elsewhere(nav, capsys):
+    """25 Dec 08:33, Kaadara: four sights put the mission 33 m from where it was, and 'sure to 1 m'."""
+    nav.cfg = dict(nav.cfg, estimate_known_m=8.0)
+    nav.heading = (1.0, 0.0)
+    true, said = (4978.0, 6808.0), (4958.0, 6781.0)
+    for x, z in ((5300, 6700), (5100, 6500), (5200, 6900), (5123, 6664)):
+        nav.estimator.add_sight(x, z, math.dist((x, z), said))
+    nav.known_target, nav.known_by_estimate = said, True
+    walk = [(5123 - 3 * i, 6664 + 2 * (i % 3)) for i in range(8)] + [(5099, 6660 - 4 * i) for i in range(8)] + \
+           [(5099 - 4 * i, 6630) for i in range(8)]
+    _walk_and_read(nav, true, walk)
+    assert nav.known_by_estimate and math.dist(nav.known_target, true) < 5.0
+    assert not nav.estimator.sights
+
+
+def test_a_distance_worked_out_from_the_estimate_is_not_a_reading(nav):
+    nav.cfg = dict(nav.cfg, estimate_known_m=8.0)
+    nav.known_target, nav.known_by_estimate = (300.0, 80.0), True
+    nav.dist_reckoned = True
+    _walk_and_read(nav, (300.0, 80.0), _bent())
+    assert not nav.estimator.readings
+    nav.known_target, nav.known_by_estimate = None, False
+    assert nav.observe_target((0.0, 0.0), 310, "N") is False and not nav.estimator.readings
+
+
 def test_real_coordinates_are_never_dropped_for_a_reading(nav):
     nav.known_target = (300.0, 80.0)
     _walk_and_read(nav, (420.0, -60.0), _bent())

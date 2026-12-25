@@ -2389,7 +2389,7 @@ class NavigationRunner:
 
     def _main_loop(self, run_id) -> bool:
         c, k, nav = self.cfg, self.keys, self.navigator
-        lost_timer = None
+        lost_timer, panel_t = None, time.time()       # (panel_t: when the panel's distance was last read)
         lost_runs = 0                 # re-aligns in a row with no distance read in between
         self._run_track, self._crumbs = self._since_last_walk(), []
         worse_ticks = 0
@@ -2422,7 +2422,9 @@ class NavigationRunner:
                     self.rec.event("elsewhere", was=was, pos=pos)
                     self._end_reason = "elsewhere"
                     return False
-            kt = self.navigator.known_target
+            kt, nav.dist_reckoned = self.navigator.known_target, dist is None
+            if dist is not None:
+                panel_t = time.time()
             if kt is not None and pos is not None:
                 # FIX (7 Nov): with the target's real coordinates the distance comes
                 # from our position, not the OCR'd waypoint list. On the Theed falls
@@ -2437,6 +2439,14 @@ class NavigationRunner:
                     if last is not None and abs(wp_dist - last) < abs(dist - last):
                         dist = wp_dist
                     self.rec.event("wp_dist_disagrees", wp=wp_dist, pos_dist=dist, pos=pos, used=dist)
+
+            elif (dist is None and pos is not None and self.planner_active and nav.est_locked and nav.target_wx is not None
+                  and time.time() - panel_t < float(c.get("reckon_s", 60.0))):
+                # 25 Dec 08:39, Kaadara: facing a bright wall the panel can't be read. He knew within 25 m where to go
+                # and stood there waiting for it, 15 s at a time, looking at that same wall: 157 s of 590.
+                d = math.hypot(nav.target_wx - pos[0], nav.target_wz - pos[1])
+                if d > 30.0 + 2.0 * float(nav.estimator.sigma_m or 0.0):     # never close enough to "arrive" by it
+                    dist = int(round(d))
 
             # Lost the waypoint
             if dist is None:

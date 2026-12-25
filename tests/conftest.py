@@ -65,6 +65,9 @@ def _skills_write_to_tmp(tmp_path, monkeypatch):
             continue
         if hasattr(mod, "ROOT"):
             monkeypatch.setattr(mod, "ROOT", tmp_path)
+    # 25 Dec 08:31: since n45 they ask the settings for the folder, so the suite's ghosts were back in data/live
+    from jedai.config import Settings
+    monkeypatch.setattr(Settings, "live_dir", property(lambda self: tmp_path / "data" / "live"))
 
 
 # Tests never load the real depth model (it would go on Marc's GPU and slow every driving sim):

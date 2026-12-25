@@ -161,6 +161,10 @@ navigation:
   hop_settle_max_s: 0.9         #   ... at most this long (the HUD runs behind)
   hop_back_s: 0.35              # after a bump: a short step back (the old 0.7 s from the 4th bump at one spot)
   hop_look_m: 14                # look this far along the route for the furthest point in a straight line
+  turn_costs_m: 15              # 25 Dec: a stop to turn takes as long as running this many metres (1.7 s, plus the turn at
+  turn_costs_deg_m: 0.15        #   37 deg/s), so on ground he knows the next point is chosen for the least time, not the fewest
+                                #   metres. Simulator: 10 ways round Coronet's starport 3795 -> 2457 s, no bump. 0 = the old way
+  known_look_m: 24              #   ... looking this far ahead along the route
   known_gap_m: 25               # 25 Dec: a way he knows but for this many metres counts as known, if it beats the one he knows all of
   hop_try_twice: true           # 25 Dec: a hop of 1 m that did nothing is pushed again, hop_again_s longer, before it is
   hop_again_s: 0.35             #   written down as a bump (after a turn 31% of them hadn't got going yet; 2 m: 9%)
@@ -215,6 +219,7 @@ navigation:
   # Target estimate: trilateration from (position, distance) readings every few metres
   estimate_spacing_m: 5.0       # take a reading every this many metres
   estimate_dist_sigma_m: 3.0    # distance noise (integer metres + mounted coordinate lag)
+  reckon_s: 60.0                # 25 Dec: the panel can't be read (a bright wall behind it): go on by the estimate for this long
   estimate_confident_m: 25.0    # D* follows the estimate once it's this sure (or 4% of the range)
   goal_move_m: 20.0             # move the D* goal when the estimate shifts more than this (or 2%)
   estimate_known_m: 8.0         # 24 Dec: an estimate this good (missions: no coordinates) is treated like a known place:

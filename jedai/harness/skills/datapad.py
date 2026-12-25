@@ -21,6 +21,8 @@ from pathlib import Path
 
 from ..skill import Result, Skill
 
+ROOT = Path(__file__).resolve().parents[3]        # (the tests point it at a folder of their own)
+
 
 OCR_MAX_SIDE = 1800   # cap for *enlarged crops* only: 2460^2 at 3x OOM'd the 3060 (16 Nov).
                       # Full frames stay 2560 wide: shrinking them made 16 px UI text unreadable.
@@ -234,7 +236,7 @@ class CleanWaypoints(Skill):
 
     @staticmethod
     def _dir():
-        return Path(__file__).resolve().parents[3] / "data" / "live" / "datapad"
+        return ROOT / "data" / "live" / "datapad"
 
     def _escape(self):
         """Out of whatever is open: ESC a few times (Marc, 7 Nov), checking
@@ -830,7 +832,7 @@ class DestroyVehicle(CleanWaypoints):
 
     @staticmethod
     def _dir():
-        return Path(__file__).resolve().parents[3] / "data" / "live" / "datapad_vehicle"
+        return ROOT / "data" / "live" / "datapad_vehicle"
 
     def preconditions(self, state, **args):
         if state.get("mounted"):

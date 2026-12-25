@@ -805,3 +805,36 @@ def test_a_walk_ends_when_he_is_suddenly_somewhere_else(tmp_path, monkeypatch):
     r.should_stop = stop
     res = r.navigate(target_name="Theed Starport", expect_dist=200.0, target_xz=(200.0, 0.0), stop_dist=3.0)
     assert flown and res == "elsewhere" and clock.t - flown[0] < 30
+
+
+def test_an_unreadable_panel_doesnt_stop_him(tmp_path, monkeypatch, capsys):
+    """25 Dec 08:39, Kaadara: a mission (no coordinates), and against a bright wall the panel can't be read. He stood
+    there waiting for it, 15 s at a time, still facing that wall, and after the fourth time gave up."""
+    clock = Clock()
+    for mod in (nav_mod, runner_mod):
+        monkeypatch.setattr(mod.time, "time", clock.time)
+        monkeypatch.setattr(mod.time, "sleep", clock.sleep)
+    world = World(clock, target=(150.0, 100.0), walls=[(60.0, 70.0, -40.0, 75.0)], right_is_clockwise=True)
+    world.dismounts, world.SPEED = 1, 5.4
+
+    blind = []                  # from when he has a rough idea of the place
+
+    class Hud(SimHud):
+        def waypoints(self, frame, should_stop=None):
+            if r.navigator.est_locked:
+                blind.append(clock.t)
+                if clock.t < blind[0] + 50 and self.w.dist() > 45:
+                    return iter([])
+            return super().waypoints(frame, should_stop)
+
+    s = load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    s.raw["navigation"]["estimate_known_m"] = 0            # it never becomes good enough to count as known
+    r = NavigationRunner(s, hud=Hud(world), keys=SimKeys(world, clock), screen=SimScreen(world, clock))
+    r.apply_vehicle("running")
+    r.mounted = False
+    r.vel_tracker._clock = clock.time
+    r.should_stop = lambda: clock.t > 1000 + 600
+    res = r.navigate(target_name="Theed Starport", expect_dist=180)
+    assert res == "arrived", res
+    assert blind and "Lost for" not in capsys.readouterr().out

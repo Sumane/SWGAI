@@ -685,7 +685,7 @@ class Navigator:
         """
         if pos is None or dist is None:
             return False
-        if self.known_target is not None and self.known_by_estimate:
+        if self.known_target is not None and self.known_by_estimate and not self.dist_reckoned:
             self._check_known_estimate(pos, dist)
         if self.known_target is not None:
             # real coordinates given (wiki knowledge): no estimating needed
@@ -694,6 +694,8 @@ class Navigator:
                 print(f"\n[EST] Known target ({self.known_target[0]:.0f},{self.known_target[1]:.0f})")
                 return True
             return False
+        if self.dist_reckoned:
+            return False                        # worked out from the estimate itself: says nothing about it
         use_arrow = arrow if (self.heading is not None and self.heading_stable()) else None
         if not self.estimator.add(pos, dist, use_arrow, self.heading):
             return False
@@ -736,9 +738,12 @@ class Navigator:
     # two. Then it IS a known target, as long as the panel's distance keeps agreeing.
     known_by_estimate = False
     _known_misses = 0
+    # 25 Dec: this tick's distance was worked out from where he takes the target to be (the panel couldn't be read).
+    # Such distances were taken as readings: they agreed perfectly with a place that was 33 m wrong.
+    dist_reckoned = False
 
-    def _estimate_is_known(self) -> bool:
-        lim, e = float(self.cfg.get("estimate_known_m", 0.0)), self.estimator
+    def _estimate_is_known(self, e=None) -> bool:
+        lim, e = float(self.cfg.get("estimate_known_m", 0.0)), e or self.estimator
         if lim <= 0 or e.sigma_m is None or e.rms is None or self.mounted:
             return False
         enough = 3 if e.sights else int(self.cfg.get("estimate_known_readings", 8))
@@ -746,22 +751,51 @@ class Navigator:
                 and e.rms <= 2.0 and e.baseline() >= 30.0)
 
     def _check_known_estimate(self, pos, dist):
-        """The panel still says how far it is. Three readings in a row that don't fit: it was not there after all."""
+        """The panel still says how far it is, and what it says on this walk counts for more than what was said
+        elsewhere. 25 Dec 08:33, Kaadara: by four sights the mission was at (4958,6781) +-1 m; the panel's own
+        readings said (4978,6808), to a metre, from the 9th on. Six minutes later three misses in a row showed the
+        first was wrong, and the good readings were thrown away with it."""
         off = abs(math.hypot(self.known_target[0] - pos[0], self.known_target[1] - pos[1]) - dist)
         if not self.estimator.add(pos, dist, None, None):
             return
         self._known_misses = self._known_misses + 1 if off > 5.0 + 0.02 * dist else 0
+        own = self._by_this_walk()
+        if own is not None and self._estimate_is_known(own):
+            if math.dist(own.estimate, self.known_target) > 4.0:
+                self._ev("target_moved", pos=pos, was=self.known_target, est=own.estimate, sigma=own.sigma_m,
+                         readings=len(own.readings))
+                print(f"\n[EST] By the panel on this walk the target is at ({own.estimate[0]:.0f},{own.estimate[1]:.0f}) "
+                      f"±{own.sigma_m:.0f}m, not ({self.known_target[0]:.0f},{self.known_target[1]:.0f})")
+                self.estimator = own
+                self.known_target = (float(own.estimate[0]), float(own.estimate[1]))
+            self._known_misses = 0
+            return
         if self._known_misses >= 3:
             self._ev("target_not_known", pos=pos, est=self.known_target, off=round(off, 1), dist=dist)
             print(f"\n[EST] The target isn't at ({self.known_target[0]:.0f},{self.known_target[1]:.0f}) "
                   f"({off:.0f} m off): estimating again")
             self.known_target, self.known_by_estimate, self._known_misses = None, False, 0
-            self.estimator.readings = self.estimator.readings[-3:]
+            e = self.estimator
+            if own is not None and own.rms is not None and own.rms <= 2.0:
+                self.estimator = own                # they agree with each other: they are the good ones
+            else:                                   # (few so far: it is the sights that were wrong)
+                e.readings, e.sights = e.readings[e.sights:] if own is None and e.sights else e.readings[-3:], 0
             return
         if off <= 5.0 + 0.02 * dist:
             est = self.estimator.solve()            # it gets better on the way
             if est is not None and 2.0 < math.dist(est, self.known_target) < 15.0:
                 self.known_target = (float(est[0]), float(est[1]))
+
+    def _by_this_walk(self):
+        """The estimate from this walk's own readings of the panel only (solved), or None without sights / too few."""
+        e = self.estimator
+        if not e.sights or len(e.readings) - e.sights < 6:
+            return None
+        # (on foot the panel is good to a metre: see _place_by_sights)
+        own = TargetEstimator(e.min_spacing, e.max_readings, e.dist_sigma if self.mounted else min(1.5, e.dist_sigma),
+                              right_turn_sign=e.sign)
+        own.readings, own.estimate = list(e.readings[e.sights:]), self.known_target
+        return own if own.solve() is not None else None
 
     def _confident_sigma(self, dist):
         """How sure we must be before D* follows the estimate: 25 m, or 4% of the range far away."""
@@ -1118,6 +1152,10 @@ class Navigator:
             # can see in a straight line without crossing a blocked cell.
             start = path[0]
             best = path[1]
+            if self.hops() and self._evidence() is not None and float(self.cfg.get("turn_costs_m", 0.0)) > 0:
+                k = int(math.ceil(float(self.cfg.get("known_look_m", 24.0)) / self.cell))
+                if self.r.planner.known_way:            # on ground he knows; on new ground see turn_costs_m in settings
+                    return self._aim(self._fewest_stops(self.r.planner.get_planned_path(max_steps=k)))
             for p in path[1:n + 1]:
                 if self._line_clear(start, p):
                     best = p
@@ -1126,6 +1164,100 @@ class Navigator:
             return self._aim(best)
         wp = self.r.planner.next_waypoint()
         return None if wp is None else self._aim(wp)
+
+    def _walked(self, n) -> bool:
+        pl = self.r.planner
+        return pl._state(n) == CLEAR or pl.evidence.lived_in(n) > 0
+
+    def _fewest_stops(self, path):
+        """
+        25 Dec: where to run to next so that the whole stretch ahead takes the least TIME, not the fewest metres.
+        He ran 0.9 m/s over ways he knew (a run is 5.5): of 1,396 stops to turn since last night the middle one took
+        3.5 s for 2 m, and only 18% of all that time was running. A stop costs 1.7 s and the turn itself 37 deg/s, so
+        turning 45 deg costs as much as running 16 m; the route was cut straight only where that cost under 1 m more.
+        Now: the cheapest way along the points of D*'s route, a stop at turn_costs_m plus turn_costs_deg_m a degree,
+        the straight lines between them at the price of every step on them.
+        """
+        c, pl = self.cfg, self.r.planner
+        per_stop, per_deg = float(c.get("turn_costs_m", 9.0)), float(c.get("turn_costs_deg_m", 0.15))
+        free = float(c.get("run_turn_deg", 20.0))
+        nodes = [self._node(*p) for p in path]
+        price, INF = self._line_prices(), float("inf")
+        # points where a stop can make sense: the corners of the route, and its end
+        keep = [0] + [i for i in range(1, len(nodes) - 1)
+                      if (nodes[i][0] - nodes[i - 1][0], nodes[i][1] - nodes[i - 1][1])
+                      != (nodes[i + 1][0] - nodes[i][0], nodes[i + 1][1] - nodes[i][1])] + [len(nodes) - 1]
+        P = [nodes[i] for i in keep]
+        along = [sum(pl._edge_cost(u, v) for u, v in zip(nodes[a:b], nodes[a + 1:b + 1])) for a, b in zip(keep, keep[1:])]
+        cost, back, way = [0.0] + [INF] * (len(P) - 1), [0] * len(P), [None] * len(P)
+        if self.heading is not None:
+            way[0] = self.heading
+        for j in range(1, len(P)):
+            for i in range(j):
+                if cost[i] == INF:
+                    continue
+                dx, dz = P[j][0] - P[i][0], P[j][1] - P[i][1]
+                d = math.hypot(dx, dz)
+                if d == 0:
+                    continue
+                u, turn = (dx / d, dz / d), 0.0
+                if way[i] is not None:
+                    deg = math.degrees(math.acos(max(-1.0, min(1.0, way[i][0] * u[0] + way[i][1] * u[1]))))
+                    turn = (0.0 if deg <= free and d >= 8.0 else per_stop) + per_deg * deg if deg > 5.0 else 0.0
+                total = cost[i] + turn
+                if total >= cost[j]:
+                    continue
+                total += along[i] if i == j - 1 else price(P[i], P[j], cost[j] - total)
+                if total < cost[j]:
+                    cost[j], back[j], way[j] = total, i, u
+        j = len(P) - 1
+        while back[j]:
+            j = back[j]
+        return path[keep[j]]
+
+    def _line_prices(self):
+        """price(a, b, limit): what running straight from cell a to cell b costs, step by step (every cell the line
+        touches; near its edge the dearer side counts). Only over ground he
+        walked, or up to cut_beside cells beside it, away from bumps: a saved turn is worth 20 m, and at that price
+        he went for walls he hadn't touched yet. Stops counting above limit."""
+        pl, seen = self.r.planner, {}
+        r = int(self.cfg.get("cut_beside", 0))
+
+        def near_track(n):
+            ev = pl.evidence
+            return (r > 0 and pl._state(n) == UNEXPLORED and not ev.failed(n) and ev.near_failed(n, r) == 0
+                    and n not in getattr(ev, "twin_wall", ()) and n not in pl._slow
+                    and not (hasattr(ev, "between") and ev.between(n) > 0)
+                    and any(ev.lived_in((n[0] + i, n[1] + j)) > 0
+                            for i in range(-r, r + 1) for j in range(-r, r + 1)))
+
+        def step(u, v):
+            if (u, v) not in seen:
+                m = math.dist(u, v)
+                seen[(u, v)] = (0.0 if not m else pl._edge_cost(u, v) / m if self._walked(v)
+                                else pl.cost_clear if near_track(v) else float("inf"))
+            return seen[(u, v)]
+
+        def price(a, b, limit=float("inf")):
+            dx, dz = b[0] - a[0], b[1] - a[1]
+            k = max(abs(dx), abs(dz))
+            if k == 0:
+                return 0.0
+            m, total, u = math.hypot(dx, dz) / k, 0.0, a
+            for i in range(1, k + 1):
+                x, z = a[0] + dx * i / k, a[1] + dz * i / k
+                v = (int(math.floor(x + 0.5)), int(math.floor(z + 0.5)))
+                p = step(u, v)
+                fx, fz = x - v[0], z - v[1]
+                side = (v[0] + (1 if fx > 0 else -1), v[1]) if abs(fx) > abs(fz) else (v[0], v[1] + (1 if fz > 0 else -1))
+                if max(abs(fx), abs(fz)) > 0.25:            # the line runs near the edge: the cell beside it counts too
+                    p = max(p, step(u, side) if side != u and max(abs(side[0] - u[0]), abs(side[1] - u[1])) == 1 else 0.0)
+                total += p * m
+                if total >= limit:
+                    return float("inf")
+                u = v
+            return total
+        return price
 
     def _aim(self, p):
         """22 Dec: the HUD gives whole metres, so with 1 m cells the reading n IS cell n, but a
