@@ -80,7 +80,7 @@ def zoom_to(runner, metres: int, sleep=time.sleep, say=print, tries: int = 8):
 
 def look(runner, settings, leave: int = 512, folder=None, sleep=time.sleep, say=print) -> dict:
     import cv2
-    folder = folder or settings.path("data_dir") / "live" / "radar" / time.strftime("%Y%m%d_%H%M%S")
+    folder = folder or (getattr(settings, "live_dir", None) or settings.path("data_dir") / "live") / "radar" / time.strftime("%Y%m%d_%H%M%S")
     folder.mkdir(parents=True, exist_ok=True)
     ocr = _ocr(runner)
     runner.keys.release_all()

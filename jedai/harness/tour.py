@@ -24,7 +24,7 @@ def tour(runner, settings, windows=None, folder=None, sleep=time.sleep, say=prin
     if ocr is None:
         say("[tour] no OCR")
         return []
-    folder = folder or settings.path("data_dir") / "live" / "tour"
+    folder = folder or (getattr(settings, "live_dir", None) or settings.path("data_dir") / "live") / "tour"
     folder.mkdir(parents=True, exist_ok=True)
     region = settings.raw.get("harness", {}).get("screen_regions", {}).get("chat")
     keys, out = runner.keys, []

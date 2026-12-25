@@ -76,7 +76,7 @@ class Converse(MissionNpc):
     name = "converse"
 
     def _folder(self):
-        return self.settings.path("data_dir") / "live" / "converse"
+        return (getattr(self.settings, "live_dir", None) or self.settings.path("data_dir") / "live") / "converse"
 
     def _keep(self, stamp, step, frame, lines) -> str:
         """Picture and texts of one look. The picture is the whole screen: that's the point of it."""

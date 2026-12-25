@@ -74,6 +74,12 @@ class Settings:
         """A path from the `paths:` section, made absolute."""
         return resolve_path(self.raw["paths"][key])
 
+    @property
+    def live_dir(self) -> Path:
+        """Pictures and texts of a look (tour, radar, converse, observe), next to the other skills' ones in the repo.
+        25 Dec: they went to data_dir, which is another folder on Marc's machine and one Claude can't read."""
+        return REPO_ROOT / "data" / "live"
+
     def data_path(self, *parts: str) -> Path:
         """A path inside data_dir."""
         return self.path("data_dir").joinpath(*parts)

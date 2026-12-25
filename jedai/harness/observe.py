@@ -186,7 +186,7 @@ def look_and_save(runner, state, settings, folder=None):
     import json
 
     import cv2
-    folder = folder or settings.path("data_dir") / "live" / "observe"
+    folder = folder or (getattr(settings, "live_dir", None) or settings.path("data_dir") / "live") / "observe"
     folder.mkdir(parents=True, exist_ok=True)
     frame = runner.screen.grab()
     obs = observe(runner, state, settings, frame=frame)
