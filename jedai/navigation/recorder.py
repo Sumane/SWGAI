@@ -110,8 +110,8 @@ class RunRecorder:
         except Exception:
             pass
 
-    def event(self, kind, frame=None, **fields):
-        """Something happened. A screenshot is taken now (if a frame is given) or on the next tick."""
+    def event(self, kind, frame=None, shot=True, **fields):
+        """Something happened. A screenshot is taken now (if a frame is given) or on the next tick (shot=False: none)."""
         if not self.enabled:
             return
         try:
@@ -119,7 +119,7 @@ class RunRecorder:
             rec.update({k: _round(v) for k, v in fields.items()})
             if frame is not None:
                 rec["shot"] = self._shot(frame, kind)
-            else:
+            elif shot:
                 self._pending_shot = kind
             self._events_f.write(json.dumps(rec) + "\n")
         except Exception:

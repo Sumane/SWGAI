@@ -15,6 +15,8 @@ import time
 
 from ..control.channel import CommandChannel
 from ..control.keys import KeyClient, kill_pressed, load_turn_cal, load_turn_keys, save_turn_keys
+from ..perception import blips
+from ..perception.health import Hurt, bars
 from ..perception.depth_columns import column_rays
 from ..perception.depth_model import DepthModel
 from ..perception.screen import Screen
@@ -916,6 +918,34 @@ class NavigationRunner:
             return None
         return Exact(math.atan2(heading[1], heading[0]) - math.radians(self.last_deg))
 
+    _blips_t, _hurt = 0.0, None
+
+    def _note_danger(self, frame, pos, heading):
+        """
+        25 Dec, the first step of a sense of danger: write down who with a red ring is on the radar (perception/blips.py)
+        every few seconds, and when his health drops. Nothing acts on it yet: it is to tell which of them attack.
+        """
+        now, every = time.time(), float(self.cfg.get("blips_every_s", 3.0))
+        if every <= 0 or getattr(frame, "shape", (0,))[0] != 1440:
+            return
+        try:
+            if self._hurt is None:
+                self._hurt = Hurt()
+            lost = self._hurt.look(frame, now)
+            if lost is None and now - self._blips_t < every:
+                return
+            self._blips_t = now
+            facing = None if heading is None else math.degrees(math.atan2(heading[0], heading[1]))
+            seen = blips.around(frame, facing)
+            if lost is not None:
+                print(f"\n[danger] he has lost {lost}% of his health; ringed on the radar: {seen or 'nobody'}")
+                self.rec.event("hurt", frame, pos=pos, lost=lost, bars=bars(frame), ringed=seen)
+            elif seen:
+                self.rec.event("blips", shot=False, pos=pos, ringed=seen, bars=bars(frame))
+        except Exception as e:  # noqa: BLE001 - it only takes notes: never let it stop a walk
+            print(f"\n[danger] not read: {type(e).__name__}: {e}")
+            self.cfg["blips_every_s"] = 0.0
+
     def _heading_by_panel(self, pos):
         """No compass (25 Dec, the second client: no radar ring, 23 wrong headings on one leg): the target's place is
         known and its arrow says where it is from the way he faces, so that is the way he faces."""
@@ -1251,6 +1281,12 @@ class NavigationRunner:
         self.apply_vehicle(vehicles[int(choice)][0]
                            if choice.isdigit() and int(choice) < len(vehicles) else default)
 
+    @staticmethod
+    def _own_waypoint(name) -> bool:
+        """One the bot set itself (route_..., bot_..., badge_...), however it reads."""
+        n = "".join(ch for ch in (name or "").lower() if ch.isalpha())[:5]
+        return n.startswith("bot") or any(SequenceMatcher(None, n, w).ratio() >= 0.7 for w in ("route", "badge"))
+
     def choose_waypoint(self, name: str | None = None, expect_dist: float | None = None):
         """Pick a waypoint. With `name` (harness use) pick it without asking.
         With `expect_dist` (metres, from our position to the target) match on the
@@ -1288,6 +1324,12 @@ class NavigationRunner:
             fit, i = max(like)
             if fit >= 0.75 and sum(f >= fit - 0.1 for f, _ in like) == 1:
                 return {**waypoints[i], "name": name}
+            # 25 Dec 13:39, Kaadara: 'Priuate Knwtarim Danty' (9 m) beside his own route waypoint, and 'private party
+            # invitation' was "not found". If one row on the panel isn't his own, that's the one he was sent to.
+            left = [w for w in waypoints if not self._own_waypoint(w["name"])]
+            if len(left) == 1 and not self._own_waypoint(name):
+                print(f"'{name}' reads '{left[0]['name']}' on the panel ({left[0]['distance']}m): the only row that isn't his own")
+                return dict(left[0])
             print(f"Waypoint '{name}' not found in {[w['name'] for w in waypoints]}")
             return None
         print("\n--- WAYPOINTS FOUND ---")
@@ -1486,7 +1528,7 @@ class NavigationRunner:
                     self._vision_first_person(False)
                 self._vision_save_map()
             if hasattr(self.hud, "reads"):              # how often the pixels were enough (perception/pixel_font.py)
-                self.rec.event("hud_reads", **self.hud.reads())
+                self.rec.event("hud_reads", shot=False, **self.hud.reads())
             self.rec.close(result, *self._cells_for_report())
         if arrived:
             print("\n\n🏁  SUCCESS!")
@@ -2580,6 +2622,7 @@ class NavigationRunner:
             arrow, dist, _ = self.target_status(frame)
             pos = (px, pz) if px is not None else None
             h = self.true_heading(frame)
+            self._note_danger(frame, pos, h)
             nav.face(h if h is not None else self._heading_by_panel(pos))
             nav.panel_bearing = self._bearing_seen(pos, h)
             if pos is not None:
@@ -2906,7 +2949,11 @@ class NavigationRunner:
                 self._dismount_dist = dist
                 k.key_down("FORWARD")
             elif steer == "RECAL":
-                self._maybe_scan_on_stuck(pos)
+                felt = nav.feel_the_wall(pos)           # 25 Dec: along it, pushing: surer than looking, and quicker
+                if felt is None:
+                    self._maybe_scan_on_stuck(pos)
+                else:
+                    pos = felt
                 result = nav.do_recal(pos)
                 if result is True:
                     if nav.hops() and nav._escape is None:

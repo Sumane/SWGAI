@@ -830,7 +830,9 @@ class Chain:
         # 16 Nov (Marc): the navigator brings us to 10 m (D* round whatever is in the way); the
         # last stretch is close_in's: stop-and-go by the arrow. If close_in can't get round
         # something, the navigator has one more go from where we are, then close_in again.
-        near = 10.0
+        # 25 Dec: with the panel read off its pixels D* knows the spot to a metre or two and can go all the way: at Kaadara
+        # it had him 9 m off with a clear way round, and close_in, which has no map, ran into a railing three times.
+        near = 4.0 if getattr(npc, "panel_exact", False) else 10.0
         h = self.settings.raw.get("harness", {})
         sights = self._sights(title, mission, leg)
         target = None

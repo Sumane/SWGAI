@@ -60,6 +60,7 @@ def session_bumps(planet, resolution):
 
 def reset_session_bumps():
     _SESSION.clear()
+from .wall_feel import feel_along
 from .target_estimator import ARROW_DEG, Exact, TargetEstimator
 
 
@@ -2846,6 +2847,57 @@ class Navigator:
         self._stop_ticks = 0
         self._prev_pos = self.r.read_position() or pos   # after reversing, not before
         return True
+
+    def _through_wall(self, pos, into):
+        """Where D*'s way from here gets past the wall he has just run into (straight on is `into`): metres along the
+        wall, to the right positive; None if it doesn't, or if it is right here."""
+        pl = self.r.planner
+        if not self.r.planner_active or not pl.has_path():
+            return None
+        sign, long, prev = int(self.cfg.get("right_turn_sign", -1)), 0.0, pos
+        right = self._rot(into, sign * 90.0)
+        for q in pl.get_planned_path(max_steps=60)[1:]:
+            long += math.dist(q, prev)
+            prev = q
+            d = (q[0] - pos[0], q[1] - pos[1])
+            lat = d[0] * right[0] + d[1] * right[1]
+            if d[0] * into[0] + d[1] * into[1] > 1.3:
+                return lat if 1.5 <= abs(lat) and long <= 2.0 * abs(lat) + 5.0 else None
+        return None
+
+    _felt_at = ()                   # [(time, place, side)] of the last goes along a wall
+
+    def feel_the_wall(self, pos):
+        """
+        25 Dec: he has bumped into something and D* wants through it a few metres further on. Instead of trying gap after
+        gap he runs along it, pushing (wall_feel.py). Returns where that got him, or None (not done).
+        """
+        c = self.cfg
+        look = getattr(self.r, "mouse_look", None)
+        if (not c.get("feel_walls", True) or self.mounted or self.heading is None or pos is None
+                or look is None or not look.on or self._evidence() is None):
+            return None
+        into = self.heading
+        self.r.planner.update_start(pos[0], pos[1])
+        lat = self._through_wall(pos, into)
+        if lat is None:
+            return None
+        side, now = (1 if lat > 0 else -1), time.time()
+        # the same go from the same spot brings nothing new
+        if any(s == side and now - t < 60.0 and math.dist(p, pos) < 2.0 for t, p, s in self._felt_at):
+            return None
+        self._felt_at = [*self._felt_at[-8:], (now, pos, side)]
+
+        def still_wanted(p, wall):
+            self.r.planner.update_start(p[0], p[1])
+            if self.cfg.get("feel_to_end", True):
+                return True
+            la = self._through_wall(p, wall.n)
+            return la is not None and la * side > 0
+        how, here, _wall = feel_along(self, pos, into, side, still_wanted)
+        self._drive.clear()
+        self._pos_hist = deque()
+        return here if how is not None else None
 
     def _unstick_towards_plan(self, pos, n):
         """

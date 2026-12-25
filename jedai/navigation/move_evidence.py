@@ -204,6 +204,16 @@ class MoveEvidence:
         q = (node[0] // self.BUCKET, node[1] // self.BUCKET)
         return sum(len(self._today.get((q[0] + i, q[1] + j), ())) for i in range(-5, 6) for j in range(-5, 6)) if self._today else 0
 
+    def enclosed(self, node) -> float:
+        """0..1: do the walls he has found today lie all round this cell (within about 20 m), or on one side of it? A house he
+        passes is on one side, two of the eight directions or three; in a closed room it is six and more."""
+        if not self._today:
+            return 0.0
+        q = (node[0] // self.BUCKET, node[1] // self.BUCKET)
+        seen = {int(round(math.atan2(j, i) / (math.pi / 4))) % 8 for i in range(-5, 6) for j in range(-5, 6)
+                if (i or j) and self._today.get((q[0] + i, q[1] + j))}
+        return min(1.0, max(0.0, (len(seen) - 2.0) / 4.0))
+
     def wide(self, node) -> int:
         """How many cells he has bumped into within about 12 m: some places are full of walls."""
         q = (node[0] // self.BUCKET, node[1] // self.BUCKET)

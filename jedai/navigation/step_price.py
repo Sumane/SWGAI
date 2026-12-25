@@ -107,6 +107,8 @@ class StepPrice:
         # makes the other gaps in the walls round here less likely, not only the ones next to it. In Kaadara's hospital he
         # tried the walls one gap after the other, each a fair bet by itself, with the door he had come in by behind him.
         self.place = float(d.get("place", 0.0))
+        self.closed = float(d.get("closed", 0.0))        # and more so when those bumps lie all round (MoveEvidence.enclosed)
+        self.soft = float(d.get("soft", 0.0))            # from here (log-odds) the price rises ever more slowly (0 = straight to the top)
         self.z_max = float(d.get("z_max", 5.0))          # the surest wall: p = 0.993, 3500 m
         # what his eyes add on ground he has never stood on (docs/STEP_PRICES.md: 1,444 steps on Corellia). Ground seen
         # as open is worth something; a wall seen is hardly worth more than nothing seen, so far.
@@ -141,13 +143,20 @@ class StepPrice:
                 if v:
                     z += w * v
             if self.place and f[5] == 0.0 and f[7] == 0.0 and (f[0] or f[8] or f[9] or f[11] or f[12] or f[14]):
-                z += self.place * _log1p(ev.here(b))
+                n = ev.here(b)
+                z += (self.place + (self.closed * ev.enclosed(b) if self.closed and n >= 3 else 0.0)) * _log1p(n)
             if f[5] == 0.0:
                 # twice tried, never worked: none of those ever worked again. What he has tried less stays below that,
                 # however bad it looks: else, among walls full of bumps, everything costs the same at the top, and he
                 # pressed one spot for the fifth time with an untried one beside it (simulator, a yard with one gap).
                 n = f[0] + f[1]
-                z = max(z, self.twice + 0.5 * (n - 2.0)) if n >= 2.0 else min(z, self.twice - (0.15 if n > 0 else 0.4))
+                if n >= 2.0:
+                    z = max(z, self.twice + 0.5 * (n - 2.0))
+                else:
+                    top = self.twice - (0.15 if n > 0 else 0.4)
+                    if self.soft and z > self.soft:              # nearing the top slowly: the likelier gap stays the cheaper one
+                        z = self.soft + (top - self.soft) * (1.0 - math.exp(-(z - self.soft) / (top - self.soft)))
+                    z = min(z, top)
             self._z[key] = z
         return z
 

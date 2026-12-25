@@ -129,3 +129,17 @@ def test_the_arrow_stands_in_for_the_compass():
     assert r._heading_by_panel((190.0, 100.0)) is None                           # too near: the camera isn't where he is
     r.navigator.known_target = (300.0, 100.0)
     assert r._heading_by_panel((100.0, 100.0)) is None                           # another waypoint's row
+
+
+def test_the_only_row_that_isnt_his_own_is_the_mission():
+    """25 Dec, deliver_17: 'private party invitation' was read as 'Priuate Knwtarim Danty' and "not found"."""
+    from jedai.navigation.runner import NavigationRunner as R
+    r = R.__new__(R)
+    r.cfg = {"fuzzy_threshold": 0.5}
+    rows = [{"name": "route Mssiom", "distance": 30}, {"name": "Priuate Knwtarim Danty", "distance": 9}]
+    r.scan_for_waypoints = lambda: rows
+    assert r.choose_waypoint("private party invitation")["distance"] == 9
+    rows.append({"name": "Secret Passcodes", "distance": 400})                  # two it could be: no guessing
+    assert r.choose_waypoint("private party invitation") is None
+    rows[:] = rows[:1]
+    assert r.choose_waypoint("private party invitation") is None                # only his own
