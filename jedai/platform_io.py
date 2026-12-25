@@ -105,6 +105,19 @@ class XTestInput:
         xtest.fake_input(self.d, X.MotionNotify, x=int(x), y=int(y))
         self.d.sync()
 
+    def turn(self, px: int, step: int = 20, every: float = 0.008):
+        """Mouse-look: px to the side in small relative moves (25 Dec; one jump of 300 px turned him less)."""
+        from Xlib import X
+        from Xlib.ext import xtest
+
+        left = abs(int(px))
+        while left > 0:
+            n = min(step, left)
+            xtest.fake_input(self.d, X.MotionNotify, detail=True, x=n if px > 0 else -n, y=0)
+            self.d.sync()
+            left -= n
+            time.sleep(every)
+
     def click(self, x: int, y: int, button: str = "left", hold: float = 0.06):
         from Xlib import X
         from Xlib.ext import xtest

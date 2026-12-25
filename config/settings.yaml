@@ -153,6 +153,10 @@ navigation:
                                 #   beside it where he never bumped into anything (his Bela Vistal track, simulated: 310 -> 135 s)
   hop_mode: true                # 24 Dec, on foot: next point closer than hop_below_m = stop, turn to face it, run
   hop_below_m: 8                #   exactly that far, look again. Straight for longer than that = run, correcting
+  mouse_turn: true              # 25 Dec: on foot, turn with the mouse (ALT = mouse-look; 25 degrees in 0.15 s, the keys take
+                                #   0.6). Tried at the start of every walk; if the radar sees no turn, the keys do it as before
+  mouse_deg_px: 0.12            #   first guess: degrees a pixel, after the first mouse_dead_px; learned from every turn
+  mouse_dead_px: 90
   run_turn_deg: 20              #   on the way up to this far off the nose (more: stop and turn)
   hop_max_s: 1.5
   hop_speed_m_s: 5.1            #   running, measured 24 Dec (tools/turn_test.py circles; --hops)

@@ -1341,8 +1341,16 @@ class Navigator:
         # bump came out as about 12, and the bot walked back into the same wall.
         rate = self.turn_rate(standing=True)
         keys.key_up("FORWARD")
-        keys.tap("RIGHT" if side > 0 else "LEFT", angle / rate)
-        self.note_idle(angle / rate + float(c.get("turn_settle_s", 0.6)))
+        look, t0 = getattr(self.r, "mouse_look", None), time.time()
+        if look is not None and look.on and not self.mounted:       # 25 Dec: a fifth of the time the key takes
+            got = look.turn((1 if side > 0 else -1) * angle)
+            if got is not None and got * side < 0.5 * angle:        # it didn't work this once: the key for the rest
+                rest = angle - got * (1 if side > 0 else -1)
+                keys.tap("RIGHT" if side > 0 else "LEFT", rest / rate)
+            self.note_idle(time.time() - t0 + 0.2)
+        else:
+            keys.tap("RIGHT" if side > 0 else "LEFT", angle / rate)
+            self.note_idle(angle / rate + float(c.get("turn_settle_s", 0.6)))
         if self.heading is not None:            # dead-reckon; movement corrects it
             var = self._hvar
             self._seed_heading(self._rot(self.heading, side * int(c.get("right_turn_sign", -1)) * angle))
@@ -1379,6 +1387,12 @@ class Navigator:
             off = math.degrees(math.atan2(h[1] * want[0] - h[0] * want[1], h[0] * want[0] + h[1] * want[1]))    # + = to the right
             if abs(off) <= tol or i == tries:
                 return
+            look = getattr(self.r, "mouse_look", None)
+            if look is not None and look.on and i == 0 and abs(off) >= 8.0:
+                t0 = time.time()
+                look.turn(off)
+                self.note_idle(time.time() - t0)
+                continue
             secs = max(0.03, abs(off) / self.turn_rate(standing=True))
             self.r.keys.tap("RIGHT" if off > 0 else "LEFT", secs)
             self.note_idle(secs)

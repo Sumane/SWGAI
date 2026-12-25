@@ -165,6 +165,10 @@ class KeyClient:
     def move_mouse(self, x: int, y: int):
         self.send({"cmd": "MOVE", "x": int(x), "y": int(y)})
 
+    def mouse_turn(self, px: int):
+        """In mouse-look: turn him by moving the mouse px to the right (minus: left)."""
+        self.send({"cmd": "MOUSE_TURN", "px": int(px)}, timeout=self.ack_timeout + abs(px) / 20 * 0.01)
+
     def combo(self, *keys: str, duration: float = 0.08):
         """Hold keys together, e.g. combo("CTRL", "d") for the datapad."""
         self.send({"cmd": "TAP_MULTI", "keys": list(keys), "duration": duration})

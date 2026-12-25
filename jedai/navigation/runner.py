@@ -20,6 +20,7 @@ from ..perception.text import fuzzy_match, repair_extra_digit
 from .depth_hints import DepthHints
 from .dstar_lite import DStarLite
 from .grid_db import BLOCKED, CLEAR, NavDatabase
+from .mouselook import MouseLook
 from .navigator import Navigator
 from .reading_filter import DistanceGate, MotionGate
 from .recorder import RunRecorder
@@ -60,6 +61,7 @@ class NavigationRunner:
         self.keys = keys or KeyClient(CommandChannel(settings.path("command_file")), turn_keys=load_turn_keys(settings))
 
         self._use_turn_rate(load_turn_cal(settings))
+        self.mouse_look = MouseLook(self, self.cfg)
 
         self.vehicle_speeds = settings.load_vehicles()
         print(f"   Loaded speed config for: {list(self.vehicle_speeds)}")
@@ -701,6 +703,8 @@ class NavigationRunner:
 
     def shutdown(self):
         self.keys.release_all()
+        if self.mouse_look.on:
+            self.mouse_look.stop()              # the windows want the pointer
         print("✓ All keys released")
 
     # =========================================================================
@@ -1300,6 +1304,12 @@ class NavigationRunner:
         print("🧭  Aligning to target...")
         self.keys.stop_movement()
         time.sleep(0.3)
+        if not self.mounted and self.mouse_look.start():
+            print(f"[mouse] the mouse turns him: {self.mouse_look.deg_px:.3f} degrees a pixel")
+            self.rec.event("mouse_look", deg_px=round(self.mouse_look.deg_px, 4))
+        elif self.mouse_look.why:
+            print(f"[mouse] the keys turn him ({self.mouse_look.why})")
+            self.rec.event("mouse_look", why=self.mouse_look.why)
         if target_xz is not None and self.cfg.get("hop_mode", True) and not self.mounted:
             # 24 Dec: 14 s of turning to the arrow, twice, before every walk. With a known target the
             # arrow gives his heading where he stands (_heading_by_edge), and D* turns him.
@@ -2762,6 +2772,10 @@ class NavigationRunner:
                     nav.pivot(nav.hop_turn)
                 k.tap("FORWARD", nav.hop_secs)
                 self._settle_position()
+            elif steer in (-1, 1) and self.mouse_look.on and not self.mounted:
+                deg = min(60.0, 0.9 * nav.steer_angle_deg)
+                self.mouse_look.nudge(steer * deg)
+                nav.note_turn(steer, deg / nav.turn_rate(standing=False))
             elif steer in (-1, 1):
                 secs = nav.turn_tap_secs()
                 k.tap("LEFT" if steer < 0 else "RIGHT", secs)

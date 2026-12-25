@@ -96,6 +96,9 @@ class MasterController:
             if hasattr(self.input, "move"):
                 self.input.move(instruction["x"], instruction["y"])
 
+        elif cmd == "MOUSE_TURN":                       # mouse-look mode only (navigation/mouselook.py)
+            self.input.turn(int(instruction["px"]))
+
         elif cmd == "RELEASE_ALL":
             self.release_all()
 
