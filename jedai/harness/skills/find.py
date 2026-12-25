@@ -160,8 +160,10 @@ class FindNearest(TravelTo):
 
     # -- the skill -----------------------------------------------------------------------
     def run(self, state, what: str = "mission", use_range: float = 5.0, approach: bool = True,
-            dry_run: bool = False, near: bool = False, **_) -> Result:
-        """near=True: we're already beside it (the chain brought us): /tar only, no /find."""
+            dry_run: bool = False, near: bool = False, straight_m: float | None = None, **_) -> Result:
+        """near=True: we're already beside it (the chain brought us): /tar only, no /find.
+        straight_m: measured and further off than this, it isn't walked at in a straight line; the caller
+        plans a way there (chain._beside)."""
         if self._ocr() is None:
             return Result("failed", "no_ocr")
         self._step, self.anomalies = 0, []
@@ -247,6 +249,9 @@ class FindNearest(TravelTo):
                 continue
             est = places.locate(readings)
             print(f"[find] {got[0]} worked out at ({est[0]:.1f}, {est[1]:.1f}), fit {est[2]:.1f} m, from {len(readings)} readings")
+            if straight_m is not None and est[2] <= 1.5 and got[1] > straight_m:
+                # 25 Dec, Kaadara: twice the terminal was 21 m off with a wall between, and the straight walk ran into it
+                return Result("failed", "not_reached", {**data, "readings": readings, "estimate": est})
             how = self._walk([(est[0], est[1])], f"{what} at ({est[0]:.0f}, {est[1]:.0f})")
             how = how[0] if isinstance(how, tuple) else how
             pos, g = self._reading(info, f"after_walk{attempt}", readings)

@@ -501,7 +501,7 @@ class Chain:
           over walk_limit_m: shuttle to that city's port, /find again (once)
           otherwise (or already shuttled): follow the waypoint, then /tar for the last few metres.
         No /find for this kind (or none on the planet): /tar from here, else the nearest place we know."""
-        res = self.step("find_nearest", f"closest {what}", what=what, dry_run=dry_run)
+        res = self.step("find_nearest", f"closest {what}", what=what, dry_run=dry_run, straight_m=10.0)
         if dry_run or (res.ok and res.reason != "waypoint"):
             return res
         # "waypoint_not_read" (16 Nov: 9 m from /find's waypoint, and single-digit distances don't
@@ -529,7 +529,7 @@ class Chain:
             self.runner_chat("/find clear")
             res = self.go_to(place["x"], place["z"], f"route_{what}", stop=4.0)
             if res.ok:
-                res = self._beside(what, self.step("find_nearest", f"closest {what}, at the place we know", what=what, near=True))
+                res = self._beside(what, self.step("find_nearest", f"closest {what}, at the place we know", what=what, near=True, straight_m=10.0))
                 if res.ok:
                     pick.end(True)
                     return res
@@ -573,7 +573,7 @@ class Chain:
             return Result("failed", "none_found", data)
         if not res.ok:
             return res
-        res = self._beside(what, self.step("find_nearest", f"closest {what}, now we're beside it", what=what, near=True))
+        res = self._beside(what, self.step("find_nearest", f"closest {what}, now we're beside it", what=what, near=True, straight_m=10.0))
         if not res.ok and wp is not None:
             # nothing to target where /find pointed: remember the spot so it can be reviewed
             duds = self.state.get("find_duds", []) or []
@@ -587,7 +587,7 @@ class Chain:
         est = (res.data or {}).get("estimate")
         if res.ok or res.reason != "not_reached" or not est or est[2] > 1.5 or "navigate_to" not in self.registry.names():
             return res
-        self.say(f"[chain] the {what} is at ({est[0]:.0f}, {est[1]:.0f}) by his own measuring, something is in the way: D* round it")
+        self.say(f"[chain] the {what} is at ({est[0]:.0f}, {est[1]:.0f}) by his own measuring, not a straight walk from here: D* there")
         got = self.go_to(est[0], est[1], f"route_{what}", stop=4.0)
         if not got.ok:
             return res
@@ -858,7 +858,7 @@ class Chain:
             if res.reason not in ("blocked", "too_far") or attempt:
                 return res
             self._then("close_in", res.reason, "follow_waypoint")
-        res = self.step("mission_npc", f"talk to the {leg} NPC", title=title)
+        res = self.step("mission_npc", f"talk to the {leg} NPC", title=title, leg=leg)
         if res.ok or res.reason != "npc_not_talked" or target is None:
             return res
         # 17 Nov (Marc): "something is blocking us from following or reaching the target: revert
@@ -871,7 +871,7 @@ class Chain:
         if "level_route" in self.registry.names() and self.settings.raw.get("planner", {}).get("navmesh_prior", False):
             lvl = self.step("level_route", f"the {leg} NPC may be on another level: go round by the navmesh", goal=target)
             if lvl.ok:
-                again = self.step("mission_npc", f"talk to the {leg} NPC, from his level", title=title)
+                again = self.step("mission_npc", f"talk to the {leg} NPC, from his level", title=title, leg=leg)
                 if again.ok:
                     return again
         if self.state.get("mounted", False) and "dismount" in self.registry.names():
@@ -883,7 +883,7 @@ class Chain:
             return nv
         # 17 Nov: route_npc stayed on the panel and was taken for the mission's next row
         self.clean_waypoints("delete the route_npc waypoint")
-        return self.step("mission_npc", f"talk to the {leg} NPC again, after D*", title=title)
+        return self.step("mission_npc", f"talk to the {leg} NPC again, after D*", title=title, leg=leg)
 
     _COMPASS = {"n": (0, 1), "ne": (0.7071, 0.7071), "e": (1, 0), "se": (0.7071, -0.7071),
                 "s": (0, -1), "sw": (-0.7071, -0.7071), "w": (-1, 0), "nw": (-0.7071, 0.7071)}

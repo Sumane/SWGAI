@@ -2335,6 +2335,81 @@ def test_mission_npc_reads_pickup_and_completion(tmp_path, monkeypatch):
     assert res.ok and res.reason == "completed" and res.data["reward"] == 1096
 
 
+def test_a_measured_terminal_far_off_is_left_to_the_planner(tmp_path, monkeypatch):
+    skill, world = _find_rig(tmp_path, monkeypatch, start=(5277, 6682), thing=(5240, 6712))
+    res = skill.run(WorldState(":memory:"), what="mission", near=True, straight_m=10.0)
+    assert not res.ok and res.reason == "not_reached"
+    est = res.data["estimate"]
+    assert math.hypot(est[0] - 5240, est[1] - 6712) <= 5 and math.hypot(world.x - 5277, world.z - 6682) < 25
+
+
+def _mission_npc(dmod, rows, chat, exact=True):
+    """A MissionNpc whose panel reads `rows` one after the other (the last one stays) and whose chat says `chat`."""
+    npc = dmod.MissionNpc.__new__(dmod.MissionNpc)
+    npc.sleep = lambda s: None
+    npc.runner = type("R", (), {"chat_since": lambda self, m: chat})()
+    left = list(rows)
+    def dist(title, reads=3):
+        npc.panel_exact = exact and left[0] != "gone"
+        return left.pop(0) if len(left) > 1 else left[0]
+    npc.panel_dist = dist
+    return npc
+
+
+def test_an_old_reward_line_does_not_finish_a_mission_whose_waypoint_still_stands():
+    """25 Dec, deliver_19: at the pickup, 3 m from the waypoint, "completed, reward 57 cr": the line of the delivery
+    before, read a little differently. The mission paid 56 and was never picked up."""
+    from jedai.harness.skills import deliver as dmod
+    old = ["mission complete! your reward of 57 has been placed in your bank account."]
+    for leg in ("pickup", "destination", None):
+        out = _mission_npc(dmod, [3], old)._outcome("secret passcodes", 2, 0, leg)
+        assert out["result"] is None and out["old_line"] == old[0], (leg, out)
+    # somebody else says something: not our NPC either
+    assert _mission_npc(dmod, [3], ["what do you want, junk dealer says to sumane larif."])._outcome("secret passcodes", 2, 0, "pickup")["result"] is None
+    # the real ones: the waypoint goes (at once, or a moment after the chat), or jumps
+    assert _mission_npc(dmod, ["gone"], old)._outcome("secret passcodes", 2, 0, "destination")["result"] == "completed"
+    late = _mission_npc(dmod, [3, "gone"], old)._outcome("secret passcodes", 2, 0, "destination")
+    assert late["result"] == "completed" and late["reward"] == 57
+    assert _mission_npc(dmod, [3, 130], ["take this, avare says to sumane larif."])._outcome("secret passcodes", 3, 0, "pickup")["result"] == "picked_up"
+    # an old line in the chat while the pickup works: picked up, not finished
+    assert _mission_npc(dmod, [130], old)._outcome("secret passcodes", 3, 0, "pickup")["result"] == "picked_up"
+    # a panel that isn't read off the pixels is no proof: as before
+    assert _mission_npc(dmod, [3], old, exact=False)._outcome("secret passcodes", 2, 0, "destination")["result"] == "completed"
+
+
+def test_mission_npc_tries_the_one_on_the_waypoint_before_the_junk_dealer_further_off(tmp_path, monkeypatch):
+    from jedai.harness.skills import deliver as dmod
+    skill, world = _find_rig(tmp_path, monkeypatch, start=(0, 0), thing=(0, 2))
+    skill.__class__ = dmod.MissionNpc
+    state = {"d": 2, "chat": []}
+    def dist(title, reads=3):
+        skill.panel_exact = state["d"] != "gone"
+        return state["d"]
+    skill.panel_dist = dist
+    skill._row = lambda title: None
+    skill.runner.chat_mark = staticmethod(lambda: 0)
+    skill.runner.chat_since = staticmethod(lambda m: state["chat"])
+    bar = {"junk": ("junk dealer", 12), "sori": ("sori plera", 3)}
+    talked = []
+    def chat(t):
+        world.typed.append(t)
+        if t == "/ui action defaultAction":
+            who = next(x for x in reversed(world.typed) if x.startswith("/tar")).split()[-1]
+            talked.append(who)
+            if who == state["him"]:
+                state["d"] = 240
+    world.chat = skill.runner.keys.chat = chat
+    skill._name_tags = lambda: [("junk", (1280, 600)), ("sori", (1500, 600))]      # the dealer is straight ahead
+    skill._target = lambda label="target": bar[world.typed[-1].split()[-1]] if world.typed[-1].startswith("/tar") else None
+    state["him"] = "sori"
+    res = skill.run(WorldState(":memory:"), title="Secret Passcodes", leg="pickup")
+    assert res.ok and res.reason == "picked_up" and talked == ["sori"], (res, talked)
+    # the NPC stands further off than the waypoint says: he still gets his turn, after a look all the way round
+    talked.clear(), state.update(d=2, him="junk")
+    res = skill.run(WorldState(":memory:"), title="Secret Passcodes", leg="pickup")
+    assert res.ok and res.reason == "picked_up" and talked == ["sori", "sori", "junk"], (res, talked)
+
+
 def test_a_real_10m_after_7m_is_not_repaired_to_1m():
     from jedai.perception.text import repair_extra_digit as r
     assert r(10, 7, 8.0) == 10                 # 16 Nov: stopped 10 m short of the NPC
