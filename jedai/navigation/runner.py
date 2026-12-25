@@ -955,11 +955,34 @@ class NavigationRunner:
             self.cfg["blips_every_s"] = 0.0
 
     dangers, attacked_at, _run_away, _down_t, _down_off = None, None, False, None, 0.0
+    _was_down, danger_goals = False, False       # danger_goals: end the walk when it turns out to lead to where he was attacked
+
+    def _mouse_turn(self, right_deg: float) -> bool:
+        """For the way back: with the mouse, if he walks in mouse-look. deliver_25: four of his nine seconds were one turn."""
+        look = getattr(self, "mouse_look", None)
+        if look is None or not look.on:
+            return False
+        got = look.turn(right_deg, tol=10.0, tries=2)
+        return got is not None and got * right_deg > 0 and abs(got) >= 0.5 * abs(right_deg)
+
+    def _goal_is_dangerous(self):
+        """
+        The place he was attacked at that lies too near where this walk goes, or None. deliver_25: after a minute he knew that
+        his goal was 39 m from where he had been killed, walked on for ten and was killed again, in nine seconds.
+        """
+        nav, m = self.navigator, float(self.cfg.get("danger_goal_m", 70.0))
+        if not self.danger_goals or m <= 0 or self.dangers is None or not self.dangers.places or nav.target_wx is None:
+            return None
+        if nav.known_target is None and float(nav.estimator.sigma_m or 99.0) > 12.0:
+            return None
+        g = nav.known_target or (nav.target_wx, nav.target_wz)
+        spot = min(self.dangers.places, key=lambda p: math.dist(p, g))
+        return (spot, g) if math.dist(spot, g) <= m else None
 
     def _danger_cells(self) -> dict:
         c = self.cfg
-        return {} if self.dangers is None else self.dangers.cells(float(self.db.res), float(c.get("danger_m", 8.0)),
-                                                                  float(c.get("danger_radius_m", 30.0)))
+        return {} if self.dangers is None else self.dangers.cells(float(self.db.res), float(c.get("danger_m", 20.0)),
+                                                                  float(c.get("danger_radius_m", 60.0)))
 
     def _is_down(self, frame, pos) -> str | None:
         """
@@ -972,7 +995,7 @@ class NavigationRunner:
         if b is None or b[0] > 0:
             if self._down_t is not None and b is not None and b[0] > 0:
                 print("\n[danger] he is on his feet again: away from here")
-                self._down_t, self._run_away = None, True
+                self._down_t, self._run_away, self._was_down = None, True, True
             return None
         if now < self._down_off:
             return None
@@ -992,12 +1015,14 @@ class NavigationRunner:
         """Back over the ground he has just walked, until nobody hits him any more. False: nowhere to go."""
         from .route import RouteFollower, simplify
         c = self.cfg
-        self._run_away = False
+        self._run_away, was_down, self._was_down = False, self._was_down, False
         self.attacked_at = pos
         if self.dangers is not None and self.dangers.near(*pos) > 10.0:
             self.dangers.add(*pos)
         track, t0 = list(self._run_track), time.time()
         self.keys.stop_movement()
+        if was_down and c.get("stand_command", ""):
+            self.keys.chat(c["stand_command"])          # (off: both times he stood up by himself, and typing takes a second)
         for leg in range(3):
             here = self.read_position() or pos
             way = way_back([*track, here], far_m=float(c.get("flee_m", 80.0)) * (leg + 1))
@@ -1009,7 +1034,7 @@ class NavigationRunner:
             f = RouteFollower(self._flee_look, self.keys, turn_rate_deg_s=float(c.get("standing_turn_deg_s", 42.0)),
                               right_turn_sign=int(c.get("right_turn_sign", -1)), reach_m=3.0, final_reach_m=5.0,
                               speed_m_s=self.max_speed or 5.4, max_burst_s=2.5, settle_s=0.05, max_stuck=6,
-                              facing_fn=self.facing, facing_tol_deg=10.0, timeout_s=30.0 + m / 2.5,
+                              facing_fn=self.facing, facing_tol_deg=10.0, turn_fn=self._mouse_turn, timeout_s=30.0 + m / 2.5,
                               sleep=time.sleep, clock=time.time,
                               should_stop=lambda: self.should_stop() or self._down_t is not None)
             outcome, info = f.follow(simplify(way, 4.0))
@@ -2792,6 +2817,15 @@ class NavigationRunner:
                 nav.hold_stuck(3.0)
                 time.sleep(0.5)
                 continue
+            bad = self._goal_is_dangerous()
+            if bad is not None:
+                (sx, sz), (gx, gz) = bad
+                k.key_up("FORWARD")
+                print(f"\n[danger] this leads to ({gx:.0f},{gz:.0f}), {math.dist(*bad):.0f} m from where he was attacked "
+                      f"({sx:.0f},{sz:.0f}): not going there")
+                self.rec.event("danger_at_goal", frame, pos=pos, goal=(gx, gz), spot=(sx, sz))
+                self.attacked_at, self._end_reason = (sx, sz), "danger_at_goal"
+                return False
             if self._run_away and pos is not None and not self.mounted and self.cfg.get("flee", True):
                 fled = self._flee(pos)
                 if self._down_t is not None:              # they got him on the way: see to that first, then run on

@@ -234,8 +234,9 @@ navigation:
   blips_every_s: 3.0            # 25 Dec: write down the red-ringed dots on the radar this often, and watch his health. 0 = off (then no flee)
   flee: true                    # 25 Dec (deliver_22, killed in Kaadara): hit twice, or once hard: back over the ground he has just
   flee_m: 80                    #   walked, this far as the crow flies (navigation/flee.py). Down: wait, then run
-  danger_m: 8.0                 # what a metre costs on top where he was attacked, falling to nothing danger_radius_m away. Never a ban
-  danger_radius_m: 30
+  danger_m: 20.0                # what a metre costs on top where he was attacked, falling to nothing danger_radius_m away. Never a ban
+  danger_radius_m: 60           #   (8 and 30 were too little: deliver_25 went by 10 m from the spot rather than try untrodden ground)
+  danger_goal_m: 70             # a mission that turns out to lead this near to such a place is dropped on the way. 0 = off
   tar_blip: false               # 25 Dec proposal (docs/proposals/tar_blip.md): when a ringed radar dot is within
                                 #   tar_blip_range_m and he stands still, press tar_blip_key once and write down
                                 #   what the target frame says (event "tar_blip"). Never attacks, never follows.

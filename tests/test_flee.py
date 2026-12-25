@@ -125,7 +125,41 @@ def test_nobody_hits_him_nothing_changes_and_the_place_is_walked_round_next_time
         r.planner.set_danger(r._danger_cells())
     out, w, st, r, _ = _walk(tmp_path / "b", monkeypatch, (110.0, 400.0), 40, setup=been_hit)
     off = [abs(z) for _t, x, z, _h in st["log"] if 90 < x < 110]
-    assert out == "arrived" and min(off) > 12, min(off)                          # a price: he still gets there
+    assert out == "arrived" and min(off) > 20, min(off)                          # a price: he still gets there
+
+
+def test_a_goal_near_where_he_was_attacked_is_given_up_on_the_way(tmp_path, monkeypatch):
+    """deliver_25: (5397,6657) is 39 m from (5376,6690). He knew after a minute, and went."""
+    def setup(on):
+        def f(r):
+            r.dangers.add(190.0, 40.0)
+            r.danger_goals = on
+        return f
+    out, w, st, r, clock = _walk(tmp_path, monkeypatch, (500.0, 400.0), 40, setup=setup(True))
+    assert out == "danger_at_goal" and r.attacked_at == (190.0, 40.0) and w.x < 60
+    (tmp_path / "b").mkdir()
+    out, *_ = _walk(tmp_path / "b", monkeypatch, (500.0, 400.0), 40, setup=setup(False))       # a terminal: he needs it
+    assert out == "arrived"
+
+
+def test_on_the_way_back_the_mouse_turns_him():
+    from jedai.navigation.route import RouteFollower
+    at, turned = {"x": 0.0, "z": 0.0, "h": 90.0}, []
+
+    class Keys:
+        def tap(self, k, secs=0.0):
+            assert k == "FORWARD", "a key turned him"
+            at["x"] += 5 * secs * math.sin(math.radians(at["h"]))
+            at["z"] += 5 * secs * math.cos(math.radians(at["h"]))
+
+    def mouse(right):
+        turned.append(right)
+        at["h"] += right
+        return True
+    f = RouteFollower(lambda: (at["x"], at["z"]), Keys(), facing_fn=lambda: at["h"] % 360, facing_tol_deg=10.0, turn_fn=mouse,
+                      sleep=lambda s: None)
+    out, _ = f.follow([(0, 0), (-10, 0), (-20, 0), (-20, 20)])
+    assert out == "arrived" and abs(abs(turned[0]) - 180) < 1 and len(turned) <= 5
 
 
 HELD = ("Inheritance Notification",)
@@ -149,6 +183,22 @@ def test_a_mission_that_goes_where_he_was_attacked_is_dropped(tmp_path, monkeypa
     chain.settings.path = lambda n: tmp_path
     res = chain.deliver_many(1)
     assert res.ok and len(tries) == 2 and (tries[1] is not None) == again, (tries, said)
+
+
+def test_missions_turned_down_in_time_are_no_failures(tmp_path, monkeypatch):
+    chain, calls, state = make_chain(tmp_path, held=HELD, npc_queue=[])
+    n = {"n": 0}
+
+    def deliver(resume=None, **kw):
+        n["n"] += 1
+        if n["n"] <= 5:
+            return Result("stuck", "danger_at_goal", {"attacked_at": (0.0, 0.0), "target": (30.0, 0.0)})
+        return Result("ok", "completed", {"reward": 60})
+    monkeypatch.setattr(chain, "deliver", deliver)
+    monkeypatch.setattr(chain, "is_dead", lambda: False)
+    chain.settings.path = lambda n: tmp_path
+    res = chain.deliver_many(1)
+    assert res.ok and n["n"] == 6
 
 
 def test_killed_the_next_run_does_not_go_back_there(tmp_path, monkeypatch):

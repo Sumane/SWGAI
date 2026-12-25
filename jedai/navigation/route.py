@@ -40,7 +40,7 @@ class RouteFollower:
     def __init__(self, read_position, keys, *, turn_rate_deg_s: float = 100.0, right_turn_sign: int = -1,
                  reach_m: float = 2.5, final_reach_m: float = 3.0, speed_m_s: float = 5.0,
                  max_burst_s: float = 1.4, settle_s: float = 0.3, max_stuck: int = 10,
-                 timeout_s: float | None = None, should_stop=lambda: False, on_event=None, facing_fn=None, facing_tol_deg: float = 30.0,
+                 timeout_s: float | None = None, should_stop=lambda: False, on_event=None, facing_fn=None, facing_tol_deg: float = 30.0, turn_fn=None,
                  sleep=time.sleep, clock=time.time):
         self.read_position, self.keys = read_position, keys
         self.turn_rate, self.sign = float(turn_rate_deg_s), int(right_turn_sign)
@@ -55,6 +55,7 @@ class RouteFollower:
         # how well facing_fn knows it: 30 for the waypoint arrow (it only shows 45 degree steps),
         # about 6 for the radar (perception/radar.py)
         self.facing_tol = float(facing_tol_deg)
+        self.turn_fn = turn_fn       # turn_fn(degrees to the right) -> truthy when it did: the mouse, ten times as fast as a key
         self.heading = None          # unit (x, z) the character faces, once known
         self.track = []              # positions seen, for the log
         self.actions = []            # every key tap with the position after it, for review
@@ -87,6 +88,11 @@ class RouteFollower:
             return
         # RIGHT rotates the facing by right_turn_sign x angle (see Navigator)
         key = "RIGHT" if (deg > 0) == (self.sign > 0) else "LEFT"
+        if self.turn_fn is not None and self.turn_fn(abs(deg) if key == "RIGHT" else -abs(deg)):
+            self.actions.append({"key": "mouse", "deg": round(deg)})
+            if self.heading is not None:
+                self.heading = _rot(self.heading, deg)
+            return
         self.keys.tap(key, abs(deg) / self.turn_rate)
         self.actions.append({"key": key, "secs": round(abs(deg) / self.turn_rate, 2), "deg": round(deg)})
         self.sleep(0.1)

@@ -267,8 +267,10 @@ class FollowWaypoint(Skill):
         try:
             # target_name=None makes navigate() ask on the console for a vehicle (16 Nov): never pass None
             more = {"sights": list(sights)} if sights else {}
+            self.runner.danger_goals = True              # (a mission can be dropped; a terminal or a port he needs)
             outcome = self.runner.navigate(target_name=label or "", expect_dist=expect, target_xz=None, stop_dist=stop, **more)
         finally:
+            self.runner.danger_goals = False
             _sync_mount(self.runner, state)
         pos = self.runner.read_position()
         if pos is not None:
@@ -281,7 +283,7 @@ class FollowWaypoint(Skill):
         seen = getattr(getattr(nav, "estimator", None), "readings", None)
         if seen:
             data["seen_from"] = spread_out([r[:3] for r in seen])     # for the next try: where he read which distance
-        if outcome in ("attacked", "dead") and getattr(self.runner, "attacked_at", None) is not None:
+        if outcome in ("attacked", "dead", "danger_at_goal") and getattr(self.runner, "attacked_at", None) is not None:
             data["attacked_at"] = tuple(self.runner.attacked_at)
         if outcome == "arrived":
             return Result("ok", "", data)

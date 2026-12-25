@@ -721,7 +721,8 @@ class Chain:
         return res
 
     FAILS_IN_A_ROW = 3
-    TOO_CLOSE_M = 60.0              # a goal this near to where he was attacked is where they are
+    DECLINES = 8                    # so many missions he may turn down in one run before it counts against him
+    TOO_CLOSE_M = 80.0              # a goal this near to where he was attacked is where they are
 
     def deliver_many(self, count: int, max_min: float | None = None, resume: dict | None = None,
                      walk_limit_m: float | None = None) -> Result:
@@ -731,7 +732,7 @@ class Chain:
         through a mission). Every try is a line in data/live/missions/deliveries.jsonl."""
         t0, paid, done, tries, row, last = self.clock(), 0, 0, 0, 0, None
         path = self.settings.path("data_dir") / "live" / "missions" / "deliveries.jsonl"
-        resumed_before, going_on = False, None
+        resumed_before, going_on, declined = False, None, 0
         while done < count:
             if max_min is not None and self.clock() - t0 >= max_min * 60.0:
                 self.say(f"[chain] {max_min:.0f} minutes are up")
@@ -783,6 +784,9 @@ class Chain:
             hit, to = d.get("attacked_at"), d.get("target")
             if hit is not None and (to is None or math.dist(hit, to) <= self.TOO_CLOSE_M):
                 self.say(f"[chain] attacked at ({hit[0]:.0f}, {hit[1]:.0f}), close to where this mission goes: dropping it")
+                declined += 1
+                if res.reason == "danger_at_goal" and declined <= self.DECLINES:      # turned down in time: that's no failure
+                    row -= 1
                 resumed_before = True
             resume = None if resumed_before else self.resume_of()
             resumed_before = resume is not None
