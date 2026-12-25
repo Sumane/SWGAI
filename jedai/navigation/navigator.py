@@ -635,6 +635,7 @@ class Navigator:
                 if not self._look_for_known_way(start_pos, (tx, tz)):
                     self.r.planner.set_start(start_pos[0], start_pos[1])
                     self.r.planner.initialise()
+                self._note_plan()
             return
         self.r.planner.set_goal(tx, tz)
         if not self.r.planner_active:
@@ -645,6 +646,7 @@ class Navigator:
                     self.r.planner.initialise()
                 self.r.planner_active = True
                 print(f"\n[D*] Active — target ({tx:.0f},{tz:.0f}) dist={dist}m")
+                self._note_plan()
                 # 20 Nov (Keren): a goal inside a building is a hole in the city navmesh; D*
                 # then "plans" through walls and the bot crawls along them. Say so, and the
                 # runner gives up sooner (no_progress_in_building_s).
@@ -660,6 +662,16 @@ class Navigator:
                     self._ev("goal_in_navmesh_hole", target=(tx, tz))
             except Exception as e:
                 print(f"\n[D*] Init failed: {e}")
+
+    def _note_plan(self):
+        """25 Dec (Marc): the route as planned goes into the log, to be held against the one he walks (planned.py)."""
+        try:
+            from .planned import describe
+            d = describe(self.r.planner, self._goal_xy)
+            if d is not None:
+                self._ev("plan", **d)
+        except Exception as e:  # noqa: BLE001 - a note, never a reason to stop
+            print(f"\n[plan] not written down: {type(e).__name__}: {e}")
 
     def observe_target(self, pos, dist, arrow=None, force_goal=False):
         """
@@ -1046,11 +1058,25 @@ class Navigator:
         24 Dec 17:48, live, Coronet hall: aimed north-west along a wall he came out 1 m north, half
         the hop "along", so nothing was wrong; hopped back south, and again, for minutes.
         """
-        if want > 2.2:
-            return False
         a, b = self._node(*start), self._node(round(start[0] + want * h[0]), round(start[1] + want * h[1]))
         if self._missed is None or len(self._missed) > 200:
             self._missed = {}
+        if want > 2.2:
+            # 25 Dec, simulator, a closed room: D* sent him 4 m diagonally into a cell of the wall, he slid past and came
+            # out beside it. Most of the hop was "along", nothing was wrong, and he got the same plan again for 11
+            # minutes. A cell he has never been in, aimed at twice and twice not reached though he came close: a bump.
+            ev = self._evidence()
+            aim = (start[0] + want * h[0], start[1] + want * h[1])
+            here = self._node(*pos)
+            if (not self.cfg.get("miss_long_hops", True) or here == b or ev is None or ev.lived_in(b) > 0
+                    or max(abs(here[0] - b[0]), abs(here[1] - b[1])) > 2):
+                self._missed.pop(b, None)
+                return False
+            n = self._missed[b] = self._missed.get(b, 0) + 1
+            if n < 2:
+                return False
+            self._missed.pop(b, None)
+            return self._blame_step((aim[0] - h[0], aim[1] - h[1]), h, 1.0, why="missed")
         if a == b or self._node(*pos) == b:
             self._missed.pop((a, b), None)
             return False

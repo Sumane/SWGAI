@@ -51,7 +51,20 @@ def test_no_radar_no_reading_and_the_place_stays():
 def test_found_a_few_pixels_beside():
     f = np.roll(_screen(PICS[1]), (4, 4), axis=(0, 1))
     r = RadarCompass()
+    assert [r.read(f) for _ in range(3)] == [None] * 3                       # three misses are nothing yet
     assert _off(r.read(f), float(PICS[1].stem.split("_")[1])) < 2.5 and r.centre != (87.5, 1351.0)
+
+
+def test_a_covered_ring_doesnt_move_it():
+    """25 Dec, Kaadara: a plant half over the ring moved the centre by 2 px, and later headings came out backwards."""
+    r = RadarCompass()
+    hidden = _screen(PICS[0])
+    hidden[1255:1440, 0:95] = (20, 90, 20)
+    assert r.read(hidden) is None and r.centre == (87.5, 1351.0)
+    assert r.read(_screen(PICS[1])) is not None
+    for _ in range(6):
+        r.read(hidden)
+    assert r.centre == (87.5, 1351.0) and _off(r.read(_screen(PICS[1])), float(PICS[1].stem.split("_")[1])) < 2.5
 
 
 def _nav(yaw, rate=60.0):

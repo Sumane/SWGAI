@@ -1,0 +1,56 @@
+{
+ "features": [
+  "failed",
+  "failed_again",
+  "failed_now",
+  "failed_45",
+  "failed_other",
+  "worked",
+  "worked_back",
+  "worked_other",
+  "beside_failed",
+  "beside2_failed",
+  "beside_worked",
+  "line",
+  "beyond",
+  "near_failed",
+  "far_failed",
+  "wide",
+  "between"
+ ],
+ "intercept": -3.6284,
+ "weights": [
+  0.6886,
+  1.2006,
+  0.0,
+  1.5011,
+  0.3681,
+  -0.9651,
+  -0.4084,
+  -0.1117,
+  0.4727,
+  0.4501,
+  -0.5429,
+  0.8728,
+  0.6551,
+  1.16,
+  0.0222,
+  0.4173,
+  0.8446
+ ],
+ "fail_cost_m": 24.0,
+ "z_max": 5.0,
+ "twice": 3.18,
+ "eyes": {
+  "open": -1.0,
+  "wall": 0.25
+ },
+ "place": 0.5,
+ "from": {
+  "steps": 9551,
+  "failed": 662,
+  "walks": 99,
+  "since": "2026-12-24_162400",
+  "made": "2026-12-25"
+ }
+}

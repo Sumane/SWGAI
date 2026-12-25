@@ -293,6 +293,12 @@ planner:
   # retries the move rather than circling the building. Replaces bump_costs / unseal / BLOCKED.
   move_evidence:
     enabled: true
+    # 25 Dec (Marc: "not happy about how we are applying weights to each cell"): "measured" = the price of a step comes
+    # from how likely it is to fail, measured on his own walks (navigation/step_price.py, jedai/data/step_prices.json,
+    # made by tools/fit_prices.py). Of the numbers below only known_factor, twin_cost and twin_wall are used then.
+    # "hand" = all of them, as before. Simulator, the same worlds, hand -> measured: 40 new towns 37 -> 40 arrive, 38%
+    # faster; a hospital with one door 39 -> 40 of 40, 23%; 96 walled yards 88 -> 89, 11%; long walls 10%; known ground 15%.
+    pricing: measured
     # 2 Dec 19:32: 1 m cells. Unit weights doubled so each still means the same METRES of walking
     # as at 2 m (cost_clear 1.0 = one cell of walked ground = now 1 m).
     w_fail: 30.0                # cost units per failed try on this move (one fail ~ 30 m of walked ground)

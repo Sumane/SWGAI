@@ -245,3 +245,16 @@ def test_the_same_short_hop_missing_twice_is_a_wall(nav):
     n = len(fails(nav))
     assert nav._judge_hop((-96.0, -4732.0), (-97.0, -4731.0), 1.42)         # it works after all
     assert nav._judge_hop((-96.0, -4732.0), (-96.0, -4731.0), 1.42) and len(fails(nav)) == n
+
+
+def test_a_long_hop_that_slides_past_its_cell_twice_is_a_bump(nav):
+    """25 Dec, simulator, a closed room: aimed 4 m north-east into a wall cell he slid past it, most of the hop "along",
+    and got the same plan again for 11 minutes."""
+    r = math.sqrt(0.5)
+    nav.heading = (r, r)
+    n = len(fails(nav))
+    for ends in ((3.0, 2.0), (3.0, 2.0)):                       # aimed at (3, 3), came out one cell below it
+        nav._judge_hop((0.0, 0.0), ends, 3 * math.sqrt(2))
+    assert [(a, b) for a, b, _w in fails(nav)[n:]] == [((2, 2), (3, 3))]
+    nav._judge_hop((0.0, 0.0), (3.0, 3.0), 3 * math.sqrt(2))
+    assert len(fails(nav)) == n + 1

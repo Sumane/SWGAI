@@ -31,7 +31,8 @@ class RadarCompass:
         self._t = np.conj(np.fft.rfft(t / t.std(), axis=1))
         self.centre, self.min_fit, self.min_lead = centre, min_fit, min_lead
         self._maps = {}
-        self._sought = False
+        self._sought = self._sure = False
+        self._unread = 0
 
     def _grid(self, h: int, centre):
         key = (h, centre)
@@ -73,8 +74,15 @@ class RadarCompass:
         if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[0] < 400:
             return None
         fit = self._fit(frame, self.centre)
-        if not self._good(fit) and not self._sought:
-            # once: a few pixels beside where it was on this machine (another client, another resolution)
+        if self._good(fit):
+            self._sure = True                    # the place is right: one covered-up ring later doesn't change that
+        elif not self._sought and not self._sure:
+            # once: a few pixels beside where it was on this machine (another client, another resolution). Only when four
+            # looks in a row found nothing: 25 Dec, one ring half covered by a plant moved it by 2 px, and two of the
+            # next 14 headings came out exactly backwards.
+            self._unread += 1
+            if self._unread < 4:
+                return None
             self._sought = True
             around = [(self.centre[0] + dx, self.centre[1] + dz) for dx in range(-6, 7, 2) for dz in range(-6, 7, 2)]
             fits = [(f[1], c, f) for c in around if (f := self._fit(frame, c)) is not None

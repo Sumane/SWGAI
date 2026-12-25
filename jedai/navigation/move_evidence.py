@@ -71,8 +71,14 @@ class MoveEvidence:
         for n in self.moves:
             self._widen(n)
         self.line: dict[tuple[int, int], float] = {}     # cells on a line between bumps (see _draw_lines)
+        self.side: dict[tuple[int, int], tuple[float, float, float]] = {}     # how sure, and which way he pushed against it
         self.line_new: set[tuple[int, int]] = set()      # of those, the ones the planner hasn't priced yet
         self._pushed: dict[tuple[int, int], tuple[float, float]] = {}   # failed cell: which way he pushed
+        # 25 Dec: and the wall goes on past the last bump (see _draw_beyond): cell -> (how sure, which way he pushed)
+        self.beyond: dict[tuple[int, int], tuple[float, float, float]] = {}
+        self._bumps: dict[tuple[int, int], int] = {}     # how many failed cells in each BUCKET x BUCKET square
+        self._wide: dict[tuple[int, int], int] = {}      # wide() cache
+        self._today: dict[tuple[int, int], set] = {}     # bucket -> the cells he bumped into since the program started
         for n in list(self.moves):
             self._draw_lines(n)
         self.line_new.clear()
@@ -91,9 +97,14 @@ class MoveEvidence:
         arrivals without this, 24 with it, and 18% faster. In Coronet's hall, as if never seen (short walls full
         of doors): 24 of 24 without, 20 to 22 with it, so not in there.
         """
+        if self.failed(n) != (n in self._pushed):
+            q = (n[0] // self.BUCKET, n[1] // self.BUCKET)
+            self._bumps[q] = self._bumps.get(q, 0) + (1 if self.failed(n) else -1)
+            self._wide.clear()
         if not self.failed(n):
             self._pushed.pop(n, None)
             return
+        self._pushed.setdefault(n, (0.0, 0.0))
         if self._indoors(n):
             return
         fx = sum(f * self._UNIT[k][0] for k, (f, _p) in self.moves[n].items())
@@ -104,6 +115,7 @@ class MoveEvidence:
         w = self._pushed[n] = (fx / size, fz / size)
         near = [(m, v) for m, v in self._pushed.items() if m != n and abs(m[0] - n[0]) <= 2 * self.LINE_M
                 and abs(m[1] - n[1]) <= 2 * self.LINE_M and v[0] * w[0] + v[1] * w[1] > 0.3]
+        self._draw_beyond(n, w, near)
         for m, v in near:
             dx, dz = m[0] - n[0], m[1] - n[1]
             d = math.hypot(dx, dz)
@@ -125,6 +137,81 @@ class MoveEvidence:
                     self.line[c] = float(on)
                     self.line_new.add(c)
                     self.zone.add(c)
+                # how sure, for the measured prices: it fades with the way to the nearest of the two. (His walks: a gap
+                # of 3 to 6 m in a row of bumps is closed 60 to 93% of the time, one of 6 to 14 m 19 to 55%.)
+                k = min(math.dist(c, n), math.dist(c, m))
+                v = math.sqrt(min(self.ROW, on)) * max(0.0, 1.0 - k / self.BEYOND_M)
+                if v > self.side.get(c, (0.0,))[0]:
+                    self.side[c] = (v, *w)
+                    self.line_new.add(c)
+                    self.zone.add(c)
+
+    BEYOND_M = 10                   # so far past the last bump a wall is still likely to go on
+    BUCKET = 4
+    ROW = 9                         # more bumps in a row than this don't make a wall any surer
+
+    def _draw_beyond(self, n, w, near):
+        """
+        A wall doesn't end where he last hit it. His own walks, 24 and 25 Dec, steps onto new ground in line with a
+        row of bumps: past two bumps 52% failed in the next 2 m, 31% up to 4.5 m, 11% from there; past four or more
+        100%, 75%, 41% up to 8 m, then 10%. (Anywhere else on new ground: 2%.) In Kaadara's hospital he went one step
+        past the last bump and tried again, for nine minutes.
+
+        The value: root of the number of bumps on the line, falling to nothing BEYOND_M past the last one. It holds
+        for steps that push the same way. It stops at ground he has walked.
+        """
+        best = None
+        for m, v in near:
+            dx, dz = m[0] - n[0], m[1] - n[1]
+            d = math.hypot(dx, dz)
+            if not 2.0 <= d <= self.LINE_M:
+                continue
+            ux, uz = dx / d, dz / d
+            a, b = ux * w[1] - uz * w[0], ux * v[1] - uz * v[0]
+            if abs(a) < 0.38 or abs(b) < 0.38 or a * b < 0:
+                continue
+            at = [0.0, d] + [ux * (q[0] - n[0]) + uz * (q[1] - n[1]) for q, qv in near if q != m
+                             and abs(ux * (q[1] - n[1]) - uz * (q[0] - n[0])) <= 1.3 and (ux * qv[1] - uz * qv[0]) * a > 0]
+            if best is None or len(at) > len(best[0]):
+                best = (at, ux, uz)
+        if best is None:
+            return
+        at, ux, uz = best
+        # the row he is in: bumps further apart than LINE_M aren't the same wall
+        at.sort()
+        i = at.index(0.0)
+        lo = hi = i
+        while lo > 0 and at[lo] - at[lo - 1] <= self.LINE_M:
+            lo -= 1
+        while hi < len(at) - 1 and at[hi + 1] - at[hi] <= self.LINE_M:
+            hi += 1
+        sure = math.sqrt(min(self.ROW, hi - lo + 1))
+        for end, s in ((at[hi], 1.0), (at[lo], -1.0)):
+            p = (round(n[0] + end * ux), round(n[1] + end * uz))
+            q = (round(n[0] + (end + s * self.BEYOND_M) * ux), round(n[1] + (end + s * self.BEYOND_M) * uz))
+            for c in self._between_cells(p, q):
+                if self.lived_in(c) > 0:
+                    break
+                k = math.hypot(c[0] - p[0], c[1] - p[1])
+                v = sure * max(0.0, 1.0 - k / self.BEYOND_M)
+                if v > self.beyond.get(c, (0.0,))[0]:
+                    self.beyond[c] = (v, w[0], w[1])
+                    self.line_new.add(c)
+                    self.zone.add(c)
+
+    def here(self, node) -> int:
+        """How many cells within about 20 m he has bumped into since the program started (this walk, as a rule)."""
+        q = (node[0] // self.BUCKET, node[1] // self.BUCKET)
+        return sum(len(self._today.get((q[0] + i, q[1] + j), ())) for i in range(-5, 6) for j in range(-5, 6)) if self._today else 0
+
+    def wide(self, node) -> int:
+        """How many cells he has bumped into within about 12 m: some places are full of walls."""
+        q = (node[0] // self.BUCKET, node[1] // self.BUCKET)
+        n = self._wide.get(q)
+        if n is None:
+            g = self._bumps.get
+            n = self._wide[q] = sum(g((q[0] + i, q[1] + j), 0) for i in range(-3, 4) for j in range(-3, 4))
+        return n
 
     @staticmethod
     def _between_cells(a, b):
@@ -141,6 +228,7 @@ class MoveEvidence:
             last = c
         return [c for c in out if c != a and c != b]
 
+    last_failed = None              # the cell of the last thing written down, if that was a failure
     ZONE = 5                        # further than any of the prices look (region_r 4)
 
     def _widen(self, n):
@@ -155,6 +243,7 @@ class MoveEvidence:
         if tuple(b) not in self.moves:
             self._widen(tuple(b))
         rec = self.moves.setdefault(tuple(b), {}).setdefault(d, [0.0, 0.0])
+        self.last_failed = tuple(b) if fails else None
         rec[0] = max(0.0, rec[0] + fails)
         rec[1] += passes
         if self.failed(b) != before:
@@ -176,6 +265,8 @@ class MoveEvidence:
         d = move_dir(a, b)
         if d is not None and sure:
             self.now[(tuple(b), d)] = self.now.get((tuple(b), d), 0.0) + weight
+        if d is not None and weight >= 0.5:
+            self._today.setdefault((b[0] // self.BUCKET, b[1] // self.BUCKET), set()).add(tuple(b))
         if d is not None:
             self.filed = [*self.filed[-199:], (time.time(), tuple(a), tuple(b), weight)]
         return self._add(a, b, weight, 0.0)
@@ -188,6 +279,7 @@ class MoveEvidence:
         self.filed = [f for f in self.filed if f[0] < since]
         for _t, a, b, w in back:
             self.now.pop((b, move_dir(a, b)), None)
+            self._today.get((b[0] // self.BUCKET, b[1] // self.BUCKET), set()).discard(b)
             self._add(a, b, -w, 0.0)
         return [f[2] for f in back]
 

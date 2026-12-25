@@ -225,6 +225,9 @@ class NavigationRunner:
             for k in planner.ev:
                 if k in me:
                     planner.ev[k] = float(me[k])
+            if me.get("pricing") == "measured":
+                from .step_price import StepPrice
+                planner.steps = StepPrice(change=me.get("prices"))
             if "ceiling_m" in me:      # metres of walked ground -> cost (cost_clear per cell)
                 planner.ev["ceiling"] = float(me["ceiling_m"]) / float(self.db.res) * float(p["cost_clear"])
             if getattr(planner.hints, "track_votes", None) is not None and getattr(self, "vision", None) is not None:

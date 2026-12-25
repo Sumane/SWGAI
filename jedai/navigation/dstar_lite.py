@@ -164,6 +164,9 @@ class DStarLite:
                        region=3.0, region_r=2, clearance=0.0, w_now=0.0,
                        between=0.0, between_max=10.0, known_factor=1.0, line=0.0,
                        twin_cost=1.5, twin_wall=0.0)     # = config/settings.yaml planner.move_evidence
+        # 25 Dec (Marc: "not happy about how we are applying weights to each cell"): a StepPrice prices every step
+        # from how likely it is to fail, measured on his own walks. None = the hand-set numbers above.
+        self.steps = None
 
 
     # ------------------------------------------------------------------
@@ -353,6 +356,8 @@ class DStarLite:
                evidence (legacy_*, as fails from every side).
         price: base + per_unit * units when units > 0, the added part capped at `ceiling`
                (in cost; the settings give it as metres of walked ground)."""
+        if self.steps is not None:
+            return self._measured_cost(a, b)
         e = self.ev
         zone = getattr(self.evidence, "zone", None)
         if (zone is not None and b not in zone and b not in self._cell_states and b not in self._slow
@@ -439,6 +444,29 @@ class DStarLite:
         if a[0] != b[0] and a[1] != b[1]:
             return cost * math.sqrt(2)
         return cost
+
+    def _measured_cost(self, a, b) -> float:
+        """The price of the step a -> b in metres of walked ground (step_price.py). What isn't about the chance of
+        failing is added here: slow ground, a way he knows (new ground is dear then), the same building elsewhere."""
+        ev, e = self.evidence, self.ev
+        votes = getattr(self.hints, "_votes", None) if self.hints is not None and getattr(self.hints, "track_votes", False) else None
+        seen = votes.get(b) if votes else None
+        clear = self._cell_states.get(b) == CLEAR                # walked, even if from before steps were written down
+        if b not in ev.zone and seen is None and b not in self._slow and not clear:
+            cost, walked = self.steps.new_ground(ev.wide(b)), False
+        else:
+            walked = clear or ev.lived_in(b) > 0
+            cost = self.steps.price(ev, a, b, None if walked else seen)
+            if clear and b not in ev.moves:
+                cost = min(cost, 1.5)
+            cost += self._slow.get(b, 0.0)
+            if walked and b in ev.twin and b not in ev.moves:
+                cost += e["twin_cost"] - 1.0
+            elif not walked and b in ev.twin_wall:
+                cost += e["twin_wall"]
+        if self.known_way and not walked and b not in self.known_gap:
+            cost *= max(1.0, e["known_factor"])
+        return cost * math.sqrt(2) if a[0] != b[0] and a[1] != b[1] else cost
 
     def _next_to_failed(self, node) -> bool:
         """A side neighbour has failed moves recorded into it (more fails than passes)."""
@@ -710,6 +738,8 @@ class DStarLite:
         # 24 Dec: the region and clearance prices look at failures up to region_r cells away. When this
         # cell turns into a failed one (or back), all of those change, not just its neighbours: the
         # plan kept using old prices beside a wall he had just found.
+        if self.steps is not None:
+            return self._reprice(tuple(node))
         r = 1
         flips = getattr(self.evidence, "flips", None)
         if flips and tuple(node) in flips:
@@ -719,6 +749,25 @@ class DStarLite:
         new = getattr(self.evidence, "line_new", None)
         while new:
             self._update_around(new.pop(), r=1)
+        self._dirty = True
+
+    def _reprice(self, node):
+        """Measured prices: a step that failed bears on everything up to 4 m round it, one that worked on the next cells."""
+        ev = self.evidence
+        far = node in ev.flips or ev.last_failed == node
+        ev.flips.discard(node)
+        r = 17 if far and node in ev._pushed else 5 if far else 1      # (17: as far as wide() looks)
+        self.steps.forget(node, r)
+        self._update_around(node, r=max(2, r))
+        if far and self.steps.place:             # every gap between his bumps round here is worth less now
+            for c in ev._pushed:
+                if abs(c[0] - node[0]) <= 24 and abs(c[1] - node[1]) <= 24:
+                    self.steps.forget(c, 3)
+                    self._update_around(c, r=3)
+        while ev.line_new:
+            c = ev.line_new.pop()
+            self.steps.forget(c, 0)
+            self._update_around(c, r=1)
         self._dirty = True
 
     def _update_around(self, node, r: int = 2):

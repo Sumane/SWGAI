@@ -351,6 +351,16 @@ def write_report(run_dir, blocked=(), clear=()):
     ticks, events = load_run(run_dir)
     cv2.imwrite(str(run_dir / "path.png"), draw_path(ticks, events, blocked, clear))
     cv2.imwrite(str(run_dir / "distance.png"), draw_distance(ticks, events))
+    plan_img = ""
+    try:
+        from . import planned
+        pic = planned.draw(ticks, events)
+        if pic is not None:
+            cv2.imwrite(str(run_dir / "plan.png"), pic)
+            plan_img = '<img src="plan.png"><br>'
+            print(planned.say(planned.compare(ticks, events)))
+    except Exception as e:  # noqa: BLE001
+        print(f"[plan] no picture: {type(e).__name__}: {e}")
     findings = analyse(ticks, events)
     (run_dir / "summary.txt").write_text("\n".join(findings) + "\n", encoding="utf-8")
 
@@ -368,7 +378,7 @@ table{{border-collapse:collapse}}td{{border-bottom:1px solid #333;padding:4px 8p
 img{{margin:2px}}pre{{background:#111;padding:10px}}</style></head><body>
 <h2>JedAI run {run_dir.name}</h2>
 <pre>{chr(10).join(findings)}</pre>
-<img src="path.png"><br><img src="distance.png">
+{plan_img}<img src="path.png"><br><img src="distance.png">
 <h3>Events</h3><table>{''.join(rows)}</table>
 <h3>All screenshots</h3>{gallery}
 <p>Raw data: ticks.jsonl, events.jsonl, console.log</p></body></html>"""
