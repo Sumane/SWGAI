@@ -117,7 +117,7 @@ class PixelHud:
 
     def __init__(self, path=FONT):
         d = json.loads(Path(path).read_text())
-        self.coord, self.dist = Font(d["coords"]), Font(d["distance"])
+        self.coord, self.dist, self.targ = Font(d["coords"]), Font(d["distance"]), Font(d["target"])
         self.m = np.array([[1.0 if c == "#" else 0.0 for c in r] for r in d["m"]], np.float32)
         self._at = (5, 1427)            # where the first box was last time (he can drag the radar about)
         ring = np.zeros((self.BOX_H, self.BOX_W), np.float32)
@@ -201,6 +201,44 @@ class PixelHud:
                 if len(txt) == n and (n == 1 or txt[0] != "0") and (best is None or min(fits) > best[0]):
                     best = (min(fits), -int(txt) if neg else int(txt))
         return None if best is None else best[1]
+
+    # -- the target bar ---------------------------------------------------------
+    # "m)" behind the digits, and the "(" before them with the empty column on its left
+    _END = np.array([[c == "#" for c in r] for r in (
+        ".........##..", "..........##.", "...........##", "####.##....##", "##.##.##...##", "##.##.##...##",
+        "##.##.##...##", "##.##.##...##", "..........##.", ".........##..")], np.float32)
+    _OPEN = np.array([[c == "#" for c in r] for r in (
+        "...##", "..##.", ".##..", ".##..", ".##..", ".##..", ".##..", ".##..", "..##.", "...##")], np.float32)
+
+    def target(self, frame) -> int | None:
+        """How far his target is, off the bar at the top right ("Target: Mission Terminal(20m)"). None: nothing
+        targeted, or not sure. 25 Dec: the text reader missed one in five, "(3m)" came out as "(30)", "( 4m)" as "( 4)"."""
+        if frame is None or frame.shape[:2] != SIZE:
+            return None
+        x0, w = 1894, SIZE[1] - 1894
+        g = frame[:50, x0:x0 + w].min(axis=2).astype(np.float32)      # white letters; the bar lets the scene through
+        hit = cv2.matchTemplate(g, self._END, cv2.TM_CCOEFF_NORMED)
+        _, top, _, (x, y) = cv2.minMaxLoc(hit)
+        if top < 0.80:
+            return None
+        txt = ""
+        for k in range(1, 7):
+            a = x - 6 * k
+            if a < 6:
+                return None
+            if k > 1 and _unit(g[y:y + 10, a:a + 5]) @ _unit(self._OPEN) >= FIT:
+                return int(txt) if len(txt) == 1 or txt[0] != "0" else None
+            ch, _ = self.targ.read(g[y + 1:y + 8, a:a + 6])
+            if ch is None:
+                return None
+            txt = ch + txt
+        return None
+
+    @staticmethod
+    def target_of(runner, frame) -> int | None:
+        """target() with the reader this runner's HUD has; None without one."""
+        px = getattr(getattr(getattr(runner, "hud", None), "waypoint_reader", None), "pixels", None)
+        return px.target(frame) if px is not None and hasattr(px, "target") else None
 
     # -- the waypoint panel ----------------------------------------------------
     def rows(self, frame) -> list[Row]:

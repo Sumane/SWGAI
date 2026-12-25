@@ -139,3 +139,29 @@ def test_one_exact_look_is_a_place():
         off = math.radians(3.0 if i % 3 == 0 else -1.0)
         e.add((x, z), round(math.dist((x, z), (tx, tz))), bearing=Exact(math.atan2(tz - z, tx - x) + off))
     assert math.dist(e.solve(), (tx, tz)) < 2.0 and e.sigma_m < 3.0
+
+
+TARGETS = [3, 4, 24, 153, 124, 6, 1, 5, 168, 77, 9, 20, 8, 0, None, None, None, None]
+
+
+def _bars():
+    img = cv2.imread(str(FIX / "target_bars.png"))
+    for i, want in enumerate(TARGETS):
+        frame = np.zeros((1440, 2560, 3), np.uint8)
+        frame[:20, 2560 - img.shape[1]:] = img[20 * i:20 * (i + 1)]
+        yield want, frame
+
+
+def test_the_target_bar_is_read_to_the_metre():
+    """25 Dec: the text reader missed 59 of 294 ("( 3m)" -> "( 30)", "(4m)" -> "( 4)", "(153m)" -> "( 1530)")."""
+    hud = PixelHud()
+    assert [hud.target(f) for _w, f in _bars()] == TARGETS
+    assert hud.target(np.full((1440, 2560, 3), 255, np.uint8)) is None and hud.target(np.zeros((720, 1280, 3), np.uint8)) is None
+
+
+def test_the_exact_distance_beats_the_text():
+    from jedai.navigation.places import parse_target
+    assert parse_target("target: missjon terminal( 30)") is None
+    assert parse_target("target: missjon terminal( 30)", 3) == ("missjon terminal", 3)
+    assert parse_target("target: 3 junk dealer( 8m)", 4) == ("junk dealer", 4)
+    assert parse_target("", 12) == ("?", 12) and parse_target("target: mission terminal (2m)") == ("mission terminal", 2)

@@ -31,6 +31,7 @@ from pathlib import Path
 from ...config import save_planet
 from ...data import load_travel_ports, load_world_points
 from ...navigation.places import locate, parse_target, spread
+from ...perception.pixel_font import PixelHud
 from ...navigation.route import RouteFollower
 from ...navigation.turning import turn_by
 from ..skill import Result, Skill
@@ -709,6 +710,8 @@ class TravelTo(Skill):
         return None, "shuttle_wait_timeout"
 
     # -- the ticket collector (22 Nov, Coronet) ------------------------------------
+    _bar_exact = None           # the distance on the bar of the last _target_bar(), off the pixels
+
     def _target_bar(self, label):
         """The game's own target bar (top-right strip; the same read find.py's /tar probe
         uses): the OCR'd text, lowercased. Empty if nothing is targeted or unreadable."""
@@ -719,6 +722,7 @@ class TravelTo(Skill):
         big = cv2.resize(frame[0:y1, x0:fw], None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
         boxes = sorted(ocr_boxes(self._ocr(), big), key=lambda tb: tb[1][0]) if self._ocr() is not None else []
         text = " ".join(t for t, _ in boxes).lower()
+        self._bar_exact = PixelHud.target_of(self.runner, frame)
         d = self._dir()
         d.mkdir(parents=True, exist_ok=True)
         self._step += 1
@@ -757,7 +761,8 @@ class TravelTo(Skill):
             pos = self._raw_pos() or pos
             if self._landed(pos, dest):
                 return pos, None
-            got = parse_target(self._target_bar(f"bar{board_n}"))
+            text = self._target_bar(f"bar{board_n}")
+            got = parse_target(text, self._bar_exact)
             if got is None or "ticket" not in got[0]:
                 # target lost or the bar unreadable: re-target from where we stand
                 self.sleep(1.5)

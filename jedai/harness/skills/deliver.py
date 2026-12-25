@@ -24,6 +24,7 @@ import re
 import time
 
 from ...navigation.turning import turn_by
+from ...perception.pixel_font import PixelHud
 from ..skill import Result
 from .datapad import norm, title_match
 from .find import FindNearest
@@ -160,6 +161,38 @@ class MissionNpc(FindNearest):
         # first; the others get their turn when none of those was him.
         near = d0 + 6 if self.panel_exact and isinstance(d0, int) and d0 + 6 < reach_m else None
         data["tags"], tried, talked, others = [], set(), {}, False
+
+        def talk(got, label):
+            """Walk up to who is targeted and talk; a Result when he was our man."""
+            # Marc, 16 Nov: it had the right NPC targeted at 6 m and the talk did nothing: too far.
+            # "/follow" walks us up to the target as close as the game allows; then talk. Give
+            # it a few seconds, and a second go at the talk if the first came too early.
+            keys.chat("/follow")
+            data["followed_to"] = self._follow_in(f"{label}_follow", got[1])
+            out = {"result": None}
+            for _go in range(2):
+                ui_action(keys, "defaultAction")
+                self.sleep(2.5)
+                talked[got[0]] = talked.get(got[0], 0) + 1
+                out = self._outcome(title, d0, mark, leg)
+                if out["result"]:
+                    break
+                self.sleep(2.0)
+            keys.chat("/stopFollow")
+            data.update(out, talked_to=got[0])
+            if not out["result"]:
+                print(f"[mission] {got[0]}: not our man" + (f" (left out: {out['old_line']!r})" if out.get("old_line") else ""))
+                return None
+            print(f"[mission] {got[0]}: {out['result']}"
+                  + (f", reward {out['reward']} cr" if out.get("reward") else "")
+                  + (f", waypoint now {out['waypoint_after']} m" if isinstance(out.get('waypoint_after'), int) else ""))
+            return Result("ok", out["result"], data)
+
+        got = self._by_tab(d0, data) if self.panel_exact and isinstance(d0, int) else None
+        if got is not None:
+            done = talk(got, "tab")
+            if done is not None:
+                return done
         for look in range(12 if near is not None else 6):
             wide = near is None or look >= 6
             if look == 6:
@@ -193,31 +226,41 @@ class MissionNpc(FindNearest):
                     continue
                 if talked.get(got[0], 0) >= 2:               # said nothing about our mission, twice: not him
                     continue
-                # Marc, 16 Nov: it had the right NPC targeted at 6 m and the talk did nothing: too far.
-                # "/follow" walks us up to the target as close as the game allows; then talk. Give
-                # it a few seconds, and a second go at the talk if the first came too early.
-                keys.chat("/follow")
-                data["followed_to"] = self._follow_in(f"npc{i}_follow", got[1])
-                out = {"result": None}
-                for _go in range(2):
-                    ui_action(keys, "defaultAction")
-                    self.sleep(2.5)
-                    talked[got[0]] = talked.get(got[0], 0) + 1
-                    out = self._outcome(title, d0, mark, leg)
-                    if out["result"]:
-                        break
-                    self.sleep(2.0)
-                keys.chat("/stopFollow")
-                data.update(out, talked_to=got[0])
-                if out["result"]:
-                    print(f"[mission] {got[0]}: {out['result']}"
-                          + (f", reward {out['reward']} cr" if out.get("reward") else "")
-                          + (f", waypoint now {out['waypoint_after']} m" if isinstance(out.get('waypoint_after'), int) else ""))
-                    return Result("ok", out["result"], data)
-                print(f"[mission] {got[0]}: not our man" + (f" (left out: {out['old_line']!r})" if out.get("old_line") else ""))
+                done = talk(got, f"npc{i}")
+                if done is not None:
+                    return done
         self._look("npc_not_talked")
         self._anomaly("npc_not_talked", **data)
         return Result("failed", "npc_not_talked", {**data, "anomalies": self.anomalies})
+
+    TABS = 12                       # how many people TAB goes through at most
+
+    def _by_tab(self, d0, data):
+        """TAB steps through the people around, whichever way they stand and however their names read. The mission's
+        NPC is the one as far off as his waypoint: (name, metres), or None. 25 Dec (deliver_19): "Hebo" stood 2 m
+        off, right in front of a bush; his name tag wasn't read and he talked to a junk dealer 9 m away instead.
+        TAB does nothing in this client? Then two presses show it, and it goes on by the name tags."""
+        if not self.settings.raw.get("harness", {}).get("npc_by_tab", True) or not hasattr(self.runner.keys, "press"):
+            return None
+        seen, silent = [], 0
+        for n in range(self.TABS):
+            self.runner.keys.press("TAB")
+            self.sleep(0.35)
+            d = PixelHud.target_of(self.runner, self.runner.screen.grab())
+            seen.append(d)
+            if d is None:
+                silent += 1
+                if silent >= 2:
+                    break
+                continue
+            if abs(d - d0) <= 1:
+                got = self._target(f"tab{n}")            # his name, for the log
+                data["tabs"] = seen
+                print(f"[mission] TAB {n + 1}: {got[0] if got else 'somebody'} at {d} m, the waypoint at {d0} m")
+                return (got[0] if got else "?"), d
+        data["tabs"] = seen
+        print(f"[mission] TAB: nobody at the waypoint's {d0} m, only {seen}")
+        return None
 
     def _follow_in(self, label, start_m, wait_s=6.0):
         """After "/follow": wait until the target bar says we're beside it, or it stops closing."""

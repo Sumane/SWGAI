@@ -2410,6 +2410,41 @@ def test_mission_npc_tries_the_one_on_the_waypoint_before_the_junk_dealer_furthe
     assert res.ok and res.reason == "picked_up" and talked == ["sori", "sori", "junk"], (res, talked)
 
 
+@pytest.mark.parametrize("bar, met", [
+    ([9, 14, 2, 30], ["tab", "tab", "tab"]),         # the third one stands on the waypoint: TAB stops there
+    ([None] * 9, ["tab", "tab"]),                      # TAB does nothing here: on to the name tags
+    ([9, 14, 9, 14] * 9, ["tab"] * 12),                # he isn't among them: the same
+])
+def test_tab_finds_the_npc_by_his_distance(tmp_path, monkeypatch, bar, met):
+    from jedai.harness.skills import deliver as dmod
+    skill, world = _find_rig(tmp_path, monkeypatch, start=(0, 0), thing=(0, 2))
+    skill.__class__ = dmod.MissionNpc
+    state = {"d": 2, "n": -1}
+    def dist(title, reads=3):
+        skill.panel_exact = True
+        return state["d"]
+    skill.panel_dist, skill._row = dist, lambda title: None
+    skill.runner.chat_mark, skill.runner.chat_since = staticmethod(lambda: 0), staticmethod(lambda m: [])
+    pressed = []
+    def press(k):
+        pressed.append(k.lower())
+        state["n"] += 1
+    world.press = press
+    monkeypatch.setattr(dmod.PixelHud, "target_of", staticmethod(lambda runner, frame: bar[state["n"]]))
+    skill._target = lambda label="target": ("hebo", bar[state["n"]]) if state["n"] >= 0 and bar[state["n"]] is not None else None
+    skill._name_tags = lambda: []
+    def chat(t):
+        world.typed.append(t)
+        if t == "/ui action defaultAction":
+            state["d"] = 240
+    world.chat = skill.runner.keys.chat = chat
+    skill._look = lambda label: None
+    skill._anomaly = lambda reason, **kw: None
+    res = skill.run(WorldState(":memory:"), title="Secret Passcodes", leg="pickup")
+    assert [p for p in pressed if p == "tab"] == met
+    assert (res.ok and res.reason == "picked_up" and res.data["talked_to"] == "hebo") if 2 in bar else res.reason == "npc_not_talked"
+
+
 def test_a_real_10m_after_7m_is_not_repaired_to_1m():
     from jedai.perception.text import repair_extra_digit as r
     assert r(10, 7, 8.0) == 10                 # 16 Nov: stopped 10 m short of the NPC

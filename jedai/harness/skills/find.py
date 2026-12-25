@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from ...navigation import places
+from ...perception.pixel_font import PixelHud
 from ...navigation.turning import turn_by
 from ..skill import Result
 from .datapad import norm, ocr_boxes
@@ -57,7 +58,7 @@ class FindNearest(TravelTo):
         d.mkdir(parents=True, exist_ok=True)
         self._step += 1
         cv2.imwrite(str(d / f"{self._step:02d}_{label}.png"), big)
-        got = places.parse_target(text)
+        got = places.parse_target(text, PixelHud.target_of(self.runner, frame))
         with open(d / "reads.txt", "a") as fh_:
             fh_.write(f"{self._step:02d} {label}: {text!r} -> {got}\n")
         return got

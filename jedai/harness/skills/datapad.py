@@ -59,9 +59,14 @@ def ocr_boxes(ocr, img, x0=0, y0=0):
 def step_files(folder: Path, max_age_s: float = 1800.0) -> list[Path]:
     """The numbered step pictures of this run, for an anomaly folder. 25 Dec: the travel, find and mission
     folders are never emptied, so every anomaly took along 150 pictures since 7 November, 60 MB a time, on
-    a disk with 2 GB left."""
-    newest = time.time() - max_age_s
-    return [f for f in sorted(folder.glob("[0-9][0-9]_*")) if f.stat().st_mtime >= newest] if folder.exists() else []
+    a disk with 2 GB left. And the folder is shared: an anomaly of 14:20 held a picture of 13:50 from another
+    street, and its foliage was taken for what had stopped him. A run numbers its pictures from 01, so what is
+    older than the newest 01 belongs to somebody else."""
+    if not folder.exists():
+        return []
+    files = [(f, f.stat().st_mtime) for f in sorted(folder.glob("[0-9][0-9]_*"))]
+    oldest = max([time.time() - max_age_s] + [t - 5.0 for f, t in files if f.name.startswith("01_")])
+    return [f for f, t in files if t >= oldest]
 
 
 def norm(s: str) -> str:

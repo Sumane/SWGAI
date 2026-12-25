@@ -324,4 +324,17 @@ def test_an_anomaly_takes_only_this_runs_pictures(tmp_path):
         (tmp_path / name).write_text("x")
         os.utime(tmp_path / name, (time.time() - age,) * 2)
     assert [f.name for f in step_files(tmp_path)] == ["02_now.jpg"]
+
+
+def test_an_anomaly_only_takes_this_runs_pictures(tmp_path):
+    """25 Dec 14:20: "03_blocked3.jpg" in the folder was half an hour old and from another street."""
+    import os
+    import time
+    from jedai.harness.skills.datapad import step_files
+    now = time.time()
+    for name, age in (("01_name_tags.jpg", 110), ("03_blocked3.jpg", 1700), ("07_npc_follow.png", 100),
+                      ("01_find_panel0.jpg", 85), ("01_look0.png", 83), ("02_look0.png", 80), ("14_not_reached.jpg", 1)):
+        (tmp_path / name).write_text("x")
+        os.utime(tmp_path / name, (now - age, now - age))
+    assert [f.name for f in step_files(tmp_path)] == ["01_find_panel0.jpg", "01_look0.png", "02_look0.png", "14_not_reached.jpg"]
     assert step_files(tmp_path / "nothing") == []

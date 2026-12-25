@@ -136,9 +136,13 @@ def learn(planet: str, kind: str, name: str, stand, at=None, learned_path=None) 
     return True
 
 
-def parse_target(text: str):
-    """'target: mission terminal (2m)' -> ('mission terminal', 2). None if there's no distance."""
+def parse_target(text: str, exact: int | None = None):
+    """'target: mission terminal (2m)' -> ('mission terminal', 2). None if there's no distance.
+    exact: the distance as the pixels give it (pixel_font.PixelHud.target); then only the name is taken from the text."""
     t = text.lower().replace("target:", " ").replace("target", " ", 1) if text.lower().lstrip().startswith("target") else text.lower()
+    if exact is not None:
+        m = re.search(r"[a-z][a-z' \-]+", t)
+        return (m.group(0).strip() if m else "?"), int(exact)
     m = re.search(r"([a-z][a-z' \-]+?)\s*[\(\[\{]\s*([\dolisgbz.,]+)\s*m\s*[\)\]\}]?", t)
     if not m:
         return None
