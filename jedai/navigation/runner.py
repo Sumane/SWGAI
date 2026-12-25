@@ -17,6 +17,7 @@ from ..control.channel import CommandChannel
 from ..control.keys import KeyClient, kill_pressed, load_turn_cal, load_turn_keys, save_turn_keys
 from ..perception import blips, chat_box, target
 from ..perception.health import Hurt, bars
+from .flee import Alarm, Dangers, way_back
 from ..perception.pixel_font import PixelHud
 from ..perception.depth_columns import column_rays
 from ..perception.depth_model import DepthModel
@@ -251,6 +252,8 @@ class NavigationRunner:
             if me.get("pricing") == "measured":
                 from .step_price import StepPrice
                 planner.steps = StepPrice(change=me.get("prices"))
+                self.dangers = Dangers(self.db, planet)
+                planner.danger = self._danger_cells()
             if "ceiling_m" in me:      # metres of walked ground -> cost (cost_clear per cell)
                 planner.ev["ceiling"] = float(me["ceiling_m"]) / float(self.db.res) * float(p["cost_clear"])
             if getattr(planner.hints, "track_votes", None) is not None and getattr(self, "vision", None) is not None:
@@ -701,12 +704,12 @@ class NavigationRunner:
 
     _chat_job = None                # the chat being read, beside the driving
 
-    def _clone_window_up(self, frame) -> bool:
+    def _clone_window_up(self, frame, wait: float | None = None, sure: bool = False) -> bool:
         """Is the CLONE ACTIVATED window on screen? (one full-frame OCR pass; only on a
         suspected death). 22 Nov v13: at most one pass per 60 s, answer cached -
         v10's stale "slain" lines fired it on 109 consecutive chat passes, each a
         multi-second EasyOCR stall in the middle of steering."""
-        wait = float(self.cfg.get("clone_check_s", 60.0))
+        wait = float(self.cfg.get("clone_check_s", 60.0)) if wait is None else wait
         now = time.time()
         if now - self._clone_check_t < wait:
             return self._clone_check_ans
@@ -715,10 +718,10 @@ class NavigationRunner:
             from ..harness.skills.recover import clone_window
             ocr = getattr(getattr(self.hud, "waypoint_reader", None), "ocr", None)
             if ocr is None:
-                return True                       # can't check: believe the chat, as before
+                return not sure                   # can't check: believe the chat, as before
             ans = clone_window(ocr_boxes(ocr, frame)) is not None
         except Exception:
-            return True
+            return not sure
         self._clone_check_t, self._clone_check_ans = now, ans
         return ans
 
@@ -943,11 +946,95 @@ class NavigationRunner:
             if lost is not None:
                 print(f"\n[danger] he has lost {lost}% of his health; ringed on the radar: {seen or 'nobody'}")
                 self.rec.event("hurt", frame, pos=pos, lost=lost, bars=bars(frame), ringed=seen)
+                if self._alarm.hit(lost, now):
+                    self._run_away = True
             elif seen:
                 self.rec.event("blips", shot=False, pos=pos, ringed=seen, bars=bars(frame))
         except Exception as e:  # noqa: BLE001 - it only takes notes: never let it stop a walk
             print(f"\n[danger] not read: {type(e).__name__}: {e}")
             self.cfg["blips_every_s"] = 0.0
+
+    dangers, attacked_at, _run_away, _down_t, _down_off = None, None, False, None, 0.0
+
+    def _danger_cells(self) -> dict:
+        c = self.cfg
+        return {} if self.dangers is None else self.dangers.cells(float(self.db.res), float(c.get("danger_m", 8.0)),
+                                                                  float(c.get("danger_radius_m", 30.0)))
+
+    def _is_down(self, frame, pos) -> str | None:
+        """
+        His health bar at nothing: "down" (keys up, wait: he stands up by himself after some seconds), "dead" (the clone
+        window is up), or None. deliver_22: a minute of bumping as a corpse, because the line in the chat wasn't read.
+        """
+        if not self.cfg.get("flee", True):
+            return None
+        b, now = bars(frame), time.time()
+        if b is None or b[0] > 0:
+            if self._down_t is not None and b is not None and b[0] > 0:
+                print("\n[danger] he is on his feet again: away from here")
+                self._down_t, self._run_away = None, True
+            return None
+        if now < self._down_off:
+            return None
+        if self._down_t is None:
+            self._down_t, self._clone_check_t = now, 0.0
+            self.keys.stop_movement()
+            print("\n[danger] his health is at nothing: down")
+            self.rec.event("down", frame, pos=pos, bars=b)
+        if now - self._down_t > 2.0 and self._clone_window_up(frame, wait=6.0, sure=True):
+            return "dead"
+        if now - self._down_t > float(self.cfg.get("down_max_s", 60.0)):     # (something else lies over the bar)
+            self._down_t, self._down_off = None, now + 120.0
+            return None
+        return "down"
+
+    def _flee(self, pos) -> bool:
+        """Back over the ground he has just walked, until nobody hits him any more. False: nowhere to go."""
+        from .route import RouteFollower, simplify
+        c = self.cfg
+        self._run_away = False
+        self.attacked_at = pos
+        if self.dangers is not None and self.dangers.near(*pos) > 10.0:
+            self.dangers.add(*pos)
+        track, t0 = list(self._run_track), time.time()
+        self.keys.stop_movement()
+        for leg in range(3):
+            here = self.read_position() or pos
+            way = way_back([*track, here], far_m=float(c.get("flee_m", 80.0)) * (leg + 1))
+            if not way:
+                self.rec.event("flee", pos=here, way=0)
+                return leg > 0
+            m = sum(math.dist(a, b) for a, b in zip(way, way[1:]))
+            print(f"\n[danger] running away: {m:.0f} m back the way he came, to ({way[-1][0]:.0f},{way[-1][1]:.0f})")
+            f = RouteFollower(self._flee_look, self.keys, turn_rate_deg_s=float(c.get("standing_turn_deg_s", 42.0)),
+                              right_turn_sign=int(c.get("right_turn_sign", -1)), reach_m=3.0, final_reach_m=5.0,
+                              speed_m_s=self.max_speed or 5.4, max_burst_s=2.5, settle_s=0.05, max_stuck=6,
+                              facing_fn=self.facing, facing_tol_deg=10.0, timeout_s=30.0 + m / 2.5,
+                              sleep=time.sleep, clock=time.time,
+                              should_stop=lambda: self.should_stop() or self._down_t is not None)
+            outcome, info = f.follow(simplify(way, 4.0))
+            self.keys.stop_movement()
+            quiet = time.time() - self._alarm.last()
+            self.rec.event("flee", pos=info.get("pos") or here, way=round(m), outcome=outcome, secs=round(time.time() - t0, 1),
+                           quiet_s=round(min(quiet, 999.0), 1))
+            print(f"[danger] {outcome} after {time.time() - t0:.0f} s; last hit {quiet:.0f} s ago")
+            if outcome != "arrived" or quiet > 8.0:
+                break
+        return True
+
+    def _flee_look(self):
+        """Position, and an eye on his health while he runs."""
+        frame = self.screen.grab()
+        x, _y, z = self.update_coords(frame)
+        lost = self._hurt.look(frame, time.time()) if self._hurt is not None else None
+        if lost is not None:
+            self._alarm.hit(lost, time.time())
+            self.rec.event("hurt", frame, pos=(x, z), lost=lost, bars=bars(frame), fleeing=True)
+        b = bars(frame)
+        if b is not None and b[0] == 0 and self._down_t is None:
+            self._down_t = time.time()                   # (the main loop goes on from here)
+            self._clone_check_t = 0.0
+        return (x, z) if x is not None else None
 
     def _tar_blip(self, seen, pos):
         """
@@ -2664,6 +2751,7 @@ class NavigationRunner:
         self._run_track, self._crumbs = self._since_last_walk(), []
         if hasattr(self.planner, "new_walk"):
             self.planner.new_walk()
+        self._alarm, self._run_away, self._down_t, self.attacked_at = Alarm(), False, None, None
         worse_ticks, look_t = 0, 0.0
 
         while True:
@@ -2691,6 +2779,27 @@ class NavigationRunner:
             pos = (px, pz) if px is not None else None
             h = self.true_heading(frame)
             self._note_danger(frame, pos, h)
+            state = self._is_down(frame, pos)
+            if state == "dead":
+                print("\n☠️  Killed (health at nothing, the clone window is up): stopping")
+                self.rec.event("dead", frame=frame, pos=pos)
+                self.attacked_at, self._down_t = pos or self.attacked_at, None
+                if pos is not None and self.dangers is not None and self.dangers.near(*pos) > 10.0:
+                    self.dangers.add(*pos)
+                self._end_reason = "dead"
+                return False
+            if state == "down":
+                nav.hold_stuck(3.0)
+                time.sleep(0.5)
+                continue
+            if self._run_away and pos is not None and not self.mounted and self.cfg.get("flee", True):
+                fled = self._flee(pos)
+                if self._down_t is not None:              # they got him on the way: see to that first, then run on
+                    continue
+                if fled:
+                    self._end_reason = "attacked"
+                    return False
+                k.key_down("FORWARD")                     # nowhere to run: at least don't stand still
             nav.face(h if h is not None else self._heading_by_panel(pos))
             nav.panel_bearing = self._bearing_seen(pos, h)
             if pos is not None:

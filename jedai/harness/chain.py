@@ -720,6 +720,7 @@ class Chain:
         return res
 
     FAILS_IN_A_ROW = 3
+    TOO_CLOSE_M = 60.0              # a goal this near to where he was attacked is where they are
 
     def deliver_many(self, count: int, max_min: float | None = None, resume: dict | None = None,
                      walk_limit_m: float | None = None) -> Result:
@@ -765,6 +766,7 @@ class Chain:
                 continue
             if self.is_dead() or res.reason == "dead":
                 self.state.set("dead", True)
+                self.state.set("mission_resume", None)       # the next run doesn't go back there by itself
                 break
             if stop_file():
                 break
@@ -775,6 +777,12 @@ class Chain:
             if row >= self.FAILS_IN_A_ROW:
                 self.say(f"[chain] {row} failures in a row: stopping")
                 break
+            # 25 Dec (deliver_22, 23): killed 28 m from the pickup, and the next run took the same mission up again and
+            # walked back to them. Attacked near where it goes: another mission. Elsewhere: once more, by another way.
+            hit, to = d.get("attacked_at"), d.get("target")
+            if hit is not None and (to is None or math.dist(hit, to) <= self.TOO_CLOSE_M):
+                self.say(f"[chain] attacked at ({hit[0]:.0f}, {hit[1]:.0f}), close to where this mission goes: dropping it")
+                resumed_before = True
             resume = None if resumed_before else self.resume_of()
             resumed_before = resume is not None
             going_on = self.log.decide("after_a_failed_delivery", ["the same mission again", "drop it, take another"],

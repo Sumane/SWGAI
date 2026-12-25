@@ -47,11 +47,12 @@ def is_open(grab, sleep=time.sleep, looks: int = 5, every_s: float = 0.15) -> bo
 
 def close(grab, keys, sleep=time.sleep, tries: int = 3, log=print) -> bool | None:
     """Closes the input line when it is open. True = it was open and is closed now, False = it was not open,
-    None = it doesn't close. (Enter: an empty line closes, a stray letter is said and it closes.)"""
+    None = it doesn't close. With ESC: Enter leaves an EMPTY line open, the cursor blinks on (pictures of 25 Dec, 17:52),
+    ESC shuts it at once. Pressed only while the cursor is seen: with the line shut, ESC opens the game's menu."""
     for i in range(tries):
         if not is_open(grab, sleep):
             return i > 0
-        log("[chat] the chat line is open and takes his keys: closing it (Enter)")
-        keys.press("ENTER")
+        log("[chat] the chat line is open and takes his keys: closing it (ESC)")
+        keys.press("ESC")
         sleep(0.4)
     return None if is_open(grab, sleep) else True

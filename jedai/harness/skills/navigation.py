@@ -281,6 +281,8 @@ class FollowWaypoint(Skill):
         seen = getattr(getattr(nav, "estimator", None), "readings", None)
         if seen:
             data["seen_from"] = spread_out([r[:3] for r in seen])     # for the next try: where he read which distance
+        if outcome in ("attacked", "dead") and getattr(self.runner, "attacked_at", None) is not None:
+            data["attacked_at"] = tuple(self.runner.attacked_at)
         if outcome == "arrived":
             return Result("ok", "", data)
         if outcome in ("dead", "no_waypoint", "lost_waypoint") or outcome.startswith("crashed"):

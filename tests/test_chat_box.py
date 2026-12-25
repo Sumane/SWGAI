@@ -40,7 +40,7 @@ def test_an_open_line_is_closed_and_a_closed_one_left_alone():
         state["n"] += 1
         return _screen(state["open"] and state["n"] % 3 == 0)      # it blinks
     assert chat_box.close(grab, keys, sleep=lambda s: None, log=lambda t: None) is True
-    assert state["pressed"] == "ENTER" and not state["open"]
+    assert state["pressed"] == "ESC" and not state["open"]
     state.pop("pressed")
     assert chat_box.close(grab, keys, sleep=lambda s: None) is False and "pressed" not in state
     stuck = types.SimpleNamespace(press=lambda k: None)

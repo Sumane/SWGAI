@@ -167,6 +167,7 @@ class DStarLite:
         # 25 Dec (Marc: "not happy about how we are applying weights to each cell"): a StepPrice prices every step
         # from how likely it is to fail, measured on his own walks. None = the hand-set numbers above.
         self.steps = None
+        self.danger: dict = {}          # cell -> what it costs on top, because he was attacked near it (flee.Dangers)
         self._bumped: set = set()       # cells that failed on this walk
         self.pocket: set = set()        # cells of a room he has bumped about in on this walk (StepPrice.pocket_m)
 
@@ -189,6 +190,15 @@ class DStarLite:
                        world_to_cell(wz, self.resolution))
         self._last_start = self._start
         self._start_in_hole = self._endpoint_in_hole(self._start)
+
+    def set_danger(self, cells: dict):
+        """Where he has been attacked costs more. Before or during a walk."""
+        new = set(self.danger) | set(cells)
+        self.danger = dict(cells)
+        if self._goal is not None and self._start is not None:
+            for c in {(x + i, z + j) for x, z in new for i in (-1, 0, 1) for j in (-1, 0, 1)}:
+                self._update_around(c, r=0)
+            self._dirty = True
 
     def new_walk(self):
         """The room he bumped about in on the last walk is no reason to pay more on this one."""
@@ -479,6 +489,8 @@ class DStarLite:
             cost *= max(1.0, e["known_factor"])
         if not walked and b in self.pocket:
             cost += self.steps.pocket_m
+        if self.danger:
+            cost += self.danger.get(b, 0.0)              # (walked ground too: he knows the way, and who waits there)
         return cost * math.sqrt(2) if a[0] != b[0] and a[1] != b[1] else cost
 
     def _next_to_failed(self, node) -> bool:

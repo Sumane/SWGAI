@@ -230,7 +230,11 @@ navigation:
   goal_move_m: 20.0             # move the D* goal when the estimate shifts more than this (or 2%)
   feel_walls: false             # 25 Dec, TRIAL: run along a wall pushing into it instead of trying gap after gap (navigation/wall_feel.py).
                                 #   Works in the simulator but saves nothing there yet, so off
-  blips_every_s: 3.0            # 25 Dec: write down the red-ringed dots on the radar this often (notes only, nothing acts on them). 0 = off
+  blips_every_s: 3.0            # 25 Dec: write down the red-ringed dots on the radar this often, and watch his health. 0 = off (then no flee)
+  flee: true                    # 25 Dec (deliver_22, killed in Kaadara): hit twice, or once hard: back over the ground he has just
+  flee_m: 80                    #   walked, this far as the crow flies (navigation/flee.py). Down: wait, then run
+  danger_m: 8.0                 # what a metre costs on top where he was attacked, falling to nothing danger_radius_m away. Never a ban
+  danger_radius_m: 30
   tar_blip: false               # 25 Dec proposal (docs/proposals/tar_blip.md): when a ringed radar dot is within
                                 #   tar_blip_range_m and he stands still, press tar_blip_key once and write down
                                 #   what the target frame says (event "tar_blip"). Never attacks, never follows.
