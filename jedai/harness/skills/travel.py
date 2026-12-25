@@ -32,6 +32,7 @@ from ...config import save_planet
 from ...data import load_travel_ports, load_world_points
 from ...navigation.places import locate, parse_target, spread
 from ...navigation.route import RouteFollower
+from ...navigation.turning import turn_by
 from ..skill import Result, Skill
 from .datapad import find_phrase, find_text, ocr_boxes, step_files
 
@@ -215,7 +216,7 @@ class TravelTo(Skill):
         f = RouteFollower(self.runner.read_position, self.runner.keys,
                           turn_rate_deg_s=float(c.get("standing_turn_deg_s", c.get("turn_rate_deg_s", 100.0))),   # turns are made standing
                           right_turn_sign=int(c.get("right_turn_sign", -1)),
-                          reach_m=2.5, final_reach_m=3.0,
+                          reach_m=2.5, final_reach_m=3.0, facing_fn=getattr(self.runner, "facing", None), facing_tol_deg=6.0,
                           should_stop=self.runner.should_stop, sleep=self.sleep, clock=self.clock,
                           on_event=lambda kind, **kw: print(f"[travel] {kind} {kw}"))
         outcome, info = f.follow(points)
@@ -728,22 +729,19 @@ class TravelTo(Skill):
     def _target_droid(self, name="Ticket Collector"):
         """/tar <name> until the target bar shows it, turning all the way round
         (/tar only takes what's in view - find.py). True once targeted."""
-        rate = float(self.settings.nav.get("standing_turn_deg_s", 42.0))
         for i in range(6):
             self.runner.keys.chat(f"/tar {name}")
             self.sleep(1.2)
             if name.lower() in self._target_bar(f"droid_tar{i}"):
                 print(f"[travel] {name} targeted from where we stand")
                 return True
-            self.runner.keys.tap("RIGHT", 60.0 / rate)
-            self.sleep(0.4)
+            self._turn(60.0)
         return False
 
     def _turn(self, deg):
         """Turn on the spot. Standing turns are ~42 deg/s (find.py, 16 Nov)."""
-        rate = float(self.settings.nav.get("standing_turn_deg_s", 42.0))
-        self.runner.keys.tap("RIGHT", deg / rate)
-        self.sleep(0.4)
+        turn_by(self.runner.keys, deg, rate=float(self.settings.nav.get("standing_turn_deg_s", 42.0)),
+                facing=getattr(self.runner, "facing", None), sleep=self.sleep)
 
     def _board_by_bar(self, dest, pos, wait_s):
         """Pad unmapped and out of reach (22 Nov, Coronet: ~70 m NW of the port point):

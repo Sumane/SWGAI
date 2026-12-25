@@ -272,3 +272,12 @@ class HudReader:
 
     def waypoints(self, frame, should_stop=lambda: False):
         return self.waypoint_reader.waypoints(frame, should_stop)
+
+    _radar = None
+
+    def facing(self, frame):
+        """The bearing he faces, deg clockwise from north, off the radar's ring; None if there is none to read."""
+        if self._radar is None:
+            from .radar import RadarCompass
+            self._radar = RadarCompass()
+        return self._radar.read(frame)

@@ -381,6 +381,16 @@ class Navigator:
         self._heading_buffer.append(self.heading)
         self._anchor(pos)
 
+    _radar = False                   # the heading was read off this very picture: nothing to work out
+
+    def face(self, h) -> None:
+        """The way he faces, read off the radar (the runner, every tick). None: not readable, go on reckoning."""
+        self._radar = h is not None
+        if h is None:
+            return
+        self._heading_buffer.append(h)
+        self.heading, self._hvar, self._odd, self._tap = h, 4.0, None, (0.0, 0.0)
+
     _odd = None                      # how far off the last stretch was, if it wasn't believed
     _hvar = 100.0                    # how unsure the heading is, deg^2
     _pred = (0.0, 0.0)               # where it should be since _prev_pos, by the keys
@@ -535,12 +545,18 @@ class Navigator:
         Seems silly doing slow exploration when it previously navigated there already." If ground he
         has stood on joins here and the goal, everything else gets much dearer (known_factor), so he
         leaves it only where it fails him. Not when it's an absurd detour (known_max_detour).
+
+        25 Dec, Theed: "even a known path slightly closer". He had come 190 m from the mission terminal, but the
+        first 9 m of that walk weren't on the map, so back he was given another way he knew, 292 m, through
+        an alley that had cost him two minutes. So a way with a short hole in it counts too: up to
+        known_gap_m of new ground altogether, worth its while against one he knows completely.
+        Returns True when that search has left the planner initialised for this goal, ready to use.
         """
         pl = self.r.planner
         ev = getattr(pl, "evidence", None)             # (_evidence() is None until D* runs)
         if ev is None or not hasattr(pl, "known_way") or not hasattr(ev, "walked"):
             return
-        pl.known_way = None
+        pl.known_way, pl.known_gap = None, ()
         if pl.ev.get("known_factor", 1.0) <= 1.0:
             return
         try:
@@ -553,6 +569,18 @@ class Navigator:
             print(f"\n[D*] known way check failed ({type(e).__name__}: {e})")
             return
         straight = math.hypot(goal[0] - pos[0], goal[1] - pos[1])
+        fine = m is not None and m * res <= float(self.cfg.get("known_max_detour", 6.0)) * straight + 60.0
+        gap = float(self.cfg.get("known_gap_m", 25.0))
+        ready, most = False, None
+        if gap > 0 and straight > 15.0 and not (fine and m * res <= 1.35 * straight + 10.0):
+            most, ready = self._mostly_known(pos, goal), True
+            if most is not None and most[1] <= gap and most[1] <= 0.34 * most[0] \
+                    and (not fine or most[0] + 2.0 * most[1] <= 0.85 * m * res):
+                pl.known_way, new, pl.known_gap = most
+                print(f"\n[D*] he knows a way but for {new:.0f} m of it: {pl.known_way:.0f} m (straight line {straight:.0f} m"
+                      + (f", {m * res:.0f} m by the one he knows all of" if fine else "") + "). Taking it")
+                self._ev("known_way", metres=round(pl.known_way), new=round(new), straight=round(straight), used=True)
+                return False                            # (dearer round about now: plan it again)
         if m is None:
             print(f"\n[D*] no way he knows all the way to ({goal[0]:.0f},{goal[1]:.0f}): exploring where it's missing")
         elif m * res > float(self.cfg.get("known_max_detour", 6.0)) * straight + 60.0:
@@ -562,6 +590,31 @@ class Navigator:
             print(f"\n[D*] he knows a way: {m * res:.0f} m (straight line {straight:.0f} m). Taking it")
         self._ev("known_way", metres=None if m is None else round(m * res), straight=round(straight),
                  used=pl.known_way is not None)
+        return ready and pl.known_way is None
+
+    def _mostly_known(self, pos, goal, around: int = 6):
+        """(metres, metres of it he has never walked, the cells round those) of the cheapest way, or None."""
+        pl = self.r.planner
+        try:
+            pl.set_start(pos[0], pos[1])
+            pl.initialise()
+            nodes = [self._node(*p) for p in pl.get_planned_path(max_steps=2000)]
+        except Exception as e:  # noqa: BLE001 - then without
+            print(f"\n[D*] known way check failed ({type(e).__name__}: {e})")
+            return None
+        if len(nodes) < 2 or max(abs(nodes[-1][0] - self._node(*goal)[0]), abs(nodes[-1][1] - self._node(*goal)[1])) > 6:
+            return None
+        res, ev = float(getattr(pl, "resolution", 1.0)), pl.evidence
+        total = new = 0.0
+        holes = []
+        for a, b in zip(nodes, nodes[1:]):
+            d = math.dist(a, b) * res
+            total += d
+            if not (pl._state(b) == CLEAR or ev.lived_in(b) > 0):
+                new += d
+                holes.append(b)
+        cells = {(x + i, z + j) for x, z in holes for i in range(-around, around + 1) for j in range(-around, around + 1)}
+        return total, new, cells
 
     def _set_target(self, tx, tz, dist, start_pos):
         """Point D* at a target estimate (or at a carrot on the way to it)."""
@@ -579,16 +632,17 @@ class Navigator:
             old_goal = self.r.planner.goal
             self.r.planner.set_goal(tx, tz)
             if self.r.planner.goal != old_goal:
-                self._look_for_known_way(start_pos, (tx, tz))
-                self.r.planner.set_start(start_pos[0], start_pos[1])
-                self.r.planner.initialise()
+                if not self._look_for_known_way(start_pos, (tx, tz)):
+                    self.r.planner.set_start(start_pos[0], start_pos[1])
+                    self.r.planner.initialise()
             return
         self.r.planner.set_goal(tx, tz)
         if not self.r.planner_active:
-            self._look_for_known_way(start_pos, (tx, tz))
-            self.r.planner.set_start(start_pos[0], start_pos[1])
+            ready = self._look_for_known_way(start_pos, (tx, tz))
             try:
-                self.r.planner.initialise()
+                if not ready:
+                    self.r.planner.set_start(start_pos[0], start_pos[1])
+                    self.r.planner.initialise()
                 self.r.planner_active = True
                 print(f"\n[D*] Active — target ({tx:.0f},{tz:.0f}) dist={dist}m")
                 # 20 Nov (Keren): a goal inside a building is a hole in the city navmesh; D*
@@ -1137,6 +1191,7 @@ class Navigator:
             self._hvar = var + (0.05 * angle) ** 2
         if self.mounted or not c.get("heading_dead_reckon", True):
             self._prev_pos = None
+        self._finish_turn()
         self._behind_turn = 0
         # Not resetting the stop/grind detection here: pivoting every tick
         # against a wall hid the fact that it was stuck (simulator).
@@ -1151,6 +1206,25 @@ class Navigator:
             self._last_grace_t = time.time()
             self.hold_stuck(grace)
         self._ev("pivot", side="RIGHT" if side > 0 else "LEFT", angle=angle)
+
+    def _finish_turn(self, tries: int = 3) -> None:
+        """Look where the turn ended (the radar) and turn the rest. Reckoned turns were 5 to 16 deg out."""
+        read, want = getattr(self.r, "true_heading", None), self.heading
+        if read is None or want is None or self.mounted:
+            return
+        tol = float(self.cfg.get("turn_tol_deg", 4.0))
+        for i in range(tries + 1):
+            h = read()
+            if h is None:
+                return
+            self.face(h)
+            off = math.degrees(math.atan2(h[1] * want[0] - h[0] * want[1], h[0] * want[0] + h[1] * want[1]))    # + = to the right
+            if abs(off) <= tol or i == tries:
+                return
+            secs = max(0.03, abs(off) / self.turn_rate(standing=True))
+            self.r.keys.tap("RIGHT" if off > 0 else "LEFT", secs)
+            self.note_idle(secs)
+
     _tick_dt = 0.5           # seconds per main-loop tick (measured)
     _last_tick_t = None
     steer_angle_deg = 0.0
@@ -1496,7 +1570,10 @@ class Navigator:
         if pos is not None and (not self._track or math.hypot(
                 pos[0] - self._track[-1][0], pos[1] - self._track[-1][1]) >= 2.0):
             self._track.append(pos)
-        if self.state == self.MOVING:
+        if self.state == self.MOVING and self._radar:
+            if pos is not None:
+                self._anchor(pos)
+        elif self.state == self.MOVING:
             self._heading_from_arrow(pos, arrow)
             self.update_heading(pos, during_clean_movement=True)
             self._check_heading_against_arrow(pos, arrow)

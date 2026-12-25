@@ -40,7 +40,7 @@ class RouteFollower:
     def __init__(self, read_position, keys, *, turn_rate_deg_s: float = 100.0, right_turn_sign: int = -1,
                  reach_m: float = 2.5, final_reach_m: float = 3.0, speed_m_s: float = 5.0,
                  max_burst_s: float = 1.4, settle_s: float = 0.3, max_stuck: int = 10,
-                 timeout_s: float | None = None, should_stop=lambda: False, on_event=None, facing_fn=None,
+                 timeout_s: float | None = None, should_stop=lambda: False, on_event=None, facing_fn=None, facing_tol_deg: float = 30.0,
                  sleep=time.sleep, clock=time.time):
         self.read_position, self.keys = read_position, keys
         self.turn_rate, self.sign = float(turn_rate_deg_s), int(right_turn_sign)
@@ -52,6 +52,9 @@ class RouteFollower:
         # facing_fn() -> compass bearing faced (deg clockwise from north) or None: a facing read
         # from the screen (navigation/compass.py). With it, turns are checked, not assumed.
         self.facing_fn = facing_fn
+        # how well facing_fn knows it: 30 for the waypoint arrow (it only shows 45 degree steps),
+        # about 6 for the radar (perception/radar.py)
+        self.facing_tol = float(facing_tol_deg)
         self.heading = None          # unit (x, z) the character faces, once known
         self.track = []              # positions seen, for the log
         self.actions = []            # every key tap with the position after it, for review
@@ -91,28 +94,30 @@ class RouteFollower:
             self.heading = _rot(self.heading, deg)
 
     def _compass(self, force=False):
-        """Take the facing from the compass if there is one. It's only good to 45 degrees, so it
-        replaces what we believe only when that's unknown, forced, or more than 35 degrees out."""
+        """Take the facing from the compass if there is one. The waypoint arrow is only good to 45
+        degrees, so it replaces what we believe only when that's unknown, forced, or more than 35
+        degrees out. The radar is good to a few degrees: it always wins."""
         if self.facing_fn is None:
             return False
         th = self.facing_fn()
         if th is None:
             return False
         h = (math.sin(math.radians(th)), math.cos(math.radians(th)))
-        if force or self.heading is None or (self.heading[0] * h[0] + self.heading[1] * h[1]) < math.cos(math.radians(35)):
+        if force or self.facing_tol < 30.0 or self.heading is None or (self.heading[0] * h[0] + self.heading[1] * h[1]) < math.cos(math.radians(35)):
             self.heading = h
         return True
 
-    def _aim(self, target, pos, tol=30.0):
+    def _aim(self, target, pos, tol=None):
         """Turn towards target. With a compass: turn, look, turn again until it's within tol
         (16 Nov: timed turns came to less than half of what was asked)."""
+        tol = self.facing_tol if tol is None else tol
         for n in range(5):
             if self.heading is None:
                 return
             dx, dz = target[0] - pos[0], target[1] - pos[1]
             ang = math.degrees(math.atan2(self.heading[0] * dz - self.heading[1] * dx,
                                           self.heading[0] * dx + self.heading[1] * dz))
-            if abs(ang) <= (12 if n == 0 else tol):
+            if abs(ang) <= (min(12.0, tol) if n == 0 else tol):
                 return
             before = abs(ang)
             self._turn(ang)

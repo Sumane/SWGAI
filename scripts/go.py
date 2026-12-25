@@ -60,6 +60,8 @@ def main():
     sub.add_parser("waypoint-monitor", help="set a bot waypoint here and make sure the HUD monitor shows it")
     f = sub.add_parser("find"); f.add_argument("what"); f.add_argument("--dry-run", action="store_true")
     sub.add_parser("tour", help="open and close inventory, character sheet and skills, a picture of each (data/live/tour/)")
+    q = sub.add_parser("radar", help="zoom the radar in step by step, a picture at each range (data/live/radar/)")
+    q.add_argument("--leave", type=int, default=512, help="the range to leave it at, in metres")
     tk = sub.add_parser("talk", help="go to the closest one (junk, trainer_artisan, ...) and see what he offers")
     tk.add_argument("what"); tk.add_argument("--say", nargs="*", default=[], help="answers to give, in order (never one that costs)")
     m = sub.add_parser("mission"); m.add_argument("--dry-run", action="store_true")
@@ -142,7 +144,7 @@ def main():
                 runner.set_base_planet(corrected, pos)
         blocked = None
         resume = None
-        if a.goal in ("observe", "tour"):
+        if a.goal in ("observe", "tour", "radar"):
             pass                               # look, don't touch: no clean-up, no datapad
         elif booted is None or booted.ok:
             # 20 Nov (Marc: "continue from mid-way"): a delivery died mid-run? If the mission is
@@ -166,6 +168,9 @@ def main():
         elif a.goal == "tour":
             from jedai.harness.tour import tour
             res = ", ".join(f"{t['window']}: {'ok' if t['opened'] else 'no'}" for t in tour(runner, settings))
+        elif a.goal == "radar":
+            from jedai.harness.radar_zoom import look
+            res = f"radar pictures: {look(runner, settings, leave=a.leave)['ranges']}"
         elif a.goal == "travel":
             res = chain.travel(a.to, start=a.start, walk_approach=a.walk, to_planet=a.to_planet,
                                have_ticket=a.have_ticket)

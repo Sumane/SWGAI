@@ -51,7 +51,7 @@ def test_the_compass_uses_a_place_he_worked_out_himself():
     """14 looks round were skipped: "no waypoint position", with the target known to 2 m."""
     from jedai.navigation.runner import NavigationRunner as R
     rows = []
-    r = NS(_wp_cands=[], _wp_xz=None, last_valid_dist=150, _yaw=NS(rate=0.73), read_position=lambda: (0.0, 0.0),
+    r = NS(true_heading=lambda: None, _wp_cands=[], _wp_xz=None, last_valid_dist=150, _yaw=NS(rate=0.73), read_position=lambda: (0.0, 0.0),
            navigator=NS(target_wx=150.0, target_wz=0.0, estimator=NS(sigma_m=2.0)),
            hud=NS(waypoints=lambda *a: rows), screen=NS(grab=lambda: None), should_stop=lambda: False)
     assert R._compass(r)[1] == "no waypoint row matches a known position"      # it got as far as the panel

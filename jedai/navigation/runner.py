@@ -724,7 +724,34 @@ class NavigationRunner:
             self.player = (x, y, z)
             self.vel_tracker.update(x, z)
             self._check_height(frame, y)
+            if not getattr(self, "mounted", False) and (not self._crumbs or self._crumbs[-1][1:3] != (x, z)):
+                self._crumbs = [*self._crumbs[-2000:], (time.time(), x, z, getattr(self, "planet", None))]
         return self.player
+
+    _crumbs = ()                     # where he has been seen on foot since the end of his last walk: [(when, x, z, planet)]
+
+    def _since_last_walk(self, back_s: float = 900.0, step_m: float = 12.0) -> list:
+        """
+        How he got from the end of his last walk to where this one starts: the last steps up to somebody, the talk
+        (/follow goes straight up to him), the two seconds straight ahead that show which way he faces.
+
+        25 Dec, Theed: those bits, 5 to 15 m, were on nobody's record. So every walk of a delivery was an island on
+        his map: "no way he knows", ten seconds of looking round and new ground between two places he had just been.
+        """
+        now, out = time.time(), []
+        for t, x, z, planet in self._crumbs:
+            if planet != self.planet or now - t > back_s:
+                out = []
+                continue
+            if out:
+                d = math.dist(out[-1], (x, z))
+                if d > step_m:
+                    out = []
+                else:                                # (a straight run with no look in between)
+                    n, (ax, az) = int(d // 4.0), out[-1]
+                    out += [(ax + (x - ax) * i / (n + 1), az + (z - az) * i / (n + 1)) for i in range(1, n + 1)]
+            out.append((x, z))
+        return out
 
     _last_height = None
     _height_crops = 0
@@ -752,6 +779,26 @@ class NavigationRunner:
             if region is not None and self.rec.crop(frame, f"{why}_{y}_was_{last}", region):
                 self._height_crops += 1
                 self._last_height_crop_t = now
+
+    def facing(self, frame=None):
+        """The bearing he faces, deg clockwise from north, read off the radar (perception/radar.py), or None."""
+        read = getattr(self.hud, "facing", None)
+        if read is None or not self.cfg.get("radar_compass", True):
+            return None
+        try:
+            return read(self.screen.grab() if frame is None else frame)
+        except Exception as e:  # noqa: BLE001 - then as before, by reckoning
+            if not self._radar_failed:
+                self._radar_failed = True
+                print(f"\n[radar] not read: {type(e).__name__}: {e}")
+            return None
+
+    _radar_failed = False
+
+    def true_heading(self, frame=None):
+        """facing() as the unit vector (east, north) the navigator uses, or None."""
+        b = self.facing(frame)
+        return None if b is None else (math.sin(math.radians(b)), math.cos(math.radians(b)))
 
     def read_position(self):
         """Grab a frame and return (x, z) — last accepted — or None."""
@@ -1254,6 +1301,9 @@ class NavigationRunner:
             # 24 Dec: 14 s of turning to the arrow, twice, before every walk. With a known target the
             # arrow gives his heading where he stands (_heading_by_edge), and D* turns him.
             self.navigator.reset_estimator()
+            self.navigator.face(self.true_heading())
+        elif not self.mounted and self._start_by_radar():
+            pass
         else:
             self.hard_align("N")
             origin = self.read_position() or (0.0, 0.0)
@@ -1282,7 +1332,7 @@ class NavigationRunner:
                         self._scans.append((float(p0[0]), float(p0[1])))
                     else:
                         self._scan("start")
-        if self.navigator.heading is None:
+        if self.navigator.heading is None and not self._which_way(compass=False):
             self._heading_by_edge()
         if (target_xz is not None and self.navigator.heading is not None and not self.mounted
                 and self.cfg.get("hop_mode", True)):
@@ -1447,6 +1497,40 @@ class NavigationRunner:
     def _scan_cfg(self) -> dict:
         return dict(self.vision_cfg.get("scan", {}) or {})
 
+    def _start_by_radar(self) -> bool:
+        """
+        A waypoint whose place isn't known (a mission's): turn to where its arrow points and take that for a first
+        guess. 25 Dec: that was two alignments and a 2 s run straight ahead, 17 to 20 s, to learn which way he faces.
+        """
+        nav = self.navigator
+        if self.true_heading() is None:
+            return False
+        self.keys.stop_movement()
+        for _ in range(3):
+            a = self._steady_arrow()
+            if a is None:
+                return False
+            a = (a + 180.0) % 360.0 - 180.0             # to the right of where he faces
+            if abs(a) < 22.5:
+                break
+            nav.face(self.true_heading())
+            nav.pivot(1 if a > 0 else -1, abs(a))
+        pos, d, h = self.read_position(), self.read_target_distance(), self.true_heading()
+        if pos is None or h is None:
+            return False
+        nav.reset_estimator()
+        nav.face(h)
+        nav._anchor(pos)
+        if d is not None:
+            nav.estimator.add(pos, d, "N", h)
+            est = nav.estimator.solve()
+            if est is not None:
+                nav.target_wx, nav.target_wz = est
+                print(f"   He faces {self.facing() or 0.0:.0f} deg. First target guess: ({est[0]:.0f},{est[1]:.0f}) dist={d}m "
+                      f"(±{nav.estimator.sigma_m:.0f}m)")
+            nav.observe_target(pos, d, None)
+        return True
+
     def _compass(self, max_s: float = 14.0):
         """
         Absolute heading from a waypoint arrow (Marc, 28 Nov: "we can make one"). The arrow
@@ -1459,6 +1543,9 @@ class NavigationRunner:
         no compass because the row named like the target was some other, stale waypoint).
         Returns (heading now, sector width deg) or (None, why).
         """
+        h = self.true_heading()
+        if h is not None:
+            return h, "radar"
         cands = [c for c in (getattr(self, "_wp_cands", None) or [self._wp_xz]) if c is not None]
         if not cands:
             # 25 Dec 01:25, Theed, a mission's waypoint: he knew where it was to 2 m, by his own measuring, and
@@ -1668,7 +1755,9 @@ class NavigationRunner:
                     y_close = ty.yaw.yaw_between(ty.yaw._prep(shots[0][0]), ty.yaw._prep(frame))
                 except Exception:  # noqa: BLE001
                     y_close = None
-            if y_close is not None:
+            if completed and getattr(self, "_spin_ring", False):
+                how = "radar"                                  # nothing was reckoned: nothing to spread
+            elif y_close is not None:
                 fix, how = angle_between(h, rotate_heading(start_h, y_close)), "loop closure"
                 h = rotate_heading(h, fix)
                 ty.heading = h
@@ -1827,6 +1916,7 @@ class NavigationRunner:
         frame = self.screen.grab()
         hv = ty.update(frame, None) or h
         shots, nxt, completed, visual = [(frame, h0, 0.0)], math.radians(step), False, 0.0
+        self._spin_ring = self.true_heading(frame) is not None      # every picture says itself which way it looks
         self._spin_turned = self._spin_visual = None
         raw.key_down("RIGHT")
         t0 = t = time.time()
@@ -1845,7 +1935,9 @@ class NavigationRunner:
                     completed = True
                     break
                 if turned >= nxt and turned < 2 * math.pi:
-                    shots.append((frame, rotate_heading(h0, turned), turned))
+                    ring = self.true_heading(frame) if self._spin_ring else None
+                    self._spin_ring = ring is not None
+                    shots.append((frame, ring or rotate_heading(h0, turned), turned))
                     nxt += math.radians(step)
         finally:
             raw.key_up("RIGHT")
@@ -1853,7 +1945,7 @@ class NavigationRunner:
         ty.note_turn(1, t_end - t)
         turned = (t_end - t0) * rate
         time.sleep(float(c.get("settle_s", 0.2)))
-        h = rotate_heading(h0, turned)
+        h = (self.true_heading() if self._spin_ring else None) or rotate_heading(h0, turned)
         if completed:                                           # the still frame closes the loop
             frame = self.screen.grab()
             prev, hv = hv, ty.update(frame, None)
@@ -1976,6 +2068,11 @@ class NavigationRunner:
         """His heading without a scan: the arrow's edge (2 s), once more if that was misread, and then the
         compass turn (10 s). 24 Dec 21:46, Mos Eisley: one misread arrow on ground he knew cost a
         whole look round."""
+        h, pos = self.true_heading(), self.read_position()
+        if h is not None and pos is not None:
+            self.navigator.face(h)
+            self.navigator._anchor(pos)
+            return True
         if self._heading_by_edge() or self._heading_by_edge():
             return True
         if not compass:
@@ -2291,7 +2388,7 @@ class NavigationRunner:
         c, k, nav = self.cfg, self.keys, self.navigator
         lost_timer = None
         lost_runs = 0                 # re-aligns in a row with no distance read in between
-        self._run_track = []
+        self._run_track, self._crumbs = self._since_last_walk(), []
         worse_ticks = 0
 
         while True:
@@ -2312,6 +2409,7 @@ class NavigationRunner:
             px, _, pz = self.update_coords(frame)
             arrow, dist, _ = self.target_status(frame)
             pos = (px, pz) if px is not None else None
+            nav.face(self.true_heading(frame))
             if pos is not None:
                 was, self._was_at = self._was_at, pos
                 if was is not None and math.dist(was, pos) > (400.0 if self.mounted else 150.0):

@@ -323,3 +323,51 @@ def test_the_same_bump_twice_on_ground_he_knows_is_no_guess(tmp_path):
     assert price() > first + 20                                  # twice: not now, go round
     n._record_passes([(4.5, 0.5), (5.5, 0.5)])                   # he got through: forgotten
     assert price() == pytest.approx(first, abs=2.0) and n._blamed == {}
+
+
+# --- 25 Dec: a way with a short hole in it, and what lies between two walks ------------------------
+def _nav_with(tmp_path, tracks):
+    """A navigator whose map holds these tracks: lists of cells, a metre apart."""
+    from jedai.navigation.navigator import Navigator
+    pl = _planner(tmp_path, known_factor=5.0)
+    for t in tracks:
+        _track(pl.evidence, t)
+    n = Navigator.__new__(Navigator)
+    n.cfg, n.r = {}, NS(planner=pl)
+    n._node = lambda x, z: (int(x // 1), int(z // 1))
+    n._ev = lambda *a, **k: None
+    return n, pl
+
+
+def test_a_shorter_way_with_a_short_hole_beats_a_long_one_he_knows_all_of(tmp_path):
+    """Theed: 190 m of a walk whose first 9 m weren't on the map, against 292 m through an alley."""
+    short = [(x, 0) for x in range(0, 60)]                                      # 9 m short of the goal at x = 69
+    long = [(0, z) for z in range(0, 45)] + [(x, 44) for x in range(1, 70)] + [(69, z) for z in range(43, -1, -1)]
+    n, pl = _nav_with(tmp_path, [short, long])
+    pl.set_goal(69, 0)
+    assert not n._look_for_known_way((0, 0), (69, 0))
+    assert 60 < pl.known_way < 80 and (65, 0) in pl.known_gap and (30, 20) not in pl.known_gap
+    pl.set_start(0, 0)
+    pl.initialise()
+    assert max(z for _, z in pl.get_planned_path(max_steps=200)) < 8
+
+
+def test_a_long_hole_is_no_known_way(tmp_path):
+    n, pl = _nav_with(tmp_path, [[(x, 0) for x in range(0, 40)]])
+    pl.set_goal(90, 0)
+    ready = n._look_for_known_way((0, 0), (90, 0))
+    assert pl.known_way is None and pl.known_gap == () and ready and pl.path_cost() < float("inf")
+
+
+def test_what_lies_between_two_walks_is_part_of_the_next_ones_track(tmp_path, monkeypatch):
+    from jedai.navigation import runner as rm
+    t = {"now": 1000.0}
+    monkeypatch.setattr(rm.time, "time", lambda: t["now"])
+    r = rm.NavigationRunner.__new__(rm.NavigationRunner)
+    r.planet = "naboo"
+    r._crumbs = [(100.0, 5, 5, "naboo"), (990.0, 900, 900, "corellia"), (991.0, 0, 0, "naboo"), (995.0, 3, 0, "naboo"),
+                 (999.0, 3, 10, "naboo")]
+    got = r._since_last_walk()
+    assert got[0] == (0, 0) and got[-1] == (3, 10) and len(got) == 5            # the 10 m to the NPC are filled in
+    r._crumbs += [(1000.0, 40, 10, "naboo")]                                    # 37 m at once: not walked
+    assert r._since_last_walk() == [(40, 10)]

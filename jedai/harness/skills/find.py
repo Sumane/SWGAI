@@ -24,6 +24,7 @@ import time
 from pathlib import Path
 
 from ...navigation import places
+from ...navigation.turning import turn_by
 from ..skill import Result
 from .datapad import norm, ocr_boxes
 from .travel import TravelTo
@@ -75,9 +76,8 @@ class FindNearest(TravelTo):
     def _turn(self, deg):
         """Turn on the spot. 16 Nov: four 0.9 s taps (meant as 4 x 90 deg at the walking figure of
         100 deg/s) came to about 150 deg in all, so standing turns are ~42 deg/s."""
-        rate = float(self.settings.nav.get("standing_turn_deg_s", 42.0))
-        self.runner.keys.tap("RIGHT", deg / rate)
-        self.sleep(0.4)
+        turn_by(self.runner.keys, deg, rate=float(self.settings.nav.get("standing_turn_deg_s", 42.0)),
+                facing=getattr(self.runner, "facing", None), sleep=self.sleep)
 
     def _probe_round(self, info, looks=6):
         """_probe, turning 60 degrees each time it fails, all the way round (/tar only takes what's in view)."""

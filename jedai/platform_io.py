@@ -195,7 +195,7 @@ class LatchedKeyState:
         self._ready.wait(2.0)
 
     def _run(self):
-        import time
+        from time import sleep                 # (bound here: a test's clock mustn't be driven from this thread)
 
         try:
             self._inner = self._make_inner()   # X connections aren't shared across threads
@@ -218,8 +218,8 @@ class LatchedKeyState:
                         try:
                             self._inner = self._make_inner()
                         except Exception:
-                            time.sleep(1.0)
-            time.sleep(self._poll)
+                            sleep(1.0)
+            sleep(self._poll)
 
     def is_pressed(self, key: str) -> bool:
         # Sticky: once the kill key was seen it stays pressed. FIX: reading it

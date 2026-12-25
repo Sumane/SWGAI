@@ -157,6 +157,7 @@ class DStarLite:
         # capped at the ceiling; nothing is ever impassable. See _evidence_cost.
         self.evidence = None
         self.known_way = None             # metres of a way to the goal over ground he has walked, or None
+        self.known_gap = ()               # cells in and around the short holes of that way: not dear
         self.ev = dict(w_fail=15.0, w_pass=30.0, w_vision_wall=8.0, w_vision_clear=1.0,
                        per_unit=1.0, ceiling=30.0, vision_clear_step=0.6, vision_clear_floor=1.3,
                        legacy_blocked=1.0, legacy_suspect=0.3, near_fail=10.0, beyond_ceiling=0.1,
@@ -359,7 +360,7 @@ class DStarLite:
                 and not (self.hints is not None and b in getattr(self.hints, "_votes", ()))):
             # 24 Dec, night: nothing has ever happened here or near here. (300 m of new ground took D* 30 s.)
             cost = max(self.cost_clear, self.cost_unexplored)
-            if self.known_way:
+            if self.known_way and b not in self.known_gap:
                 cost *= max(1.0, e["known_factor"])
             return cost * math.sqrt(2) if a[0] != b[0] and a[1] != b[1] else cost
         st = self._state(b)
@@ -388,7 +389,7 @@ class DStarLite:
             if clear_v > 0:
                 base = max(e["vision_clear_floor"], base - e["vision_clear_step"] * clear_v)
             base = max(self.cost_clear, base)
-            if self.known_way and not walked:
+            if self.known_way and not walked and b not in self.known_gap:
                 base *= max(1.0, e["known_factor"])     # there is a way he knows: new ground is dear
         fails, passes = self.evidence.tally(a, b)
         if st == BLOCKED:

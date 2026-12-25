@@ -8,6 +8,10 @@ Several flights in a row, one command, and it can pick up where it stopped.
 
 A leg can also be a badge inside a city, near the port he has just landed at: badge_bela_vistal_fountain@corellia.
 
+Or a walk inside the city he is in: "walk:Theed Shuttle C@naboo" (to that port's ticket terminal, or its door) and
+"find:bank@naboo" (the closest one). With --go-on a walk that fails doesn't end the trip: that is the benchmark
+(CAPABILITIES P4: 20 legs in Theed, 18 arrive, median 2 stops or fewer); tools/legs.py says how it went.
+
 Each leg is one `go.py travel <port> --to-planet <planet> --walk` in its own process (a crash in one
 doesn't take the rest down), up to --tries times. If a try bought the ticket and then failed, the next
 one uses it instead of buying another. Progress is saved after every try in data/live/trips/<name>.json,
@@ -35,6 +39,20 @@ def parse_leg(text: str) -> dict:
     return {"to": to.strip(), "planet": planet.strip().lower(), "done": False, "ticket": False, "tries": []}
 
 
+def spot_of(port: str, planet: str) -> tuple[float, float]:
+    """Where to walk for a port: its door if it's a building, else its ticket terminal (travel_ports.json)."""
+    ports = json.loads((ROOT / "jedai" / "data" / "travel_ports.json").read_text()).get(planet, {})
+    p = ports.get(port) or {}
+    at = (p.get("entrance") if p.get("indoor") else None) or p.get("terminal")
+    if not at:
+        raise SystemExit(f"no recorded spot for {port!r} on {planet}: {sorted(n for n, q in ports.items() if q.get('terminal'))}")
+    return float(at[0]), float(at[1])
+
+
+def is_walk(leg: dict) -> bool:
+    return leg["to"].startswith(("walk:", "find:"))
+
+
 def read_result(out: str) -> dict:
     """What go.py said: {"ok", "line", "ticket"}. The last '[go] Result(...)' line counts."""
     lines = re.findall(r"^\[go\] (Result\(.*)$", out, re.M)
@@ -51,6 +69,11 @@ def go_command(leg: dict) -> list[str]:
     go = [sys.executable, str(ROOT / "scripts" / "go.py")]
     if leg["to"].startswith("badge_"):
         return [*go, "badge", leg["to"], "--planet", leg["planet"], "--walk"]
+    if leg["to"].startswith("walk:"):
+        x, z = spot_of(leg["to"][5:].strip(), leg["planet"])
+        return [*go, "goto", f"{x:g}", f"{z:g}", "--walk"]
+    if leg["to"].startswith("find:"):
+        return [*go, "find", leg["to"][5:].strip()]
     return [*go, "travel", leg["to"], "--to-planet", leg["planet"], "--walk"] + (["--have-ticket"] if leg["ticket"] else [])
 
 
@@ -105,6 +128,7 @@ def main(argv=None, go=run_go) -> int:
     ap.add_argument("--tries", type=int, default=3)
     ap.add_argument("--max-min", type=float, default=25.0, help="longest one try may take")
     ap.add_argument("--quiet-min", type=float, default=9.0, help="a try that prints nothing for this long is hanging")
+    ap.add_argument("--go-on", action="store_true", help="a walk that fails is written down and the next leg starts from there")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--dir", default=str(ROOT / "data" / "live" / "trips"))
     a = ap.parse_args(argv)
@@ -116,6 +140,8 @@ def main(argv=None, go=run_go) -> int:
         if not a.legs:
             raise SystemExit(f"no trip called {a.name} yet: give its legs")
         trip = {"name": a.name, "started": time.time(), "legs": [parse_leg(x) for x in a.legs]}
+        for leg in trip["legs"]:
+            go_command(leg)                             # (a port nobody knows is said now, not after nine legs)
     elif a.legs and [(x["to"], x["planet"]) for x in map(parse_leg, a.legs)] != \
             [(x["to"], x["planet"]) for x in trip["legs"]]:
         raise SystemExit(f"{a.name} exists with other legs: use another --name")
@@ -129,7 +155,7 @@ def main(argv=None, go=run_go) -> int:
     for i, leg in enumerate(trip["legs"], 1):
         tries = 0
         while not leg["done"] and not leg.get("skipped"):
-            if tries >= a.tries and leg["to"].startswith("badge_"):
+            if tries >= a.tries and (leg["to"].startswith("badge_") or (a.go_on and is_walk(leg))):
                 # one badge that won't come isn't worth the rest of the trip: the next leg starts from here
                 print(f"[trip] leg {i}: no {leg['to']} after {tries} tries, on to the next")
                 leg["skipped"] = True

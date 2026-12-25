@@ -23,6 +23,7 @@ import math
 import re
 import time
 
+from ...navigation.turning import turn_by
 from ..skill import Result
 from .datapad import norm, title_match
 from .find import FindNearest
@@ -260,9 +261,8 @@ class CloseIn(MissionNpc):
 
     def _turn_by(self, deg):
         """deg > 0 = to the right. Standing turn, timed; the caller looks again afterwards."""
-        rate = float(self.settings.nav.get("standing_turn_deg_s", 42.0))
-        self.runner.keys.tap("RIGHT" if deg * self._side > 0 else "LEFT", abs(deg) / rate)
-        self.sleep(0.3)
+        turn_by(self.runner.keys, deg * self._side, rate=float(self.settings.nav.get("standing_turn_deg_s", 42.0)),
+                facing=getattr(self.runner, "facing", None), sleep=self.sleep, settle_s=0.3)
 
     def _read(self, title):
         """(arrow, distance or None) for the waypoint's row, or None if the row isn't read."""

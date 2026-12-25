@@ -294,16 +294,20 @@ class RecoverFromDeath(Skill):
         c = self.settings.nav
         rec = getattr(self.runner, "rec", None)
         # a facing read from the screen, so the walk doesn't have to shuffle about to find it
-        compass, facing_fn = None, None
+        compass, facing_fn, tol = None, None, 30.0
+        radar = getattr(self.runner, "facing", None)
         try:
-            from ...navigation.compass import Compass
-            compass = Compass(self.runner, self.settings.planet, self.sleep)
-            here = self.runner.read_position()
-            if here is not None and compass.set(here):
-                facing_fn = compass.facing
+            if radar is not None and radar() is not None:
+                facing_fn, tol = radar, 6.0        # 25 Dec: the radar shows it, and better than the arrow
+            else:
+                from ...navigation.compass import Compass
+                compass = Compass(self.runner, self.settings.planet, self.sleep)
+                here = self.runner.read_position()
+                if here is not None and compass.set(here):
+                    facing_fn = compass.facing
         except Exception as e:
             print(f"[recover] compass not set: {e}")
-        follower = RouteFollower(self.runner.read_position, keys, facing_fn=facing_fn,
+        follower = RouteFollower(self.runner.read_position, keys, facing_fn=facing_fn, facing_tol_deg=tol,
                                  turn_rate_deg_s=float(c.get("standing_turn_deg_s", c.get("turn_rate_deg_s", 100.0))),   # turns are made standing
                                  right_turn_sign=int(c.get("right_turn_sign", -1)),
                                  should_stop=self.runner.should_stop, sleep=self.sleep, clock=self.clock,

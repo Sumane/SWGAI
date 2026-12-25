@@ -16,6 +16,7 @@ import time
 
 from ..data import load_terminals, load_travel_ports, load_world_points
 from ..control.keys import stop_file
+from ..navigation.turning import turn_by
 from .cards import next_steps
 from .skill import Result
 from .skills.datapad import title_match
@@ -146,7 +147,14 @@ class Chain:
         if not r.get("title") or "held_missions" not in self.registry.names():
             return None
         res = self.step("held_missions", "is the previous run's mission still held?")
-        held = (res.data or {}).get("missions", []) if res.ok else []
+        if not res.ok:
+            res = self.step("held_missions", f"that look failed ({res.reason}): once more")
+        if not res.ok:
+            # 25 Dec 02:59: the datapad didn't open (the client was dead), that was taken for "not held", and a
+            # mission already picked up was dropped. Not seen isn't gone: carry on with it, the panel will tell.
+            self.say(f"[chain] couldn't look whether {r['title']!r} is still held: taking it that it is")
+            return {"title": r["title"], "leg": r.get("leg", "pickup")}
+        held = (res.data or {}).get("missions", [])
         hit = next((h for h in held if title_match(h, r["title"])), None)
         if hit is None:
             self.say(f"[chain] {r['title']!r} is no longer held: starting fresh")
@@ -238,8 +246,9 @@ class Chain:
             if res.ok:
                 return res
             try:
-                rate = float(self.settings.nav.get("standing_turn_deg_s", 42))
-                self.registry.get("clean_waypoints").runner.keys.tap("RIGHT", 90.0 / rate)
+                run = self.registry.get("clean_waypoints").runner
+                turn_by(run.keys, 90.0, rate=float(self.settings.nav.get("standing_turn_deg_s", 42)),
+                        facing=getattr(run, "facing", None), sleep=time.sleep)
             except Exception as e:
                 self.say(f"[chain] couldn't turn for another try: {e}")
         # 24 Dec: one or two rows of his own that won't go aren't worth a run: he knows where they point

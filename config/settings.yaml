@@ -161,6 +161,7 @@ navigation:
   hop_settle_max_s: 0.9         #   ... at most this long (the HUD runs behind)
   hop_back_s: 0.35              # after a bump: a short step back (the old 0.7 s from the 4th bump at one spot)
   hop_look_m: 14                # look this far along the route for the furthest point in a straight line
+  known_gap_m: 25               # 25 Dec: a way he knows but for this many metres counts as known, if it beats the one he knows all of
   hop_try_twice: true           # 25 Dec: a hop of 1 m that did nothing is pushed again, hop_again_s longer, before it is
   hop_again_s: 0.35             #   written down as a bump (after a turn 31% of them hadn't got going yet; 2 m: 9%)
   frozen_s: 12                  # 25 Dec: the same picture to the pixel for this long = the client has crashed

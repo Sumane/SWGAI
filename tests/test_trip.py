@@ -267,3 +267,20 @@ def test_a_try_that_hangs_is_stopped_and_says_where(tmp_path):
     talk = "import time\nfor i in range(8):\n    print(i, flush=True); time.sleep(0.4)\nprint('bye')\n"
     out = T.run_go(leg, tmp_path / "b.log", 50, quiet_s=1.5, cmd=[sys.executable, "-c", talk], every_s=0.2)
     assert out.rstrip().endswith("bye")
+
+
+def test_walks_inside_the_city_and_a_failed_one_doesnt_end_the_benchmark(tmp_path):
+    """CAPABILITIES P4: 20 legs in Theed. One that fails is written down; the next starts from where he is."""
+    leg = T.parse_leg("walk:Theed Shuttle B@naboo")
+    cmd = T.go_command(leg)
+    assert cmd[2] == "goto" and [float(v) for v in cmd[3:5]] == [-4991.0, 4072.0] and "--walk" in cmd
+    assert T.go_command(T.parse_leg("walk:Theed Spaceport@naboo"))[3:5] == ["-4853", "4169"]         # indoor: its door
+    assert T.go_command(T.parse_leg("find:bank@naboo"))[2:] == ["find", "bank"]
+    with pytest.raises(SystemExit):
+        T.go_command(T.parse_leg("walk:Nowhere@naboo"))
+    bad, seen = "[go] Result(status='stuck', reason='no_progress', data={})\n", []
+    legs = ["walk:Theed Shuttle B@naboo", "find:bank@naboo", "walk:Theed Shuttle C@naboo"]
+    assert T.main(["--name", "b", "--dir", str(tmp_path), "--tries", "1", "--go-on", *legs], go=fake([OK, bad, OK], seen)) == 0
+    assert [s[0] + "@naboo" for s in seen] == legs
+    trip = json.loads((tmp_path / "b.json").read_text())
+    assert [x["done"] for x in trip["legs"]] == [True, False, True] and trip["legs"][1]["skipped"]
