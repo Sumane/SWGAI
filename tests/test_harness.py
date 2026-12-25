@@ -2960,3 +2960,32 @@ def test_travel_waits_when_he_is_surely_in_reach_of_the_shuttle():
         t._board_once, t._raw_pos = once, lambda: (0.0, 0.0)
         assert t._board((0.0, 0.0), {}, 1e9, on_too_far=lambda: walked.append(n[0]), patience=patience)[1] is None
         assert walked == [tries_before_walking]
+
+
+def test_a_terminal_behind_a_wall_is_reached_by_the_map(tmp_path, monkeypatch):
+    """25 Dec, deliver_14, Kaadara: the mission terminal 21 m off behind a brick wall, measured to half a metre, and he
+    pushed straight at the wall for 11 minutes."""
+    skill, world = _find_rig(tmp_path, monkeypatch, start=(5256, 6699), thing=(5240, 6712))
+    tried = []
+    skill._walk = lambda pts, why: tried.append(pts) or ("stuck", {"pos": (world.x, world.z)})
+    skill._look = lambda *a, **k: None
+    skill._anomaly = lambda *a, **k: None
+    skill.anomalies = []
+    res = skill.run(WorldState(":memory:"), what="mission")
+    assert not res.ok and res.reason == "not_reached" and len(tried) == 1
+    x, z, fit = res.data["estimate"]
+    assert math.hypot(x - 5240, z - 6712) < 4 and fit < 1.5
+
+    chain, calls, s = _chain_rig(tmp_path, pos=(5256, 6699))
+    from jedai.harness.skill import Result as R
+    answers = [R("ok", "waypoint", {"waypoint": {"name": "Kaadara (Terminal)", "dist": 63}}), res, R("ok", "in_reach")]
+
+    class Find(Skill):
+        name = "find_nearest"
+        def run(self, state, **a):
+            calls.append(("find_nearest", a))
+            return answers.pop(0)
+    chain.registry.register(Find())
+    assert chain.find("mission").ok
+    names = [c[0] for c in calls if c[0] in ("find_nearest", "follow_waypoint", "navigate_to")]
+    assert names == ["find_nearest", "follow_waypoint", "find_nearest", "navigate_to", "find_nearest"]

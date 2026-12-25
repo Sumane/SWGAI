@@ -247,7 +247,8 @@ class FindNearest(TravelTo):
                 continue
             est = places.locate(readings)
             print(f"[find] {got[0]} worked out at ({est[0]:.1f}, {est[1]:.1f}), fit {est[2]:.1f} m, from {len(readings)} readings")
-            self._walk([(est[0], est[1])], f"{what} at ({est[0]:.0f}, {est[1]:.0f})")
+            how = self._walk([(est[0], est[1])], f"{what} at ({est[0]:.0f}, {est[1]:.0f})")
+            how = how[0] if isinstance(how, tuple) else how
             pos, g = self._reading(info, f"after_walk{attempt}", readings)
             if g is None:
                 # 25 Dec: 3 m from the mission terminal, the bar's "(3m)" read as "(&m)" twice over the pink
@@ -265,6 +266,10 @@ class FindNearest(TravelTo):
             got = g
             data.update(dist=g[1], pos=pos)
             if g[1] <= use_range:
+                break
+            if how in ("stuck", "timeout") and est[2] <= 1.5:
+                # 25 Dec, Kaadara: the terminal was 21 m off behind a brick wall. He knew where to half a metre and pushed
+                # against that wall 6 times, 11 minutes long. This walk goes straight; D* goes round (chain._beside).
                 break
         data.update(readings=readings, estimate=est)
         self._dir().mkdir(parents=True, exist_ok=True)

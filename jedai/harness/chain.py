@@ -529,7 +529,7 @@ class Chain:
             self.runner_chat("/find clear")
             res = self.go_to(place["x"], place["z"], f"route_{what}", stop=4.0)
             if res.ok:
-                res = self.step("find_nearest", f"closest {what}, at the place we know", what=what, near=True)
+                res = self._beside(what, self.step("find_nearest", f"closest {what}, at the place we know", what=what, near=True))
                 if res.ok:
                     pick.end(True)
                     return res
@@ -573,7 +573,7 @@ class Chain:
             return Result("failed", "none_found", data)
         if not res.ok:
             return res
-        res = self.step("find_nearest", f"closest {what}, now we're beside it", what=what, near=True)
+        res = self._beside(what, self.step("find_nearest", f"closest {what}, now we're beside it", what=what, near=True))
         if not res.ok and wp is not None:
             # nothing to target where /find pointed: remember the spot so it can be reviewed
             duds = self.state.get("find_duds", []) or []
@@ -581,6 +581,18 @@ class Chain:
             self.state.set("find_duds", duds[-50:])
             self.say(f"[chain] /find's waypoint for {what} had nothing to target ({res.reason}): logged as a dud")
         return res
+
+    def _beside(self, what: str, res: Result) -> Result:
+        """He sees it and has measured where it is, but something stands between them: D* there, then the last look again."""
+        est = (res.data or {}).get("estimate")
+        if res.ok or res.reason != "not_reached" or not est or est[2] > 1.5 or "navigate_to" not in self.registry.names():
+            return res
+        self.say(f"[chain] the {what} is at ({est[0]:.0f}, {est[1]:.0f}) by his own measuring, something is in the way: D* round it")
+        got = self.go_to(est[0], est[1], f"route_{what}", stop=4.0)
+        if not got.ok:
+            return res
+        self.clean_waypoints(f"delete the route_{what} waypoint")
+        return self.step("find_nearest", f"closest {what}, from the other side", what=what, near=True)
 
     def talk(self, what: str, say=()) -> Result:
         """Go to the closest <what> (junk, trainer_artisan ...) and talk: see what he offers, or give these answers."""
