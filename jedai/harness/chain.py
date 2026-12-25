@@ -507,7 +507,7 @@ class Chain:
         # "waypoint_not_read" (16 Nov: 9 m from /find's waypoint, and single-digit distances don't
         # read): not the end if we know a place of this kind ourselves - handled below like "none_in_range"
         if not res.ok and res.reason not in ("none_in_range", "waypoint_not_read"):
-            return res
+            return self._beside(what, res)
         if not res.ok and res.reason == "waypoint_not_read":
             if (res.data or {}).get("nearest_known") is None:
                 return res

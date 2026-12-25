@@ -2989,3 +2989,20 @@ def test_a_terminal_behind_a_wall_is_reached_by_the_map(tmp_path, monkeypatch):
     assert chain.find("mission").ok
     names = [c[0] for c in calls if c[0] in ("find_nearest", "follow_waypoint", "navigate_to")]
     assert names == ["find_nearest", "follow_waypoint", "find_nearest", "navigate_to", "find_nearest"]
+
+
+def test_a_terminal_behind_a_wall_right_from_the_start(tmp_path):
+    """25 Dec, deliver_16: he began 21 m from it, so there was no walk to /find's waypoint and the first look was the last."""
+    chain, calls, s = _chain_rig(tmp_path, pos=(5029, 6686))
+    from jedai.harness.skill import Result as R
+    answers = [R("failed", "not_reached", {"estimate": (5014.1, 6670.8, 0.3)}), R("ok", "in_reach")]
+
+    class Find(Skill):
+        name = "find_nearest"
+        def run(self, state, **a):
+            calls.append(("find_nearest", a))
+            return answers.pop(0)
+    chain.registry.register(Find())
+    assert chain.find("mission").ok
+    names = [c[0] for c in calls if c[0] in ("find_nearest", "navigate_to")]
+    assert names == ["find_nearest", "navigate_to", "find_nearest"]
