@@ -105,9 +105,32 @@ class MissionNpc(FindNearest):
             self._turn(deg)
 
     _NOT_NAMES = {"target", "spatial", "combat", "planet", "quest", "auction", "system", "message",
-                  "business", "access", "fees", "show", "help"}
+                  "business", "access", "fees", "show", "help", "sign"}
+    _BROWSER = ("combat", "social", "mood", "macro", "other", "command", "browser")      # the Command Browser's tabs
+
+    @classmethod
+    def _browser_words(cls, tags):
+        return {n for n, _ in tags if difflib.get_close_matches(n, cls._BROWSER, 1, 0.75)}
 
     def _name_tags(self):
+        """The people's names in view. 25 Dec (deliver_21): the Command Browser stood open over the lower half of the
+        picture; its tabs were tried as people ("/tar macro") and he clicked about in it. Three of its words = it is
+        open: ESC shuts it. Its words are nobody's name."""
+        tags = self._read_tags()
+        words = self._browser_words(tags)
+        if len(words) < 3:
+            return tags
+        if hasattr(self.runner.keys, "press"):
+            print("[mission] the Command Browser is open over the game: closing it (ESC)")
+            self.runner.keys.press("ESC")
+            self.sleep(0.5)
+            tags = self._read_tags()
+            words = self._browser_words(tags)
+            if len(words) >= 3:
+                print("[mission] the Command Browser doesn't close")
+        return [t for t in tags if t[0] not in words] if len(words) >= 3 else tags
+
+    def _read_tags(self):
         """Text over the people in view: [(name, (x, y) of the tag's middle-bottom)], nearest the middle first."""
         frame = self.runner.screen.grab()
         h, w = frame.shape[:2]
@@ -141,7 +164,8 @@ class MissionNpc(FindNearest):
             return got
         return None
 
-    def run(self, state, title: str = "", reach_m: float = 20.0, tries: int = 6, leg: str | None = None, **_) -> Result:
+    def run(self, state, title: str = "", reach_m: float = 20.0, tries: int = 6, leg: str | None = None,
+            first: bool = False, **_) -> Result:
         # reach_m 8 -> 20 (17 Nov): /follow walks us up to whoever we target, so they only have
         # to be targetable, not already in talking range
         if self._ocr() is None:
@@ -150,6 +174,7 @@ class MissionNpc(FindNearest):
         keys = self.runner.keys
         keys.release_all()
         d0 = self.panel_dist(title)
+        p0 = self._where()                                   # where he stood when he read that
         mark = self.runner.chat_mark() if hasattr(self.runner, "chat_mark") else None
         data = {"title": title, "waypoint_before": d0, "targets": []}
         self._face(title)
@@ -162,24 +187,51 @@ class MissionNpc(FindNearest):
         near = d0 + 6 if self.panel_exact and isinstance(d0, int) and d0 + 6 < reach_m else None
         data["tags"], tried, talked, others = [], set(), {}, False
 
+        def known(name):
+            """One person, however the bar's name reads this time ("igouby smisu", "igpuby smisu")."""
+            return next(iter(difflib.get_close_matches(name, talked, 1, 0.75)), name)
+
+        def behind_something(got):
+            """25 Dec (deliver_21): she stood on the waypoint, 3 m off, behind a planter; the talk did nothing, without a
+            word from the game, and he went on for two minutes. D* round to her spot did it at once. So on the first
+            go, two talks for nothing with who stands on the waypoint are enough: the chain walks him round."""
+            return first and isinstance(d0, int) and self.panel_exact and got[1] <= self.TALK_M and abs(got[1] - d0) <= 1 \
+                and talked.get(known(got[0]), 0) >= 2
+
+        def give_up(got):
+            print(f"[mission] {got[0]} stands on the waypoint and doesn't answer: something is between us")
+            return Result("failed", "npc_not_talked", {**data, "behind_something": True, "anomalies": self.anomalies})
+
         def talk(got, label):
             """Walk up to who is targeted and talk; a Result when he was our man."""
             # Marc, 16 Nov: it had the right NPC targeted at 6 m and the talk did nothing: too far.
             # "/follow" walks us up to the target as close as the game allows; then talk. Give
             # it a few seconds, and a second go at the talk if the first came too early.
-            keys.chat("/follow")
-            data["followed_to"] = self._follow_in(f"{label}_follow", got[1])
-            out = {"result": None}
+            # 25 Dec (deliver_21): he stood 5 m from her, "/follow" ran him round a corner, 6, 8, 35 m away, and the
+            # game said "too far away to 'Converse'". Within talking range: talk first, follow only if that did nothing.
+            # And when following takes him away from her, stop: the chain walks him back with D*.
+            out, away, follow = {"result": None}, False, got[1] > self.TALK_M
             for _go in range(2):
+                if follow or _go == 1 and "followed_to" not in data:
+                    keys.chat("/follow")
+                    data["followed_to"] = now = self._follow_in(f"{label}_follow", got[1])
+                    follow = False
+                    if now > max(self.TALK_M, got[1] + 1):
+                        away = True
+                        break
                 ui_action(keys, "defaultAction")
                 self.sleep(2.5)
-                talked[got[0]] = talked.get(got[0], 0) + 1
-                out = self._outcome(title, d0, mark, leg)
+                who = known(got[0])
+                talked[who] = talked.get(who, 0) + 1
+                out = self._outcome(title, d0, mark, leg, p0)
                 if out["result"]:
                     break
                 self.sleep(2.0)
             keys.chat("/stopFollow")
             data.update(out, talked_to=got[0])
+            if away:
+                print(f"[mission] following {got[0]} led him away ({got[1]} -> {data['followed_to']} m): stopped")
+                return Result("failed", "npc_not_talked", {**data, "led_away": True, "anomalies": self.anomalies})
             if not out["result"]:
                 print(f"[mission] {got[0]}: not our man" + (f" (left out: {out['old_line']!r})" if out.get("old_line") else ""))
                 return None
@@ -193,6 +245,8 @@ class MissionNpc(FindNearest):
             done = talk(got, "tab")
             if done is not None:
                 return done
+            if behind_something(got):
+                return give_up(got)
         for look in range(12 if near is not None else 6):
             wide = near is None or look >= 6
             if look == 6:
@@ -224,14 +278,24 @@ class MissionNpc(FindNearest):
                 if not wide and got[1] > near:
                     others = True
                     continue
-                if talked.get(got[0], 0) >= 2:               # said nothing about our mission, twice: not him
+                if talked.get(known(got[0]), 0) >= 2:               # said nothing about our mission, twice: not him
                     continue
                 done = talk(got, f"npc{i}")
                 if done is not None:
                     return done
+                if behind_something(got):
+                    return give_up(got)
         self._look("npc_not_talked")
         self._anomaly("npc_not_talked", **data)
         return Result("failed", "npc_not_talked", {**data, "anomalies": self.anomalies})
+
+    TALK_M = 5                      # as near as this he can be talked to without walking up (4 m worked)
+
+    def _where(self):
+        try:
+            return self.runner.read_position()
+        except Exception:                                    # (not read: then nothing is known of how far he moved)
+            return None
 
     TABS = 12                       # how many people TAB goes through at most
 
@@ -273,10 +337,12 @@ class MissionNpc(FindNearest):
                 continue
             if got[1] <= 2 or (t >= 3.0 and got[1] >= last):
                 return got[1]
+            if got[1] > max(self.TALK_M, start_m + 1):       # away from him, not towards him
+                return got[1]
             last = got[1]
         return last
 
-    def _outcome(self, title, d0, mark, leg=None):
+    def _outcome(self, title, d0, mark, leg=None, p0=None):
         lines = [ln.lower() for ln in (self.runner.chat_since(mark) if mark is not None else [])]
         done = next((ln for ln in lines if "mission complete" in ln), None)
         # 25 Dec, the first delivery: "comp... yout ... eda 0f 84 has weem placer vour bank account"
@@ -289,15 +355,19 @@ class MissionNpc(FindNearest):
         said = next((ln for ln in lines if re.search(r"\bsays\b", ln)), None)
         again = next((ln for ln in lines if "still here" in ln or "deliver that" in ln), None)
         d1 = self.panel_dist(title, reads=3)
+        # 25 Dec (deliver_21): "picked up, waypoint now 32 m": the waypoint stood still, HE had moved 35 m. Walking
+        # changes the distance by what he walked at most; only more than that is the waypoint jumping.
+        p1 = self._where() if p0 is not None else None
+        slack = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) + 10.0 if p1 is not None else 0.0
         out = {"chat": lines[-4:], "waypoint_after": d1, "result": None}
         # 25 Dec (deliver_19): "completed, 57 cr" at the PICKUP, for a mission that pays 56: the line of the
         # delivery before was still in the chat window, read a little differently, so it counted as new.
         # The panel can't be old: a finished mission's waypoint goes, a picked-up one's jumps. While it
         # stands where it stood, read off the pixels, no line in the chat makes it done or picked up.
-        if (done or said) and self._stands(d0, d1):
+        if (done or said) and self._stands(d0, d1, slack):
             self.sleep(2.0)                                  # (the panel may be a moment behind the chat)
             d1 = out["waypoint_after"] = self.panel_dist(title, reads=3)
-            if self._stands(d0, d1):
+            if self._stands(d0, d1, slack):
                 out["old_line"], done, said = done or said, None, None
         if done and leg == "pickup":                         # nothing is ever finished at the pickup
             out["old_line"], done = done, None
@@ -306,9 +376,10 @@ class MissionNpc(FindNearest):
             out.update(result="completed", reward=int(m.group(1).replace(",", "")) if m else None)
         elif again:
             out["result"] = "picked_up"            # "why are you still here? go deliver that item"
-        elif isinstance(d0, int) and isinstance(d1, int) and abs(d1 - d0) > 50:
+        elif isinstance(d0, int) and isinstance(d1, int) and abs(d1 - d0) > max(50, slack):
             out["result"] = "picked_up"            # the waypoint moved to the destination
-        elif isinstance(d1, int) and d1 >= 30 and not (isinstance(d0, int) and d0 >= 30):
+        elif isinstance(d1, int) and d1 >= 30 and not (isinstance(d0, int) and d0 >= 30) \
+                and d1 > (d0 if isinstance(d0, int) else 20) + slack:
             out["result"] = "picked_up"            # we're beside him and his waypoint is 30+ m off: it moved
         elif said and d1 == "gone":
             out["result"] = "completed"
@@ -317,10 +388,10 @@ class MissionNpc(FindNearest):
         return out
 
 
-    def _stands(self, d0, d1) -> bool:
+    def _stands(self, d0, d1, slack=0.0) -> bool:
         """The mission's waypoint is still where it was before the talk (read digit by digit, not guessed)."""
         return bool(self.panel_exact and isinstance(d1, int)
-                    and (d1 < 30 or (isinstance(d0, int) and d0 >= 30 and abs(d1 - d0) <= 50)))
+                    and (d1 < 30 or (isinstance(d0, int) and abs(d1 - d0) <= slack) or (isinstance(d0, int) and d0 >= 30 and abs(d1 - d0) <= 50)))
 
 
 class CloseIn(MissionNpc):

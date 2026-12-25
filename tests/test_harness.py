@@ -2325,7 +2325,7 @@ def test_mission_npc_reads_pickup_and_completion(tmp_path, monkeypatch):
     skill._target = lambda label="target": bar[world.typed[-1].split()[-1]] if world.typed[-1].startswith("/tar") else None
     res = skill.run(WorldState(":memory:"), title="Important Policy Speech")
     assert res.ok and res.reason == "picked_up" and res.data["waypoint_after"] == 10152
-    assert world.typed[:4] == ["/tar koha", "/tar vosti", "/follow", "/ui action defaultAction"]      # koha is 31 m off: not him
+    assert world.typed[:4] == ["/tar koha", "/tar vosti", "/ui action defaultAction", "/stopFollow"]      # koha is 31 m off: not him; vosti 2 m: no walk
     shown["chat"] = ["mission complete! your reward of 1,096 has been placed in your bank account."]
     shown["wps"] = []
     def chat2(t):

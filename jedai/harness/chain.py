@@ -700,8 +700,15 @@ class Chain:
             # pickup done, destination not yet: the next run resumes from there
             self.state.set("mission_resume", {"title": title, "leg": "destination"})
             res = self._mission_leg(title, mission, "destination", walk_limit_m)
+        if res.ok and res.reason == "picked_up":
+            # 25 Dec (deliver_21): the first pickup hadn't been one, this was it. He holds the goods now and the
+            # waypoint shows the way: that's no failed delivery, on to the destination (once).
+            self.say("[chain] that was the pickup, not the destination: on to the destination")
+            res = self._mission_leg(title, mission, "destination", walk_limit_m)
         if res.ok and res.reason == "completed":
-            if (res.data or {}).get("reward") is None and mission.get("payment"):
+            # The game pays what the terminal listed. 25 Dec (deliver_21): listed 55, paid 55, read off the chat as 50.
+            if mission.get("payment") and ((res.data or {}).get("reward") is None
+                                           or resume is None and res.data["reward"] != mission["payment"]):
                 res = Result(res.status, res.reason, {**(res.data or {}), "reward": mission["payment"], "reward_from": "terminal"})
             self.say(f"[chain] mission complete: {title!r}, reward {(res.data or {}).get('reward')} cr")
             self.state.set("missions_done", int(self.state.get("missions_done", 0) or 0) + 1)
@@ -878,7 +885,7 @@ class Chain:
             if res.reason not in ("blocked", "too_far") or attempt:
                 return res
             self._then("close_in", res.reason, "follow_waypoint")
-        res = self.step("mission_npc", f"talk to the {leg} NPC", title=title, leg=leg)
+        res = self.step("mission_npc", f"talk to the {leg} NPC", title=title, leg=leg, first=target is not None)
         if res.ok or res.reason != "npc_not_talked" or target is None:
             return res
         # 17 Nov (Marc): "something is blocking us from following or reaching the target: revert

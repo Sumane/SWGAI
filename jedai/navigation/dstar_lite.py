@@ -167,6 +167,8 @@ class DStarLite:
         # 25 Dec (Marc: "not happy about how we are applying weights to each cell"): a StepPrice prices every step
         # from how likely it is to fail, measured on his own walks. None = the hand-set numbers above.
         self.steps = None
+        self._bumped: set = set()       # cells that failed on this walk
+        self.pocket: set = set()        # cells of a room he has bumped about in on this walk (StepPrice.pocket_m)
 
 
     # ------------------------------------------------------------------
@@ -187,6 +189,15 @@ class DStarLite:
                        world_to_cell(wz, self.resolution))
         self._last_start = self._start
         self._start_in_hole = self._endpoint_in_hole(self._start)
+
+    def new_walk(self):
+        """The room he bumped about in on the last walk is no reason to pay more on this one."""
+        old, self.pocket = self.pocket, set()
+        self._bumped.clear()
+        if old and self._goal is not None and self._start is not None:
+            for c in {(x + i, z + j) for x, z in old for i in (-1, 0, 1) for j in (-1, 0, 1)}:
+                self._update_around(c, r=0)
+            self._dirty = True
 
     def initialise(self):
         """
@@ -466,6 +477,8 @@ class DStarLite:
                 cost += e["twin_wall"]
         if self.known_way and not walked and b not in self.known_gap:
             cost *= max(1.0, e["known_factor"])
+        if not walked and b in self.pocket:
+            cost += self.steps.pocket_m
         return cost * math.sqrt(2) if a[0] != b[0] and a[1] != b[1] else cost
 
     def _next_to_failed(self, node) -> bool:
@@ -764,6 +777,15 @@ class DStarLite:
                 if abs(c[0] - node[0]) <= 24 and abs(c[1] - node[1]) <= 24:
                     self.steps.forget(c, 3)
                     self._update_around(c, r=3)
+        if far and self.steps.pocket_m:
+            # (this walk's bumps only: after four deliveries in one town there are bumps on every side of everything)
+            (self._bumped.add if ev.failed(node) else self._bumped.discard)(node)
+            new = ev.pocket(node, self._bumped, self.steps.pocket_bumps, self.steps.pocket_sides)
+            if new and self._goal not in new:                # (where he wants to go is in there: then it's no detour)
+                new -= self.pocket
+                self.pocket |= new
+                for c in {(x + i, z + j) for x, z in new for i in (-1, 0, 1) for j in (-1, 0, 1)}:
+                    self._update_around(c, r=0)      # (a step INTO a dearer cell is dearer: its neighbours too)
         while ev.line_new:
             c = ev.line_new.pop()
             self.steps.forget(c, 0)

@@ -144,3 +144,47 @@ def test_ground_walked_before_there_were_step_records_is_known_ground(tmp_path):
     ev.db.mark_clear("naboo", 3.5, 0.5, 1)
     p = _planner(tmp_path, ev, (0.5, 0.5), (9.5, 0.5))
     assert p._edge_cost((2, 0), (3, 0)) <= 1.5 < p._edge_cost((4, 0), (5, 0))
+
+
+def test_a_room_he_has_bumped_about_in_gets_dearer_and_he_leaves(tmp_path):
+    """25 Dec, deliver_21: nine minutes in Kaadara's cantina, one untried spot after the other, the door behind him."""
+    bumps = [(6, 10, 7, 10), (6, 14, 7, 15), (0, 16, 0, 17), (-6, 14, -7, 15), (-6, 10, -7, 10), (6, 5, 7, 5), (3, 16, 3, 17)]
+    left = {}
+    for m in (0.0, 25.0):
+        (tmp_path / str(m)).mkdir()
+        ev = _ev(tmp_path / str(m))
+        for z in range(-20, 12):
+            ev.add_pass((0, z), (0, z + 1))                 # the way he came in
+        p = _planner(tmp_path, ev, (0, 12), (0, 60), pocket_m=m)
+        for x0, z0, x1, z1 in bumps:
+            ev.add_fail((x0, z0), (x1, z1))
+            p.evidence_changed((x1, z1))
+        left[m] = [(math.floor(x), math.floor(z)) for x, z in p.get_planned_path(max_steps=400)]
+        assert math.dist(left[m][-1], (0, 60)) < 2                      # never shut in: a price, not a wall
+        assert bool(p.pocket) == bool(m)
+        inside = p._edge_cost((3, 12), (4, 12)) - (StepPrice(change={"pocket_m": 0.0}).price(ev, (3, 12), (4, 12)))
+        assert m <= inside + 1e-6 <= m + 1 and p._edge_cost((0, 5), (0, 6)) < 2.0      # walked ground costs what it did
+    # the same prices a planner made afresh would have (nothing forgotten on the edge of the room)
+    want = p.cost_to_goal((0, 12))
+    q = _planner(tmp_path, ev, (0, 12), (0, 60), pocket_m=25.0)
+    q.pocket = set(p.pocket)
+    q.initialise()
+    assert q.cost_to_goal((0, 12)) == pytest.approx(want)
+    q.new_walk()
+    r = _planner(tmp_path, ev, (0, 12), (0, 60), pocket_m=25.0)
+    assert not q.pocket and q.cost_to_goal((0, 12)) == pytest.approx(r.cost_to_goal((0, 12)))
+
+
+def test_bumps_on_one_side_or_from_another_walk_make_no_room(tmp_path):
+    ev = _ev(tmp_path)
+    p = _planner(tmp_path, ev, (0, 0), (0, 60), pocket_m=25.0)
+    for x in range(-12, 13, 3):
+        ev.add_fail((x, 4), (x, 5))
+        p.evidence_changed((x, 5))
+        p.set_start(x, 4)
+    walls = len(p.pocket)
+    p = _planner(tmp_path, ev, (0, 0), (0, 60), pocket_m=25.0)
+    ev.add_fail((0, -4), (0, -5))
+    p.evidence_changed((0, -5))
+    assert not p.pocket                                       # one bump on this walk, whatever he knew before
+    assert MoveEvidence.pocket((0, 5), [(x, 5) for x in range(-12, 13, 3)], 6, 4) == set() and walls < 400

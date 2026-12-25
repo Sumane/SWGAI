@@ -2662,6 +2662,8 @@ class NavigationRunner:
         lost_timer, panel_t = None, time.time()       # (panel_t: when the panel's distance was last read)
         lost_runs = 0                 # re-aligns in a row with no distance read in between
         self._run_track, self._crumbs = self._since_last_walk(), []
+        if hasattr(self.planner, "new_walk"):
+            self.planner.new_walk()
         worse_ticks, look_t = 0, 0.0
 
         while True:

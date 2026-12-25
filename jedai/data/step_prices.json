@@ -46,6 +46,7 @@
   "wall": 0.25
  },
  "place": 0.5,
+ "pocket_m": 25.0,
  "from": {
   "steps": 9551,
   "failed": 662,

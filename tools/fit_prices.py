@@ -183,7 +183,7 @@ def main():
         FILE.write_text(json.dumps({"features": FEATURES, "intercept": round(float(w[0]), 4),
                                     "weights": [round(float(v), 4) for v in w[1:]], "fail_cost_m": a.fail_cost_m, "z_max": 5.0,
                                     "twice": round(twice, 2),
-                                    "eyes": old.get("eyes", {}), "place": old.get("place", 0.0),
+                                    "eyes": old.get("eyes", {}), "place": old.get("place", 0.0), "pocket_m": old.get("pocket_m", 0.0),
                                     "from": {"steps": len(y), "failed": int(y.sum()), "walks": len(set(runs)), "since": a.since,
                                              "made": time.strftime("%Y-%m-%d")}}, indent=1) + "\n")
         print(f"saved {FILE}")

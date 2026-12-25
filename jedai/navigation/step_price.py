@@ -108,6 +108,10 @@ class StepPrice:
         # tried the walls one gap after the other, each a fair bet by itself, with the door he had come in by behind him.
         self.place = float(d.get("place", 0.0))
         self.closed = float(d.get("closed", 0.0))        # and more so when those bumps lie all round (MoveEvidence.enclosed)
+        # A pocket (25 Dec, deliver_21: nine minutes in Kaadara's cantina): this many cells bumped into round here on this walk, in
+        # this many of the eight directions, and he is IN something. Every cell in there he hasn't walked costs pocket_m more.
+        self.pocket_m = float(d.get("pocket_m", 0.0))
+        self.pocket_bumps, self.pocket_sides = int(d.get("pocket_bumps", 6)), int(d.get("pocket_sides", 4))
         self.soft = float(d.get("soft", 0.0))            # from here (log-odds) the price rises ever more slowly (0 = straight to the top)
         self.z_max = float(d.get("z_max", 5.0))          # the surest wall: p = 0.993, 3500 m
         # what his eyes add on ground he has never stood on (docs/STEP_PRICES.md: 1,444 steps on Corellia). Ground seen

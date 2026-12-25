@@ -214,6 +214,34 @@ class MoveEvidence:
                 if (i or j) and self._today.get((q[0] + i, q[1] + j))}
         return min(1.0, max(0.0, (len(seen) - 2.0) / 4.0))
 
+    @staticmethod
+    def pocket(node, bumped, bumps: int, sides: int) -> set:
+        """The room he is in, as far as his bumps on this walk (bumped) tell: every cell inside the outline of those within about 20 m and
+        3 m round it. Empty while they are few, or all on one side (a wall he follows, a house he passes)."""
+        P = [c for c in bumped if abs(c[0] - node[0]) <= 22 and abs(c[1] - node[1]) <= 22]
+        if len(P) < bumps or len({int(round(math.atan2(z - node[1], x - node[0]) / (math.pi / 4))) % 8
+                                  for x, z in P if (x, z) != node}) < sides:
+            return set()
+        P = sorted(set(P))
+
+        def half(pts):
+            h = []
+            for p in pts:
+                while len(h) >= 2 and (h[-1][0] - h[-2][0]) * (p[1] - h[-2][1]) - (h[-1][1] - h[-2][1]) * (p[0] - h[-2][0]) <= 0:
+                    h.pop()
+                h.append(p)
+            return h[:-1]
+        H = half(P) + half(P[::-1])
+        if len(H) < 3:
+            return set()
+        edges = []
+        for (x0, z0), (x1, z1) in zip(H, H[1:] + H[:1]):
+            d = math.hypot(x1 - x0, z1 - z0)
+            edges.append((-(z1 - z0) / d, (x1 - x0) / d, x0, z0))
+        xs, zs = [p[0] for p in P], [p[1] for p in P]
+        return {(x, z) for x in range(min(xs) - 3, max(xs) + 4) for z in range(min(zs) - 3, max(zs) + 4)
+                if all(nx * (x - x0) + nz * (z - z0) >= -3.0 for nx, nz, x0, z0 in edges)}
+
     def wide(self, node) -> int:
         """How many cells he has bumped into within about 12 m: some places are full of walls."""
         q = (node[0] // self.BUCKET, node[1] // self.BUCKET)
