@@ -33,6 +33,10 @@ def arrow_bearing(heading, arrow: str, right_turn_sign: int = -1):
     return math.atan2(heading[1], heading[0]) + right_turn_sign * math.radians(ARROW_DEG[arrow])
 
 
+class Exact(float):
+    """A direction measured in degrees (the panel's arrow laid over its shape, plus the radar's compass), not one of 8."""
+
+
 def _wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 
@@ -55,6 +59,7 @@ class TargetEstimator:
         # half-width of an arrow sector plus slack for heading noise and coord lag
         self.half_width = math.radians(22.5 + sector_margin_deg)
         self.sector_sigma = math.radians(sector_sigma_deg)
+        self.exact_sigma = math.radians(3.5)    # 25 Dec: 24 looks, 2.1 deg, and he turns between the two readings
         self.sign = right_turn_sign
         self.huber_k = 2.5        # residuals beyond 2.5 sigma count as outliers
         self.readings = []   # (x, z, d, bearing or None)
@@ -75,21 +80,25 @@ class TargetEstimator:
         What is known about the target from somewhere else, before this walk: "189 m to the E" of the mission
         terminal, or the distance on the panel at another spot. 25 Dec: a mission's waypoint has no coordinates,
         but the terminal says how far it is and which way, and the panel says how far from here: two circles and
-        a direction are a place.
+        a direction are a place. direction: "e", "ne", ... or an Exact angle (radians, from east to north).
         """
-        b = COMPASS_DEG.get(str(direction or "").lower())
-        self.readings.insert(self.sights, (float(x), float(z), float(dist), None if b is None else math.radians(b)))
+        if not isinstance(direction, Exact):
+            b = COMPASS_DEG.get(str(direction or "").lower())
+            direction = None if b is None else math.radians(b)
+        self.readings.insert(self.sights, (float(x), float(z), float(dist), direction))
         self.sights += 1
 
-    def add(self, pos, dist, arrow=None, heading=None) -> bool:
-        """Record a reading if we've moved far enough since the last one. Returns True if added."""
+    def add(self, pos, dist, arrow=None, heading=None, bearing: Exact | None = None) -> bool:
+        """Record a reading if we've moved far enough since the last one. Returns True if added.
+        bearing: the direction to the target as measured, if it was (else the arrow's sector is used)."""
         if pos is None or dist is None:
             return False
         if self.readings:
             lx, lz = self.readings[-1][:2]
             if math.hypot(pos[0] - lx, pos[1] - lz) < self.min_spacing:
                 return False
-        self.readings.append((pos[0], pos[1], float(dist), arrow_bearing(heading, arrow, self.sign)))
+        self.readings.append((pos[0], pos[1], float(dist), 
+                              bearing if bearing is not None else arrow_bearing(heading, arrow, self.sign)))
         if len(self.readings) > self.max_readings:
             # keep the first reading (widest baseline) and the most recent ones
             keep = max(1, self.sights)
@@ -130,13 +139,15 @@ class TargetEstimator:
             cost += r * r if abs(r) <= k else 2 * k * abs(r) - k * k
             if use_arrow and b is not None:
                 err = _wrap(math.atan2(dz, dx) - b)
-                excess = abs(err) - self.half_width
+                exact = isinstance(b, Exact)
+                excess = abs(err) - (0.0 if exact else self.half_width)
                 if excess > 0:                       # outside the sector the arrow showed
-                    sgn = 1.0 if err > 0 else -1.0
-                    r = excess * ws
-                    j1, j2 = sgn * -dz / rng ** 2 * ws, sgn * dx / rng ** 2 * ws
-                    a11 += j1 * j1; a12 += j1 * j2; a22 += j2 * j2; g1 += j1 * r; g2 += j2 * r
-                    cost += r * r
+                    sgn, ws_ = (1.0 if err > 0 else -1.0), (1.0 / self.exact_sigma if exact else ws)
+                    r = excess * ws_
+                    w = k / r if exact and r > k else 1.0
+                    j1, j2 = sgn * -dz / rng ** 2 * ws_, sgn * dx / rng ** 2 * ws_
+                    a11 += w * j1 * j1; a12 += w * j1 * j2; a22 += w * j2 * j2; g1 += w * j1 * r; g2 += w * j2 * r
+                    cost += r * r if w == 1.0 else 2 * k * r - k * k
         return a11, a12, a22, g1, g2, cost
 
     @staticmethod
@@ -184,7 +195,9 @@ class TargetEstimator:
         lx, lz, ld = self.readings[-1][:3]
         if len(self.readings) < (2 if self.sights and self.baseline() >= 30.0 else 3):
             self.estimate, self.rms = guess, None
-            self.sigma_m = ld * math.tan(self.half_width)
+            seen = next((r for r in reversed(self.readings) if r[3] is not None), self.readings[-1])
+            self.sigma_m = (max(1.5, 2.0 * seen[2] * math.tan(self.exact_sigma)) if isinstance(seen[3], Exact)
+                            else ld * math.tan(self.half_width))
             return guess
         # Multi-start around the latest position. A straight drive gives two
         # mirror-image answers either side of the line of travel, and a solver

@@ -8,6 +8,9 @@ HUD readers: turn a screenshot into game state using the YOLO models.
     for wp in hud.waypoints(frame):
         print(wp.name, wp.distance, wp.arrow)
 
+The digits and the arrow are read exactly where they can be (pixel_font.py, 25 Dec); the models below are for everything
+that isn't sure there, and for the names of the waypoints.
+
 Model cascade for waypoints:  group -> panel -> components (name | distance)
                                               -> arrow (from the panel crop)
 Model cascade for position:   minimap -> coordinate fields -> digits
@@ -16,12 +19,14 @@ Model cascade for position:   minimap -> coordinate fields -> digits
 from __future__ import annotations
 
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
 
 import cv2
 
+from .pixel_font import PixelHud, sector
 from .screen import safe_crop
 from .text import assemble_digits, parse_distance
 
@@ -95,7 +100,10 @@ def read_digits(model, crop, conf: float = 0.3) -> str | None:
 class CoordinateReader:
     """Reads the player's x/y/z from the minimap coordinate readout."""
 
+    pixels: PixelHud | None = None          # reads them exactly; None = the models only
+
     def __init__(self, minimap_model, coords_model, digit_model):
+        self.reads = Counter()
         self.m_minimap = minimap_model
         self.m_coords = coords_model
         self.m_digit = digit_model
@@ -110,6 +118,13 @@ class CoordinateReader:
 
     def read(self, frame):
         """Returns (x, y, z); any of them can be None. Ground plane is X/Z."""
+        got = self.pixels.coords(frame) if self.pixels is not None else None
+        self.reads["exact" if got is not None else "model"] += 1
+        if got is not None:
+            return got
+        return self.read_by_model(frame)
+
+    def read_by_model(self, frame):
         res_mm = _predict(self.m_minimap, frame, conf=0.4, verbose=False)
         if not res_mm or not res_mm[0].boxes:
             return None, None, None
@@ -164,12 +179,18 @@ class Waypoint:
     center: tuple[int, int]      # screen position of the panel
     arrow: str | None            # N, NE, E, SE, S, SW, W, NW (relative bearing)
     box: tuple[int, int, int, int] | None = None    # (x1, y1, x2, y2) of the row, frame coords
+    deg: float | None = None     # the arrow exactly: degrees clockwise from straight ahead, good to about 2
+    exact: bool = False          # the distance was read digit by digit off the pixels: it is what the panel says
 
 
 class WaypointReader:
     """Reads every waypoint row in the waypoint window."""
 
+    pixels: PixelHud | None = None
+    NAME_READS = 3                          # a name is read this often, then known by its pixels
+
     def __init__(self, group_model, panel_model, comp_model, arrow_model, digit_model, ocr):
+        self.reads, self._names = Counter(), []         # _names: [(mask, Counter of what the OCR made of it)]
         self.m_group = group_model
         self.m_panel = panel_model
         self.m_comp = comp_model
@@ -214,8 +235,50 @@ class WaypointReader:
             return None
         return self.m_arrow.names[int(results[0].boxes[0].cls[0])]
 
+    def _name_of(self, mask):
+        """The record of this name (made if it's new), or None."""
+        if mask is None:
+            return None
+        for m, said in self._names:
+            both = int((m & mask).sum())
+            if both >= 0.85 * int((m | mask).sum()):
+                return said
+        self._names = [*self._names[-15:], (mask, Counter())]
+        return self._names[-1][1]
+
     def waypoints(self, frame, should_stop: Callable[[], bool] = lambda: False
                   ) -> Iterator[Waypoint]:
+        """
+        Every row of the panel. Distance and arrow come off the pixels (exact); the name is read by the models the first
+        few times it is seen and then known by its look, so in a walk no model runs at all. Rows the pixels don't give
+        are read the old way.
+        """
+        rows = self.pixels.rows(frame) if self.pixels is not None else []
+        names = [self._name_of(self.pixels.name_mask(frame, w)) for w in rows]
+        old = []
+        if not rows or self.pixels.unsure or any(n is None or sum(n.values()) < self.NAME_READS for n in names):
+            old = list(self.waypoints_by_model(frame, should_stop))
+            self.reads["model"] += 1
+        else:
+            self.reads["exact"] += 1
+        for w, said in zip(rows, names):
+            near = [o for o in old if abs(o.center[1] - (w.top + 4)) <= 11 and (o.box is None or o.box[0] <= w.right)]
+            o = min(near, key=lambda o: abs(o.center[1] - (w.top + 4))) if near else None
+            if o is not None:
+                old.remove(o)
+                if said is not None and o.name and o.name != "unknown":
+                    said[o.name] += 1
+                if o.distance is not None and o.distance != w.distance:
+                    self.reads["misread"] += 1              # what the digit model would have said
+            name = said.most_common(1)[0][0] if said else (o.name if o is not None else "unknown")
+            box = o.box if o is not None else (w.right - 217, w.top - 8, w.right + 31, w.top + 17)
+            arrow = sector(w.deg) if w.deg is not None else (
+                o.arrow if o is not None else self.arrow_direction(safe_crop(frame, *box)))
+            yield Waypoint(name, w.distance, o.center if o is not None else ((box[0] + box[2]) // 2, w.top + 4), arrow,
+                           box=box, deg=w.deg, exact=True)
+        yield from old
+
+    def waypoints_by_model(self, frame, should_stop: Callable[[], bool] = lambda: False) -> Iterator[Waypoint]:
         res_g = _predict(self.m_group, frame, conf=0.4, verbose=False)
         if not res_g or not res_g[0].boxes:
             return
@@ -264,8 +327,15 @@ class HudReader:
 
     @classmethod
     def from_settings(cls, settings):
-        return cls(CoordinateReader.from_settings(settings),
-                   WaypointReader.from_settings(settings))
+        hud = cls(CoordinateReader.from_settings(settings),
+                  WaypointReader.from_settings(settings))
+        if (settings.raw.get("perception") or {}).get("pixel_font", True):
+            hud.coords.pixels = hud.waypoint_reader.pixels = PixelHud()
+        return hud
+
+    def reads(self) -> dict:
+        """How often the pixels were enough, and how often the models had to help: {"coords": {...}, "panel": {...}}."""
+        return {"coords": dict(getattr(self.coords, "reads", {})), "panel": dict(getattr(self.waypoint_reader, "reads", {}))}
 
     def read_coords(self, frame):
         return self.coords.read(frame)

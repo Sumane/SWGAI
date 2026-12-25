@@ -122,6 +122,12 @@ class DistanceGate:
         self.accepted = 0 if value is None else 1
         self.pending = []
 
+    def take(self, value, pos=None):
+        """A reading that is certain (read off the pixels): nothing to weigh, it is what the panel says."""
+        self.last, self.last_pos, self.t_last = value, pos if pos is not None else self.last_pos, self.clock()
+        self.accepted, self.pending = self.accepted + 1, []
+        return value
+
     def allowed(self, pos) -> float:
         moved = 0.0
         if pos is not None and self.last_pos is not None:

@@ -228,6 +228,7 @@ navigation:
   reckon_s: 60.0                # 25 Dec: the panel can't be read (a bright wall behind it): go on by the estimate for this long
   estimate_confident_m: 25.0    # D* follows the estimate once it's this sure (or 4% of the range)
   goal_move_m: 20.0             # move the D* goal when the estimate shifts more than this (or 2%)
+  tick_min_s: 0.08              # 25 Dec: a look at the screen at most this often (the simulator: 0.09 s is 10% faster than 0.2)
   estimate_known_m: 8.0         # 24 Dec: an estimate this good (missions: no coordinates) is treated like a known place:
                                 #   (at 8 it was 0.5-3 m off in 10 of 11 simulated missions, with ~100 m still to go)
                                 #   known ways first, the arrow holds his heading. Dropped when the panel disagrees. 0 = off

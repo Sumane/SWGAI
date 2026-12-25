@@ -795,7 +795,8 @@ class Chain:
         d = npc.panel_dist(title)
         if not isinstance(d, int):
             return Result("failed", "mission_waypoint_not_read", {"title": title, "leg": leg, "panel": d})
-        d = self._fits_the_mission(d, mission, leg)
+        if not getattr(npc, "panel_exact", False):
+            d = self._fits_the_mission(d, mission, leg)
         self.say(f"[chain] {leg}: '{title}' waypoint {d} m")
         if d > walk_limit_m:
             if hopped:

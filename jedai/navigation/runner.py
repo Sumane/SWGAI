@@ -26,7 +26,7 @@ from .mouselook import MouseLook
 from .navigator import Navigator
 from .reading_filter import DistanceGate, MotionGate
 from .recorder import RunRecorder
-from .target_estimator import TargetEstimator
+from .target_estimator import Exact, TargetEstimator
 from .velocity import VelocityTracker
 
 MAP_EDGE_M = 8192.0        # every planet runs from -8192 to 8192
@@ -863,6 +863,7 @@ class NavigationRunner:
     def target_status(self, frame):
         """(arrow, distance, screen_pos) of the waypoint matching target_name."""
         candidates = []
+        self.last_row_exact, self.last_deg = False, None
         for wp in self.hud.waypoints(frame, self.should_stop):
             if self.should_stop():
                 return None, None, None
@@ -873,13 +874,18 @@ class NavigationRunner:
             return None, None, None
         best = min(candidates, key=lambda c: c[0])[1]
         arrow, best = self._right_row([c[1] for c in candidates], best)
+        # 25 Dec: read off the pixels the distance is certain and the arrow good to 2 degrees (perception/pixel_font.py)
+        exact = bool(getattr(best, "exact", False)) and best.distance is not None
+        self.last_row_exact, self.last_deg = exact, getattr(best, "deg", None) if exact and arrow is not None else None
         # FIX: OCR sometimes adds a digit (887 m read as 9887 m or 8989 m). Those
         # readings wrecked the target estimate and the explore sweep's choice.
         self.last_raw_dist = best.distance
         raw = best.distance
         g = self.dist_gate
         pos = self.player[::2] if self.player[0] is not None else None
-        if g.last is not None and raw is not None:
+        if exact and len(candidates) == 1:
+            return arrow, g.take(raw, pos), best.center
+        if g.last is not None and raw is not None and not exact:
             fixed = repair_extra_digit(raw, g.last, g.allowed(pos))
             if fixed != raw:
                 self.rec.event("dist_repaired", raw=raw, fixed=fixed)
@@ -889,6 +895,68 @@ class NavigationRunner:
             self.rejected_dists += 1
             self.rec.event("dist_rejected", raw=best.distance, last=self.dist_gate.last)
         return arrow, dist, best.center
+
+    last_row_exact = False          # the last distance came digit by digit off the pixels: it is what the panel says
+    last_deg = None                 # and its arrow in degrees, clockwise from ahead (None: only one of 8, or not read)
+
+    CAMERA_BACK_M = 10.0
+
+    def _arrow_true(self, d, off_deg=4.0) -> bool:
+        """
+        The arrow is drawn from where the camera is (Marc, 17 Nov), and from behind him that is up to 10 m back: 25 Dec,
+        74 m to the left of him, it showed 68 degrees for 75. In first person, far away or straight ahead it is right.
+        """
+        if self.last_deg is None:
+            return False
+        return self._fp or self.CAMERA_BACK_M * abs(math.sin(math.radians(self.last_deg))) <= math.tan(math.radians(off_deg)) * max(d or 0.0, 1.0)
+
+    def _bearing_seen(self, pos, heading):
+        """The direction to the target as this picture shows it (Exact, radians from east to north), or None."""
+        if self.last_deg is None or heading is None or pos is None or not self._arrow_true(self.last_raw_dist):
+            return None
+        return Exact(math.atan2(heading[1], heading[0]) - math.radians(self.last_deg))
+
+    def _heading_by_panel(self, pos):
+        """No compass (25 Dec, the second client: no radar ring, 23 wrong headings on one leg): the target's place is
+        known and its arrow says where it is from the way he faces, so that is the way he faces."""
+        kt = self.navigator.known_target
+        if kt is None or pos is None or self.last_deg is None or self.navigator.known_by_estimate:
+            return None
+        d = math.dist(kt, pos)
+        if d < 15.0 or not self._arrow_true(d, 8.0) or abs(d - (self.last_raw_dist or 0.0)) > 3.0 + 0.02 * d:      # near by, or not this waypoint's row
+            return None
+        a = math.atan2(kt[1] - pos[1], kt[0] - pos[0]) + math.radians(self.last_deg)
+        return math.cos(a), math.sin(a)
+
+    def _place_by_look(self):
+        """
+        Where is it? One look: the panel says how far, the arrow which way from where he faces, the radar which way that
+        is. Good to 4 m at 70 m and 12 m at 200 m, and every reading on the way makes it better. Until 25 Dec: ten
+        seconds of turning round, then to the arrow, then a first guess. Returns (x, z, metres, Exact direction) or None.
+        """
+        got = []
+        for _ in range(6):
+            frame = self.screen.grab()
+            x, _y, z = self.update_coords(frame)
+            _a, d, _c = self.target_status(frame)
+            h = self.true_heading(frame)
+            if h is not None and self.last_deg is not None and not self._arrow_true(d):
+                a = (self.last_deg + 180.0) % 360.0 - 180.0      # turn to it: then the camera is in line with him
+                self.navigator.face(h)
+                self.navigator.pivot(1 if a > 0 else -1, abs(a))
+                got = []
+                continue
+            b = self._bearing_seen((x, z) if x is not None else None, h)
+            if b is not None and d is not None and self.last_row_exact:
+                got.append((x, z, d, b))
+            if len(got) >= 2:
+                break
+            time.sleep(0.1)
+        if len(got) < 2 or abs(got[0][2] - got[1][2]) > 2:
+            return None
+        if abs(math.remainder(got[0][3] - got[1][3], 2 * math.pi)) > math.radians(8.0):
+            return None                                          # he is still turning
+        return got[1]
 
     def _right_row(self, rows, best):
         """
@@ -949,6 +1017,8 @@ class NavigationRunner:
         seen = []
         for _ in range(6):
             a, _d, _c = self.target_status(self.screen.grab())
+            if self.last_deg is not None:
+                return self.last_deg
             if a in ARROW_DEG:
                 if a in seen:
                     return ARROW_DEG[a]
@@ -1152,7 +1222,9 @@ class NavigationRunner:
         for _ in range(self.cfg["scan_steps"]):
             if self.should_stop():
                 sys.exit(0)
-            for wp in self.hud.waypoints(self.screen.grab(), self.should_stop):
+            rows = list(self.hud.waypoints(self.screen.grab(), self.should_stop))
+            sure = bool(rows) and all(getattr(w, "exact", False) and w.name and w.name != "unknown" for w in rows)
+            for wp in rows:
                 if not wp.distance:
                     continue
                 dup = any(fuzzy_match(s["name"], wp.name, self.cfg["fuzzy_threshold"]) and
@@ -1160,6 +1232,8 @@ class NavigationRunner:
                 if not dup:
                     print(f"  Found: '{wp.name}' ({wp.distance}m)")
                     seen.append({"name": wp.name, "distance": wp.distance})
+            if sure and seen:
+                break                       # (the turning is for a different background behind the letters)
             self.keys.tap("RIGHT", duration=self.cfg["scan_turn_time"])
             time.sleep(self.cfg["scan_settle"])
         return seen
@@ -1260,11 +1334,16 @@ class NavigationRunner:
         if target is None:
             return "no_waypoint"
         by_sights = False
-        if target_xz is None and sights:
-            target_xz = self._place_by_sights(sights, target["distance"])
-            by_sights = target_xz is not None
-
         self.target_name = target["name"]
+        if target_xz is None:
+            self.navigator.known_target = None                   # (the last walk's: not this row's)
+            self.dist_gate.reset(target["distance"] or None)
+            look = self._place_by_look()
+            if look is not None:
+                sights = [*sights, look]
+            if sights:
+                target_xz = self._place_by_sights(sights, target["distance"], look)
+                by_sights = target_xz is not None
         # 28 Nov: where the HUD waypoint the arrow points at really is (the compass needs it).
         # A caller whose D* target differs from the in-game waypoint (find_entrance's ring legs)
         # sets runner.waypoint_xz to the waypoint.
@@ -1406,13 +1485,37 @@ class NavigationRunner:
                 if self._fp:
                     self._vision_first_person(False)
                 self._vision_save_map()
+            if hasattr(self.hud, "reads"):              # how often the pixels were enough (perception/pixel_font.py)
+                self.rec.event("hud_reads", **self.hud.reads())
             self.rec.close(result, *self._cells_for_report())
         if arrived:
             print("\n\n🏁  SUCCESS!")
         return result
 
-    def _place_by_sights(self, sights, dist):
-        """(x, z) of the target if what is known of it from elsewhere and its distance here pin it down."""
+    def _place_by_sights(self, sights, dist, look=None):
+        """(x, z) of the target if what is known of it from elsewhere and its distance here pin it down.
+        look: what he sees of it himself from here (_place_by_look); alone it is good enough to set off."""
+        if look is not None:
+            x, z, d, b = look
+            est, off = (x + d * math.cos(b), z + d * math.sin(b)), 2.0 * d * math.tan(math.radians(3.5))
+            if off > float(self.cfg.get("estimate_confident_m", 25.0)):
+                print(f"[EST] the panel and the radar put it at ({est[0]:.0f},{est[1]:.0f}) ±{off:.0f}m: on the way it gets better")
+                return None
+            said = [s for s in sights if s is not look]
+            fits = [s for s in said if abs(math.dist(est, s[:2]) - s[2]) <= off + 5.0]
+            if said and len(fits) == len(said):                  # what was known before says the same: finer together
+                e = TargetEstimator(dist_sigma_m=1.5, right_turn_sign=int(self.cfg.get("right_turn_sign", -1)))
+                for s in sights:
+                    e.add_sight(*s)
+                e.add((x, z), float(d))
+                fine = e.solve()
+                if fine is not None and e.rms is not None and e.rms <= 2.0 and math.dist(fine, est) <= 1.5 * off + 3.0:
+                    est, off = fine, min(off, e.sigma_m)
+            elif said:
+                print(f"[EST] what was known of it before doesn't fit what the panel says now: {len(said) - len(fits)} of {len(said)}")
+                self.rec.event("sights_dont_fit", said=[tuple(s[:3]) for s in said], look=(x, z, d), est=est)
+            print(f"[EST] by the panel and the radar it is at ({est[0]:.0f},{est[1]:.0f}) ±{off:.0f}m")
+            return float(est[0]), float(est[1])
         pos = self.read_position()
         if pos is None or not dist or self.mounted:
             return None
@@ -1435,6 +1538,8 @@ class NavigationRunner:
         and he had "arrived", 18 m short, with a wall in between. When many readings of this walk agree on the place, one
         that is far off them is a misread. (A place that really changed shows in _check_known_estimate all the same.)
         """
+        if self.last_row_exact:
+            return False
         e = self.navigator.estimator
         if e.sigma_m is None or e.sigma_m > 8.0 or len(e.readings) - e.sights < 8 or self.mounted:
             return False
@@ -2449,7 +2554,7 @@ class NavigationRunner:
         lost_timer, panel_t = None, time.time()       # (panel_t: when the panel's distance was last read)
         lost_runs = 0                 # re-aligns in a row with no distance read in between
         self._run_track, self._crumbs = self._since_last_walk(), []
-        worse_ticks = 0
+        worse_ticks, look_t = 0, 0.0
 
         while True:
             if self.should_stop():
@@ -2457,6 +2562,11 @@ class NavigationRunner:
                 self._end_reason = "kill key"
                 return False
 
+            # 25 Dec: reading the screen takes milliseconds now; ten looks a second are enough
+            rest = float(c.get("tick_min_s", 0.0)) - (time.time() - look_t)
+            if rest > 0:
+                time.sleep(rest)
+            look_t = time.time()
             frame = self.screen.grab()
             still = self.screen.still_for() if hasattr(self.screen, "still_for") else 0.0
             if still >= float(c.get("frozen_s", 12.0)):
@@ -2469,7 +2579,9 @@ class NavigationRunner:
             px, _, pz = self.update_coords(frame)
             arrow, dist, _ = self.target_status(frame)
             pos = (px, pz) if px is not None else None
-            nav.face(self.true_heading(frame))
+            h = self.true_heading(frame)
+            nav.face(h if h is not None else self._heading_by_panel(pos))
+            nav.panel_bearing = self._bearing_seen(pos, h)
             if pos is not None:
                 was, self._was_at = self._was_at, pos
                 if was is not None and math.dist(was, pos) > (400.0 if self.mounted else 150.0):

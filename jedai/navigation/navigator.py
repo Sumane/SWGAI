@@ -60,7 +60,7 @@ def session_bumps(planet, resolution):
 
 def reset_session_bumps():
     _SESSION.clear()
-from .target_estimator import ARROW_DEG, TargetEstimator
+from .target_estimator import ARROW_DEG, Exact, TargetEstimator
 
 
 class Navigator:
@@ -686,8 +686,9 @@ class Navigator:
         if pos is None or dist is None:
             return False
         panel, self.panel_dist = self.panel_dist, None
+        way, self.panel_bearing = self.panel_bearing, None
         if self.known_target is not None and self.known_by_estimate and not self.dist_reckoned:
-            self._check_known_estimate(pos, dist if panel is None else panel)
+            self._check_known_estimate(pos, dist if panel is None else panel, way)
         if self.known_target is not None:
             # real coordinates given (wiki knowledge): no estimating needed
             if not self.r.planner_active or self._goal_xy != self.known_target:
@@ -698,7 +699,7 @@ class Navigator:
         if self.dist_reckoned:
             return False                        # worked out from the estimate itself: says nothing about it
         use_arrow = arrow if (self.heading is not None and self.heading_stable()) else None
-        if not self.estimator.add(pos, dist, use_arrow, self.heading):
+        if not self.estimator.add(pos, dist, use_arrow, self.heading, way):
             return False
         est = self.estimator.solve()
         if est is None:
@@ -743,6 +744,7 @@ class Navigator:
     # Such distances were taken as readings: they agreed perfectly with a place that was 33 m wrong.
     dist_reckoned = False
     panel_dist = None               # what the panel itself was read as this tick
+    panel_bearing = None            # and which way it pointed (target_estimator.Exact), if that was read to the degree
 
     def _estimate_is_known(self, e=None) -> bool:
         lim, e = float(self.cfg.get("estimate_known_m", 0.0)), e or self.estimator
@@ -752,13 +754,13 @@ class Navigator:
         return (len(e.readings) >= enough and e.sigma_m <= lim
                 and e.rms <= 2.0 and e.baseline() >= 30.0)
 
-    def _check_known_estimate(self, pos, dist):
+    def _check_known_estimate(self, pos, dist, way=None):
         """The panel still says how far it is, and what it says on this walk counts for more than what was said
         elsewhere. 25 Dec 08:33, Kaadara: by four sights the mission was at (4958,6781) +-1 m; the panel's own
         readings said (4978,6808), to a metre, from the 9th on. Six minutes later three misses in a row showed the
         first was wrong, and the good readings were thrown away with it."""
         off = abs(math.hypot(self.known_target[0] - pos[0], self.known_target[1] - pos[1]) - dist)
-        if not self.estimator.add(pos, dist, None, None):
+        if not self.estimator.add(pos, dist, None, None, way):
             return
         self._known_misses = self._known_misses + 1 if off > 5.0 + 0.02 * dist else 0
         own = self._by_this_walk()
@@ -772,6 +774,15 @@ class Navigator:
                 self.known_target = (float(own.estimate[0]), float(own.estimate[1]))
             self._known_misses = 0
             return
+        if self._known_misses >= 3 and any(isinstance(r[3], Exact) for r in self.estimator.readings):
+            # 25 Dec: a place from one look is good to some metres to the side, and that shows once he has walked a bit
+            est = self.estimator.solve()
+            if (est is not None and self.estimator.rms is not None and self.estimator.rms <= 3.0
+                    and self.estimator.sigma_m <= float(self.cfg.get("estimate_confident_m", 25.0))):
+                self._ev("target_moved", pos=pos, was=self.known_target, est=est, sigma=self.estimator.sigma_m,
+                         readings=len(self.estimator.readings), why="looks")
+                self.known_target, self._known_misses = (float(est[0]), float(est[1])), 0
+                return
         if self._known_misses >= 3:
             self._ev("target_not_known", pos=pos, est=self.known_target, off=round(off, 1), dist=dist)
             print(f"\n[EST] The target isn't at ({self.known_target[0]:.0f},{self.known_target[1]:.0f}) "

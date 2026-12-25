@@ -36,8 +36,12 @@ class MissionNpc(FindNearest):
     def panel_dist(self, title: str, reads: int = 3):
         """Distance on the mission's waypoint row: int, None (row there, distance not read)
         or "gone" (no row with that title)."""
-        seen, wps, vals = False, [], []
+        seen, wps, vals, self.panel_exact = False, [], [], False
         for i in range(reads):
+            sure = self._exact_dist(title)
+            if sure is not None:                             # read off the pixels (25 Dec): nothing to vote on
+                self.panel_exact = True
+                return sure
             wps = self._hud_waypoints()
             for n, d in wps:
                 if title_match(n, title) or (not self._ours(n) and sum(not self._ours(x) for x, _ in wps) == 1):   # the only row that isn't ours is the mission's (see _row)
@@ -56,6 +60,12 @@ class MissionNpc(FindNearest):
             return sorted(vals)[len(vals) // 2]
         self._evidence("mission_panel", [], wps, title)          # screenshot + what was read, for review
         return None if seen else "gone"
+
+    panel_exact = False             # the last panel_dist() was read digit by digit off the pixels
+
+    def _exact_dist(self, title):
+        w = self._row(title)
+        return w.distance if w is not None and getattr(w, "exact", False) else None
 
     _ARROW_DEG = {"N": 0, "NE": 45, "E": 90, "SE": 135, "S": 180, "SW": 225, "W": 270, "NW": 315}
 
@@ -256,6 +266,7 @@ class CloseIn(MissionNpc):
     walked, and then "within stop_m" also counts as there.
     """
     name = "close_in"
+    _deg, _sure = None, False           # of the last _read(): the arrow in degrees, and whether the distance is certain
     _TURN = {"N": 0, "NE": 45, "E": 90, "SE": 135, "S": 180, "SW": -135, "W": -90, "NW": -45}
     _AHEAD = ("N", "NE", "NW")
 
@@ -266,9 +277,11 @@ class CloseIn(MissionNpc):
 
     def _read(self, title):
         """(arrow, distance or None) for the waypoint's row, or None if the row isn't read."""
+        self._deg, self._sure = None, False
         for _ in range(3):
             w = self._row(title)
             if w is not None and (w.arrow or w.distance is not None):
+                self._deg, self._sure = getattr(w, "deg", None), bool(getattr(w, "exact", False))
                 return (w.arrow or "").upper() or None, w.distance
             self.sleep(0.3)
         return None
@@ -280,6 +293,16 @@ class CloseIn(MissionNpc):
             got = self._read(title)
             if got is None or got[0] is None:
                 return got
+            if self._deg is not None:                                  # the arrow to the degree: one turn is enough
+                off = (self._deg + 180.0) % 360.0 - 180.0
+                if abs(off) <= 8.0 or n >= 3:
+                    return got
+                before = abs(off)
+                self._turn_by(off)
+                after = self._read(title)
+                if before < 90 and self._deg is not None and abs((self._deg + 180.0) % 360.0 - 180.0) > before + 20:
+                    self._side = -self._side
+                continue
             deg = self._TURN.get(got[0], 0)
             if deg == 0:
                 return got
@@ -366,7 +389,9 @@ class CloseIn(MissionNpc):
             got = self._face_target(title) or first
             arrow, raw = got
             # the panel's figure: two digits, or fitting what we've walked, is believed
-            if raw is not None:
+            if raw is not None and self._sure:
+                believed, since = float(raw), 0.0
+            elif raw is not None:
                 if believed is not None and abs(raw - (believed - since)) <= max(3.0, 0.3 * believed):
                     believed, since = float(raw), 0.0
                 elif raw >= 10 and (believed is None or raw > believed - since):
