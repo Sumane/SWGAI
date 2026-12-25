@@ -49,7 +49,7 @@ def test_an_open_line_is_closed_and_a_closed_one_left_alone():
 
 
 def test_a_run_waits_for_a_quiet_pc(monkeypatch):
-    loads = iter([14.0, 12.0, 3.0])
+    loads = iter([20.0, 16.0, 9.0])
     monkeypatch.setattr(chmod.os, "getloadavg", lambda: (next(loads), 0, 0), raising=False)
     monkeypatch.setattr(chmod.os, "cpu_count", lambda: 16)
     monkeypatch.setattr(chmod, "stop_file", lambda: False)

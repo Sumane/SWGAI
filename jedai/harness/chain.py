@@ -157,16 +157,17 @@ class Chain:
         # explicit OK. The skill itself (datapad.DestroyVehicle) stays, unused.
         return None
 
-    def wait_for_a_quiet_pc(self, limit_s: float = 600.0, every_s: float = 15.0, sleep=time.sleep) -> float:
+    def wait_for_a_quiet_pc(self, limit_s: float = 180.0, every_s: float = 15.0, sleep=time.sleep) -> float:
         """25 Dec, deliver_20: the test suite ran beside the walk and every key came late. Heavy work first, then the
-        run. Waits while the load is over 60% of the cores (at most limit_s); returns the seconds waited."""
+        run. Waits while the load is over 90% of the cores (at most limit_s); returns the seconds waited. (deliver_24 stood
+        there for ten minutes at 60%: two games and the model alone are 7 to 9 on 12 cores.)"""
         cores, waited = os.cpu_count() or 1, 0.0
         while waited < limit_s:
             try:
                 load = os.getloadavg()[0]
             except OSError:
                 break
-            if load <= 0.6 * cores or stop_file():
+            if load <= 0.9 * cores or stop_file():
                 break
             if waited == 0.0:
                 self.say(f"[chain] the PC is busy (load {load:.1f} on {cores} cores): waiting until it is quiet")

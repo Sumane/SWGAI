@@ -509,7 +509,7 @@ tools:
 
 # Harness v0 (scripts/run_harness.py)
 harness:
-  wait_for_quiet_pc: true       # 25 Dec: a run waits (10 min at most) while the load is over 60% of the cores: the test suite
+  wait_for_quiet_pc: true       # 25 Dec: a run waits (3 min at most) while the load is over 90% of the cores: the test suite
                                 #   beside a walk made every key late, and a turn of 90 degrees became 69 to 342
   waypoint_command: "/waypoint {x:.0f} {z:.0f} {label}"   # confirm the exact syntax in-game
   waypoint_settle_s: 1.5
