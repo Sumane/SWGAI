@@ -201,6 +201,13 @@ class Chain:
         self.say(f"[chain] resuming {hit!r} (leg: {r.get('leg', 'pickup')})")
         return {"title": hit, "leg": r.get("leg", "pickup")}
 
+    def _not_held(self, title: str) -> bool:
+        """True only if the datapad opened and doesn't list it. Not seen isn't gone."""
+        if "held_missions" not in self.registry.names():
+            return False
+        look = self.step("held_missions", f"is {title!r} still held?")
+        return look.ok and not any(title_match(h, title) for h in (look.data or {}).get("missions", []))
+
     def resume_keep(self, goal: str, dry_run: bool) -> dict | None:
         """The unfinished delivery this run must not drop, if it's still held
         (20 Nov, Marc: "continue from mid-way"): go.py passes its title to start()
@@ -704,8 +711,14 @@ class Chain:
         if res.ok and res.reason == "picked_up":
             # 25 Dec (deliver_21): the first pickup hadn't been one, this was it. He holds the goods now and the
             # waypoint shows the way: that's no failed delivery, on to the destination (once).
-            self.say("[chain] that was the pickup, not the destination: on to the destination")
-            res = self._mission_leg(title, mission, "destination", walk_limit_m)
+            # 25 Dec (deliver_27): "picked up" with no new waypoint, and the reward was already in the bank. With no
+            # distance to go to, the datapad says which it was: a mission that isn't held any more is delivered.
+            if not isinstance((res.data or {}).get("waypoint_after"), int) and self._not_held(title):
+                self.say(f"[chain] {title!r} isn't held any more: it was the destination, delivered")
+                res = Result("ok", "completed", {**(res.data or {}), "result": "completed", "told_by": "datapad"})
+            else:
+                self.say("[chain] that was the pickup, not the destination: on to the destination")
+                res = self._mission_leg(title, mission, "destination", walk_limit_m)
         if res.ok and res.reason == "completed":
             # The game pays what the terminal listed. 25 Dec (deliver_21): listed 55, paid 55, read off the chat as 50.
             if mission.get("payment") and ((res.data or {}).get("reward") is None

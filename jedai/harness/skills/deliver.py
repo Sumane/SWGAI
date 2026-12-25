@@ -37,19 +37,21 @@ class MissionNpc(FindNearest):
     def panel_dist(self, title: str, reads: int = 3):
         """Distance on the mission's waypoint row: int, None (row there, distance not read)
         or "gone" (no row with that title)."""
-        seen, wps, vals, self.panel_exact = False, [], [], False
+        seen, wps, vals, self.panel_exact = [], [], [], False
         for i in range(reads):
             sure = self._exact_dist(title)
             if sure is not None:                             # read off the pixels (25 Dec): nothing to vote on
                 self.panel_exact = True
                 return sure
             if self._only_blue:                                  # only waypoints of his own: the mission's is gone
+                seen.append(False)
                 self.sleep(0.5)
                 continue
             wps = self._hud_waypoints()
+            seen.append(False)
             for n, d in wps:
                 if title_match(n, title) or (not self._ours(n) and sum(not self._ours(x) for x, _ in wps) == 1):   # the only row that isn't ours is the mission's (see _row)
-                    seen = True
+                    seen[-1] = True
                     if d is not None:
                         vals.append(d)
             if len(vals) >= 2 and vals[-1] == vals[-2]:
@@ -63,7 +65,8 @@ class MissionNpc(FindNearest):
             vals = big if big else vals
             return sorted(vals)[len(vals) // 2]
         self._evidence("mission_panel", [], wps, title)          # screenshot + what was read, for review
-        return None if seen else "gone"
+        # 25 Dec (deliver_27): read while the game was just taking the row away: there once, then twice not. That is gone.
+        return None if any(seen[-2:]) else "gone"
 
     _only_blue = False              # the last _row() saw rows, and none was a mission's
     panel_exact = False             # the last panel_dist() was read digit by digit off the pixels
@@ -356,9 +359,9 @@ class MissionNpc(FindNearest):
 
     def _outcome(self, title, d0, mark, leg=None, p0=None):
         lines = [ln.lower() for ln in (self.runner.chat_since(mark) if mark is not None else [])]
-        done = next((ln for ln in lines if "mission complete" in ln), None)
+        done = next((ln for ln in lines if "mission complete" in ln or re.search(r"complete.{0,3}your.?reward", ln)), None)
         # 25 Dec, the first delivery: "comp... yout ... eda 0f 84 has weem placer vour bank account"
-        paid = next((m for m in (re.search(r"(?:reward of|\bof|0f)\s*([\d,]+)\s+[hn]as\b", ln) for ln in lines) if m), None)
+        paid = next((m for m in (re.search(r"(?:reward of|\bof|0f)\s*([\d,]+)\s*[hn]as\b", ln) for ln in lines) if m), None)
         done = done or (paid.string if paid else None)
         # 17 Nov: picked up on the first talk ("This speech needs to be delivered...", Bine Enane
         # says to Sumane Larif) but not recognised: the chat OCR read "says sumane larif", without
@@ -381,6 +384,9 @@ class MissionNpc(FindNearest):
             d1 = out["waypoint_after"] = self.panel_dist(title, reads=3)
             if self._stands(d0, d1, slack):
                 out["old_line"], done, said = done or said, None, None
+        if said and not done and leg == "destination" and d1 is None:      # he answered, the panel is unclear: look again
+            self.sleep(1.5)
+            d1 = out["waypoint_after"] = self.panel_dist(title, reads=3)
         if done and leg == "pickup":                         # nothing is ever finished at the pickup
             out["old_line"], done = done, None
         if done:
