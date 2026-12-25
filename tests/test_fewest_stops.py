@@ -83,3 +83,29 @@ def test_new_ground_is_done_the_old_way(nav):
     n.r.planner.known_way = None
     n._line_clear = lambda a, b: b[0] <= 3.5
     assert n.lookahead_waypoint()[0] == 3
+
+
+def test_a_gentle_corner_in_the_open_is_run_round(nav):
+    # 6 m east, then bearing off by 27 degrees: no stop there, and from 2 m before it straight for the next one
+    path = [(i, 0) for i in range(7)] + [(6 + i, (i + 1) // 2) for i in range(1, 21)]
+    n = nav(path)
+    n.cfg = dict(n.cfg, cut_beside=0, turn_costs_m=0.01, turn_costs_deg_m=0.0)
+    n.r.mouse_look = NS(on=True)
+    x, z = n.lookahead_waypoint()
+    if n._run_on:                                       # (it may well see that one straight line does it)
+        assert n._hop_or_run((0.0, 0.0), (x, z)) in (0, 1, -1)
+    else:
+        assert x > 6
+    n = nav(path, bumps=[(7, -1)])
+    n.cfg = dict(n.cfg, cut_beside=0, turn_costs_m=0.01, turn_costs_deg_m=0.0)
+    n.r.mouse_look = NS(on=True)
+    n.lookahead_waypoint()
+    assert not n._run_on or n._node(*n.lookahead_waypoint())[0] < 5       # beside a bump he stops and turns
+
+
+def test_with_the_mouse_he_turns_further_while_running(nav):
+    n = nav(zigzag(5))
+    far = (10.0 * math.cos(math.radians(40)), 10.0 * math.sin(math.radians(40)))
+    assert n._hop_or_run((0.0, 0.0), far) == "PIVOT"
+    n.r.mouse_look = NS(on=True)
+    assert n._hop_or_run((0.0, 0.0), far) in (1, -1)

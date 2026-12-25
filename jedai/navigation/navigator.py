@@ -954,8 +954,9 @@ class Navigator:
             return 0
         dx, dz = wp[0] - pos[0], wp[1] - pos[1]
         side = turn or (1 if self._turn_cross(dx, dz) >= 0 else -1)
-        if d >= float(c.get("hop_below_m", 8.0)):
-            if a <= float(c.get("run_turn_deg", 20.0)):
+        run_on, self._run_on = self._run_on, False
+        if d >= float(c.get("hop_below_m", 8.0)) or (run_on and a <= self._run_turn_deg()):
+            if a <= self._run_turn_deg():
                 return turn
             self.pivot_side = side
             return "PIVOT"
@@ -1182,7 +1183,7 @@ class Navigator:
         """
         c, pl = self.cfg, self.r.planner
         per_stop, per_deg = float(c.get("turn_costs_m", 9.0)), float(c.get("turn_costs_deg_m", 0.15))
-        free = float(c.get("run_turn_deg", 20.0))
+        free = self._run_turn_deg()
         nodes = [self._node(*p) for p in path]
         price, INF = self._line_prices(), float("inf")
         # points where a stop can make sense: the corners of the route, and its end
@@ -1212,10 +1213,30 @@ class Navigator:
                 total += along[i] if i == j - 1 else price(P[i], P[j], cost[j] - total)
                 if total < cost[j]:
                     cost[j], back[j], way[j] = total, i, u
-        j = len(P) - 1
+        j, after = len(P) - 1, None
         while back[j]:
-            j = back[j]
+            j, after = back[j], j
+        # 25 Dec 10:16, live: 18 of 67 s went on stopping at corners he could have run round. Where he never bumped into
+        # anything near the corner and the next stretch bears off little, he runs on, and turns off a little early.
+        self._run_on = False
+        if after is not None and j != after:
+            a, b = (P[j][0] - P[0][0], P[j][1] - P[0][1]), (P[after][0] - P[j][0], P[after][1] - P[j][1])
+            bend = math.degrees(abs(math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1])))
+            ev = pl.evidence
+            if bend <= self._run_turn_deg() and not ev.failed(P[j]) and ev.near_failed(P[j], 2) == 0:
+                self._run_on = True
+                if math.hypot(*a) <= float(c.get("cut_corner_m", 3.0)) and price(P[0], P[after]) < INF:
+                    j, self._run_on = after, False
         return path[keep[j]]
+
+    _run_on = False                 # the next point is a corner to run round, not one to stop at
+
+    def _run_turn_deg(self) -> float:
+        """How far off the nose the next point may be for him to turn while running."""
+        look = getattr(self.r, "mouse_look", None)
+        if look is not None and look.on:
+            return float(self.cfg.get("mouse_run_turn_deg", 50.0))
+        return float(self.cfg.get("run_turn_deg", 20.0))
 
     def _line_prices(self):
         """price(a, b, limit): what running straight from cell a to cell b costs, step by step (every cell the line

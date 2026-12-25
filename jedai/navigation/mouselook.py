@@ -3,8 +3,8 @@ Turning with the mouse (25 Dec).
 
 Of the time he walks, 39% went on turning: a held key turns him 37 to 42 degrees a second. In the game's mouse-look
 mode the mouse turns him, and 300 pixels to the side are 25 degrees in 0.15 s (tools/mouse_mode.py, live). ALT switches
-between that mode and the pointer; mouse-look shows a green sight in the middle of the picture, the pointer a hand.
-Windows want the pointer. So: mouse-look while he walks, the pointer back as soon as he stops.
+between that mode and the pointer (perception/mouse_mode.py tells them apart). Windows want the pointer. So:
+mouse-look while he walks, the pointer back as soon as he stops.
 
 How far he turns for a pixel depends on two sliders (sensitivity, dead zone), so it is measured at the start of a walk
 and again with every turn, and the radar has the last word on every turn. If the radar can't be read, the mode can't be
@@ -14,35 +14,11 @@ seen or the mouse doesn't turn him, everything stays with the keys.
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 import numpy as np
 
+from ..perception.mouse_mode import pointer_mode
 from .turning import wrap
-
-TEMPLATE = Path(__file__).resolve().parents[1] / "data" / "sight.npy"      # 41 x 41, how green it is, 2560 x 1440
-REGION = (1000, 520, 1560, 720)                                            # where the sight can be
-_template = {}
-
-
-def sees_sight(frame) -> bool | None:
-    """Is the green sight of mouse-look on this picture? None: no picture to judge by."""
-    import cv2
-    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[0] < 400:
-        return None
-    k = frame.shape[0] / 1440.0
-    if k not in _template:
-        t = np.load(TEMPLATE).astype(np.float32)
-        _template[k] = t if k == 1.0 else cv2.resize(t, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
-    t = _template[k]
-    x0, y0, x1, y1 = (int(v * k) for v in REGION)
-    f = frame[y0:y1, x0:x1].astype(np.float32)
-    if min(f.shape[:2]) <= t.shape[0]:
-        return None
-    green = np.clip(f[..., 1] - np.maximum(f[..., 0], f[..., 2]), 0, 160)
-    m = cv2.matchTemplate(green, t, cv2.TM_CCOEFF_NORMED)
-    _, fit, _, (x, y) = cv2.minMaxLoc(m)
-    return bool(fit >= 0.6 and green[y:y + t.shape[0], x:x + t.shape[1]].max() >= 80)
 
 
 class MouseLook:
@@ -62,14 +38,14 @@ class MouseLook:
     def _mode(self, look: bool) -> bool:
         """Get into mouse-look (or out of it). True if the picture says so."""
         for _ in range(3):
-            seen = sees_sight(self.r.screen.grab())
-            if seen is None:
+            pointer = pointer_mode(self.r.screen.grab())        # (by the frame round the radar: on any background)
+            if pointer is None:
                 return False
-            if seen == look:
+            if pointer != look:
                 return True
             self.r.keys.press("alt")
-            time.sleep(0.35)
-        return sees_sight(self.r.screen.grab()) == look
+            time.sleep(0.4)
+        return pointer_mode(self.r.screen.grab()) is (not look)
 
     def start(self) -> bool:
         """At the start of a walk: mouse-look on, and does the mouse turn him? A turn each way, some 30 degrees."""

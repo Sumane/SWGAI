@@ -9,6 +9,7 @@ import math
 
 import numpy as np
 import pytest
+from types import SimpleNamespace
 
 from jedai.config import load_settings as _load_settings
 
@@ -875,3 +876,27 @@ def test_a_name_with_a_letter_misread_is_still_that_name(tmp_path, monkeypatch):
     monkeypatch.setattr(r, "scan_for_waypoints", lambda: rows)
     assert r.choose_waypoint("secret passcodes") == {"name": "secret passcodes", "distance": 19}
     assert r.choose_waypoint("hand-canry yital") is None
+
+
+def test_the_chat_is_read_beside_the_driving(tmp_path):
+    """25 Dec: every 6 s he ran on for 1.2 to 1.8 s without looking, because the chat was being read."""
+    import threading
+    s = load_settings(local_file="none.yaml")
+    s.raw["paths"]["nav_db"] = str(tmp_path / "nav.db")
+    clock = Clock()
+    world = World(clock, target=(50.0, 0.0))
+    r = NavigationRunner(s, hud=SimHud(world), keys=SimKeys(world, clock), screen=SimScreen(world, clock))
+    r.hud.waypoint_reader = SimpleNamespace(ocr=object())
+    go, seen = threading.Event(), [["hello there"], ["hello there", "you have been slain by a krahb"]]
+    r.chat_lines = lambda frame=None: go.wait(5) and seen.pop(0)
+    r._clone_window_up = lambda frame: True
+    r._chat_t = -1e9
+    assert r._chat_watch("a picture") is None and r._chat_job.is_alive()      # came straight back
+    assert r._chat_watch("a picture") is None
+    go.set()
+    r._chat_job.join(5)
+    assert r._chat_watch("a picture") is None and r._chat_job is None         # the first look: what was there before
+    r._chat_t = -1e9
+    r._chat_watch("a picture")
+    r._chat_job.join(5)
+    assert r._chat_watch("a picture") == "dead"

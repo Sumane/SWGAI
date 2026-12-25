@@ -155,6 +155,8 @@ navigation:
   hop_below_m: 8                #   exactly that far, look again. Straight for longer than that = run, correcting
   mouse_turn: true              # 25 Dec: on foot, turn with the mouse (ALT = mouse-look; 25 degrees in 0.15 s, the keys take
                                 #   0.6). Tried at the start of every walk; if the radar sees no turn, the keys do it as before
+  mouse_run_turn_deg: 50        # 25 Dec: with the mouse, turns up to this are made while running (with the keys: run_turn_deg)
+  cut_corner_m: 3.0             #   on ground he knows he runs round such corners and turns off this much early
   mouse_deg_px: 0.12            #   first guess: degrees a pixel, after the first mouse_dead_px; learned from every turn
   mouse_dead_px: 90
   run_turn_deg: 20              #   on the way up to this far off the nose (more: stop and turn)

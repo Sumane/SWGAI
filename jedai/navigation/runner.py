@@ -10,6 +10,7 @@ from collections import deque
 from difflib import SequenceMatcher
 import os
 import sys
+import threading
 import time
 
 from ..control.channel import CommandChannel
@@ -44,6 +45,22 @@ def _rate_from_sectors(pts):
     start = np.linspace(-22.5, 22.5, 46)[None, :, None]
     over = np.clip(np.abs(rates * t + start - v) - 22.5, 0.0, None).sum(-1).min(1)
     return float(rates[over <= over.min() + 1e-6].mean())
+
+
+class _ChatJob(threading.Thread):
+    """One look at the chat window, read while he drives on."""
+
+    def __init__(self, runner, frame):
+        super().__init__(name="chat-ocr", daemon=True)
+        self.runner, self.frame, self.lines = runner, frame, []
+
+    def run(self):
+        try:
+            self.lines = self.runner.chat_lines(self.frame)
+        except Exception as e:  # noqa: BLE001 - no chat this time
+            print(f"\n[chat] not read: {type(e).__name__}: {e}")
+        finally:
+            self.frame = None
 
 
 class NavigationRunner:
@@ -640,14 +657,21 @@ class NavigationRunner:
         # The log file isn't live (written only at /logChat OFF), so combat
         # is spotted by OCR of the chat window every chat_watch_s.
         every = float(self.cfg.get("chat_watch_s", 6.0))
-        if every <= 0 or time.time() - self._chat_t < every:
+        job = self._chat_job
+        if job is not None:
+            if job.is_alive():
+                return None
+            self._chat_job, lines = None, job.lines
+        elif every <= 0 or time.time() - self._chat_t < every:
             return None
-        self._chat_t = time.time()
-        t0 = time.time()
-        lines = self.chat_lines(frame)
-        took = time.time() - t0
-        if took > 0.6:
-            print(f"\n[chat] chat OCR took {took:.1f} s")
+        else:
+            self._chat_t = time.time()
+            if getattr(getattr(getattr(self, "hud", None), "waypoint_reader", None), "ocr", None) is not None:
+                # 25 Dec: reading the chat took 1.2 to 1.8 s, every 6 s, and that long he ran on without looking
+                self._chat_job = _ChatJob(self, frame)
+                self._chat_job.start()
+                return None
+            lines = self.chat_lines(frame)
         if not lines:
             return None
         base, self._chat_base = self._chat_base, lines
@@ -671,6 +695,8 @@ class NavigationRunner:
             if kind != "dead":
                 print(f"\n⚔️  {kind}: {fresh[-1][:70]}")
         return kind
+
+    _chat_job = None                # the chat being read, beside the driving
 
     def _clone_window_up(self, frame) -> bool:
         """Is the CLONE ACTIVATED window on screen? (one full-frame OCR pass; only on a
@@ -1265,7 +1291,7 @@ class NavigationRunner:
         self._dismount_spot = None
         self._remounts = 0
         self._last_height, self._height_crops = None, 0
-        self._chat_base, self._chat_t = None, 0.0
+        self._chat_base, self._chat_t, self._chat_job = None, 0.0, None
         self._clone_check_t, self._clone_check_ans = 0.0, False
         self.planner_active = False
         # per-run fields: the harness calls navigate() many times on one runner

@@ -28,10 +28,9 @@ class Game:
 
     def grab(self):
         f = np.full((1440, 2560, 3), 90, np.uint8)
-        if self.look:
-            t = np.load(ml.TEMPLATE)
-            y, x = 600, 1160
-            f[y:y + 41, x:x + 41, 1] = np.maximum(f[y:y + 41, x:x + 41, 1], 90 + t)
+        f[1422:1440, 0:176] = (150, 140, 40)                    # the boxes under the radar, always there
+        if not self.look:
+            f[1270:1420, 160:172] = (255, 255, 40)              # the radar's frame: only with the pointer
         return f
 
 
@@ -40,16 +39,6 @@ def _no_waiting(monkeypatch):
     clock = [0.0]
     monkeypatch.setattr(ml.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(ml.time, "time", lambda: clock.__setitem__(0, clock[0] + 0.02) or clock[0])
-
-
-def test_the_sight_tells_the_mode():
-    g = Game(look=True)
-    assert ml.sees_sight(g.grab()) is True
-    g.look = False
-    assert ml.sees_sight(g.grab()) is False
-    grass = np.zeros((1440, 2560, 3), np.uint8)
-    grass[...] = (40, 130, 60)
-    assert ml.sees_sight(grass) is False and ml.sees_sight(None) is None
 
 
 def test_on_for_the_walk_and_the_pointer_back_after():
