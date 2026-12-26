@@ -50,3 +50,5 @@ Marc, 26 Dec 2026: "ensure EVERYTHING we build gets recorded, including ideas an
 | Decision model, council of the 27B, vision for step prices, 20-leg benchmark | ROADMAP | later |
 | Mellichae: weaken him on the server, several bots, or another way | Marc, 17 Nov | open |
 | Krayt Skeleton, 3.4 km from Bestine: a dangerous badge from the same town as Ben's Hut | Claude, 26 Dec | open |
+| The port bumps lie on a ring-shaped wall: get out by its door (east, -1292,-3591), not by finding a "gate" — the old "walled town" read was probably wrong | Claude, 26 Dec | in use (n78, bens_hut_1e) |
+| Relay the game ports only inside the tailnet (tools/port_relay.py, UDP 44453/62/63 + TCP 44455 on the tailscale IP to the server's loopback): no funnel, no router ports | agent, 26 Dec | in use |

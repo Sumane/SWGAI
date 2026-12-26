@@ -48,6 +48,7 @@ Older history (before 24 Dec): `REORGANISATION.md`, `VISION_NAV_PLAN.md`, `NAV_S
 | n75 | 566af05 | `badge --wild`: one trip out of town, only on Marc's word | in use |
 | n76 | aff704e | keeps clear of red rings on the radar (`flee.Wary`, `Navigator.steer_clear`) | simulator: near 36 mobs without it, 2 with. Live: shied at a townsman in Bestine |
 | n77 | 26 Dec, 07:25 | red rings within 300 m of a port don't count | no more shying in town; not yet seen outside |
+| n78 | 4f99231, 26 Dec 08:17 | out of the starport by its door: `port_around`, `leave_port` (to the terminal, then the recorded way in backwards, through the door, ten metres clear); `Wary(blocks=...)` makes the building just left dear ground | bens_hut_1e, 26 Dec |
 
 ## 3. Learned the hard way
 
@@ -62,3 +63,5 @@ Older history (before 24 Dec): `REORGANISATION.md`, `VISION_NAV_PLAN.md`, `NAV_S
 Code: `~/dev/SWGAI`, branch `agent/vision-nav`, commits on the PC only (nothing pushed). Every package also lies in
 `data/live/agent/nNN.tgz`, every message in `data/live/agent/mailbox/`, the agent's diary in `data/live/agent/journal.md`, each walk in
 `data/debug_logs/<date_time>_<target>/`, evidence of failures in `data/live/anomalies/`. Claude's simulator and tools: `data/live/claude/`.
+The port relay `tools/port_relay.py` (untracked, started 26 Dec 08:01) bridges the PC's Tailscale address — UDP 44453/44462/44463 and TCP 44455 —
+to the server's loopback, so a client on the tailnet can reach the game without any funnel or router port. Stop: `pkill -f port_relay.py`.
