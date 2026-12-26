@@ -103,7 +103,8 @@ def test_out_of_the_starport_by_its_door_and_round_it(tmp_path):
     assert port["name"] == "Bestine Starport"
     assert ch.leave_port(port).ok
     door, mid = (-1292, -3591), port["transport"][:2]
-    assert ch.legs[0] == (-1328, -3597) and door in ch.legs and ch.legs[-1][0] > door[0]
+    assert 9 < math.dist(ch.legs[0], (-1328, -3597)) < 15 and ch.legs[0][0] > -1328      # inside the hall, not at its wall
+    assert door in ch.legs and ch.legs[-1][0] > door[0]
     assert math.dist(ch.legs[-1], mid) > math.dist(door, mid) + 10
     # from there to the hut: round the building, not back in at the door
     w, hut, pos = Wary(blocks=[(*mid, ch.PORT_M - 10.0)]), (-4512.0, -2270.0), tuple(ch.at)
@@ -116,3 +117,11 @@ def test_out_of_the_starport_by_its_door_and_round_it(tmp_path):
         way.append(p)
     assert way[-1][0] <= -1600 and nearest(way, mid) > 70
     assert ch.leave_port(port).reason == "outside" and ch.port_around((-1600.0, -3500.0)) is None
+
+
+def test_from_the_landing_place_by_the_recorded_walk(tmp_path):
+    ch = _in_bestine(tmp_path, (-1367.0, -3601.0))
+    port = ch.port_around(ch._pos())
+    assert ch.leave_port(port).ok
+    south = [q for q in ch.legs if q[1] < -3625]
+    assert len(south) >= 3 and ch.legs.index(south[0]) < ch.legs.index((-1292, -3591))

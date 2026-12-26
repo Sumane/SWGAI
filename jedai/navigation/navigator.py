@@ -113,6 +113,7 @@ class Navigator:
         self._escape = None                # {"until", "target", "why"} after an unstick
         self._backtracks = 0
         self._avoid = []                   # off-limits circles for this run (see _avoid_zone)
+        self._hand, self._hand_best, self._hand_side, self._hand_last = None, None, 0, -1e9      # (see hand_begin)
         self._bumps = []                   # (x, z, radius, amount) of every failure this run (see _penalise)
         self._pen_planner = None
         self._pushes = []                  # (pos, heading) each time it got stuck here
@@ -596,7 +597,9 @@ class Navigator:
             print(f"\n[D*] known way check failed ({type(e).__name__}: {e})")
             return
         straight = math.hypot(goal[0] - pos[0], goal[1] - pos[1])
-        fine = m is not None and m * res <= float(self.cfg.get("known_max_detour", 6.0)) * straight + 60.0
+        # (26 Dec, Bestine: 126 m by the way he knew, 10 m straight on, with the wall of the ticket hall between: he was let
+        # off the known way by 6 m and lost three minutes at that wall. 126 m are 25 seconds.)
+        fine = m is not None and m * res <= float(self.cfg.get("known_max_detour", 6.0)) * straight + float(self.cfg.get("known_extra_m", 150.0))
         gap = float(self.cfg.get("known_gap_m", 25.0))
         ready, most = False, None
         if gap > 0 and straight > 15.0 and not (fine and m * res <= 1.35 * straight + 10.0):
@@ -610,7 +613,7 @@ class Navigator:
                 return False                            # (dearer round about now: plan it again)
         if m is None:
             print(f"\n[D*] no way he knows all the way to ({goal[0]:.0f},{goal[1]:.0f}): exploring where it's missing")
-        elif m * res > float(self.cfg.get("known_max_detour", 6.0)) * straight + 60.0:
+        elif m * res > float(self.cfg.get("known_max_detour", 6.0)) * straight + float(self.cfg.get("known_extra_m", 150.0)):
             print(f"\n[D*] the way he knows is {m * res:.0f} m for {straight:.0f} m: not holding him to it")
         else:
             pl.known_way = m * res
@@ -2924,6 +2927,63 @@ class Navigator:
         self._drive.clear()
         self._pos_hist = deque()
         return here if how is not None else None
+
+    _hand = None                    # wall_feel.Hand while he goes with one hand on the wall
+    _hand_side, _hand_best, _hand_t, _hand_bumps, _hand_last = 0, None, 0.0, 0, -1e9
+
+    def hand_begin(self, pos) -> bool:
+        """After a bump: time to put a hand on the wall? When he has bumped a few times and got no nearer for a while."""
+        c, now, look, goal = self.cfg, time.time(), getattr(self.r, "mouse_look", None), self.known_target
+        if (not c.get("hand_on_wall", True) or goal is None or pos is None or self.mounted or self.heading is None
+                or look is None or not look.on or self._evidence() is None):
+            return False
+        d = math.dist(pos, goal)
+        if self._hand_best is None or d < self._hand_best - 5.0:
+            self._hand_best, self._hand_t, self._hand_bumps = d, now, 0
+        self._hand_bumps += 1
+        again = now - self._hand_last < 60.0
+        # Far from the goal it's soon time: he only wants to get away from here. Near it trying the gaps is mostly quicker, and
+        # a walk round the whole block costs more than it brings (Coronet, simulator).
+        far = d > float(c.get("hand_far_m", 100.0))
+        bumps, secs = ((1, 0.0) if again else (3, 25.0)) if far else ((2, 10.0) if again else (4, 60.0))
+        if d < 12.0 or self._hand_bumps < bumps or now - self._hand_t < secs:
+            return False
+        from .wall_feel import Hand
+        if not self._hand_side:
+            self.r.planner.update_start(pos[0], pos[1])
+            self._hand_side = 1 if (self._through_wall(pos, self.heading) or 1.0) > 0 else -1
+        self._hand = Hand(pos, self.heading, self._hand_side, goal, now, best=self._hand_best)
+        print(f"\n[HAND] no nearer for {now - self._hand_t:.0f} s: along the wall, {'left' if self._hand_side > 0 else 'right'} hand on it")
+        self._ev("hand", pos=pos, side=self._hand_side, dist=round(d, 1))
+        self.state = self.MOVING
+        return True
+
+    def hand_leg(self, pos) -> bool:
+        """One stretch of it. False when he isn't at it."""
+        hand = self._hand
+        if hand is None:
+            return False
+        if pos is None:
+            return True
+        here, over = hand.leg(self, pos)
+        now = time.time()
+        if over is None and now - hand.began > float(self.cfg.get("hand_max_s", 240.0)):
+            over = "time"
+        self._hand_last = now
+        self._drive.clear()
+        self._pos_hist = deque()
+        self._anchor(here)
+        if over is not None:
+            self._hand = None
+            self._hand_best = min(self._hand_best, hand.best)
+            print(f"\n[HAND] over ({over}): {hand.metres:.0f} m along walls in {now - hand.began:.0f} s, {hand.legs} stretches")
+            self._ev("hand_over", pos=here, why=over, metres=round(hand.metres, 1), secs=round(now - hand.began, 1), legs=hand.legs)
+            if over not in ("free", "lost"):             # all round, or no end to it: the other hand next time
+                self._hand_side, self._hand_last = -self._hand_side, -1e9
+                self._hand_t, self._hand_bumps = now, 0
+            if self.r.planner_active:
+                self.r.planner.update_start(here[0], here[1])
+        return True
 
     def _unstick_towards_plan(self, pos, n):
         """

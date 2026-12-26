@@ -103,10 +103,13 @@ class Wall:
         self.w, self.n = w, (n if _dot(n, self.n) > 0 else (-n[0], -n[1]))
 
 
-def feel_along(nav, pos, into, side, still_wanted, max_s: float = 12.0):
+def feel_along(nav, pos, into, side, still_wanted, max_s: float = 12.0, slant: float = SLANT, aim: bool = False,
+               free_m: float = 0.0):
     """
     side: +1 = he runs to the right of `into` (as he sees it), -1 to the left.
     still_wanted(p, wall): does D* still want through this wall further on? Asked every two metres.
+    slant: how steeply he looks for the wall before he feels it; aim: turn by the compass (he isn't facing `into`);
+    free_m: without a wall he goes on this far before he calls it a gap (Hand).
     Returns (how it ended, where he is, the wall).
     """
     r, look, sign = nav.r, nav.r.mouse_look, int(nav.cfg.get("right_turn_sign", -1))
@@ -114,7 +117,8 @@ def feel_along(nav, pos, into, side, still_wanted, max_s: float = 12.0):
     wall, keys = Wall(into, nav._rot(into, side * sign * 90.0)), r.keys
     keys.stop_movement()
     keys.key_up("FORWARD")
-    look.turn(side * (90.0 - SLANT))
+    h0 = r.true_heading() if aim else None
+    look.turn(side * (90.0 - slant) if h0 is None else _turn(h0, nav._rot(into, side * sign * (90.0 - slant))) * sign)
     keys.key_down("FORWARD")
     t0 = t_moved = time.time()
     last = start = asked = pos
@@ -137,7 +141,7 @@ def feel_along(nav, pos, into, side, still_wanted, max_s: float = 12.0):
                     if q not in told:
                         told.add(q)
                         nav._blame_step(q, wall.n, 1.0, why="felt")
-                if wall.free >= (2 if wall.held else 3):
+                if wall.free >= (2 if wall.held else 3) and math.dist(p, start) >= (0.0 if wall.held else free_m):
                     how = "gap"
                     break
             elif now - t_moved > (0.9 if last == start else 0.7):
@@ -148,7 +152,7 @@ def feel_along(nav, pos, into, side, still_wanted, max_s: float = 12.0):
                     continue
                 how = "corner" if math.dist(p, start) >= 1.5 else None
                 break
-            want = nav._rot(wall.w, -side * sign * SLANT)        # along the wall as it turned out to be, slanting into it
+            want = nav._rot(wall.w, -side * sign * (SLANT if wall.held else slant))        # along the wall as it turned out to be, slanting into it
             off = _turn(h, want) * sign
             if abs(off) > 9.0:
                 look.nudge(max(-40.0, min(40.0, off)))
@@ -171,3 +175,85 @@ def feel_along(nav, pos, into, side, still_wanted, max_s: float = 12.0):
     nav._ev("felt", pos=here, frm=start, how=how, metres=round(math.dist(start, here), 1), secs=round(time.time() - t0, 1),
             wall=round(math.degrees(math.atan2(wall.w[0], wall.w[1])) % 180.0), held=len(told), side=side)
     return how, here, wall
+
+
+class Hand:
+    """
+    One hand on the wall (26 Dec, Bestine: 40 minutes in the landing yard of a starport. The way out was on the side away from
+    where he wanted to go; he crossed the ticket hall twice, 35 m from the door, and turned back). Bumping into things without
+    getting nearer means he is inside something. Then no guessing: along the wall, always the same hand on it, round every
+    corner and through every opening, until the way to the goal is free and he is nearer to it than where he began. That
+    leaves any room whose door is in its outer wall, known or not. One leg at a time: between them the runner looks after
+    the rest (danger, arrival).
+    """
+    NEARER_M, CLEAR_M, LOOK_M = 2.0, 1.6, 25.0
+
+    def __init__(self, pos, into, side, goal, now, best=None):
+        self.start, self.into, self.side, self.goal = pos, _unit(*into), side, goal
+        # (nearer than he has ever been on this walk: against the west wall of a yard he was near, and it was no way out)
+        self.hit_m, self.began = min(math.dist(pos, goal), 1e9 if best is None else best), now
+        self.best = self.hit_m
+        self.walls, self.metres, self.away = [], 0.0, 0.0
+        self.empty, self.stood, self.legs = 0, 0, 0
+        self.seek = self.bend = self.round = False
+
+    def free_way(self, p, n) -> bool:
+        """Nearer than where he began, and nothing he has felt between him and the goal."""
+        d = math.dist(p, self.goal)
+        if d > self.hit_m - self.NEARER_M:
+            return False
+        g = _unit(self.goal[0] - p[0], self.goal[1] - p[1])
+        if n is not None and _dot(n, g) > 0.2:
+            return False
+        for q in self.walls:
+            v = (q[0] - p[0], q[1] - p[1])
+            t = _dot(v, g)
+            if 0.0 < t < min(d, self.LOOK_M) and abs(v[0] * g[1] - v[1] * g[0]) < self.CLEAR_M:
+                return False
+        return True
+
+    def leg(self, nav, pos):
+        """One stretch. Returns (where he is, None or why it is over: "free", "round", "lost", "stands")."""
+        sign = int(nav.cfg.get("right_turn_sign", -1))
+        got, bent, self.bend = [0], self.bend, False
+
+        def on(p, wall):
+            self.walls += wall.held[got[0]:]
+            got[0] = len(wall.held)
+            self.away = max(self.away, math.dist(p, self.start))
+            self.round = self.away > 12.0 and math.dist(p, self.start) < 4.0
+            self.best = min(self.best, math.dist(p, self.goal))
+            return not self.round and not self.free_way(p, wall.n)
+        how, here, wall = feel_along(nav, pos, self.into, self.side, on, slant=SLANT if bent or not self.seek else 60.0,
+                                     aim=True, free_m=5.0 if bent else 14.0 if self.seek else 0.0)
+        self.legs += 1
+        self.walls += wall.held[got[0]:] if len(wall.held) > got[0] else []
+        self.metres += math.dist(pos, here)
+        self.away = max(self.away, math.dist(here, self.start))
+        back = (-wall.w[0], -wall.w[1])
+        self.stood = self.stood + 1 if how is None else 0
+        self.empty = self.empty + 1 if how == "gap" and not wall.held else 0
+        self.seek = how == "gap"
+        self.round = self.round or self.away > 12.0 and math.dist(here, self.start) < 4.0
+        if self.round:
+            return here, "round"
+        if how == "plan" or (how != "corner" and self.free_way(here, None if how == "gap" else wall.n)):
+            return here, "free"
+        if self.empty >= 4:
+            return here, "lost"
+        if self.stood >= 4:
+            return here, "stands"
+        if how == "gap":
+            # it may only bend away from him: first a bit more towards it; nothing there: round the edge, the same hand on it
+            self.bend = bool(wall.held)
+            self.into = nav._rot(wall.n, -self.side * sign * 40.0) if self.bend else \
+                nav._rot(wall.n, -self.side * sign * 50.0) if bent else back
+        elif how == "corner":
+            self.walls.append((here[0] + wall.w[0], here[1] + wall.w[1]))
+            self.into = wall.w
+        elif how is None:
+            self.walls.append((here[0] + self.into[0], here[1] + self.into[1]))
+            self.into = nav._rot(self.into, self.side * sign * 45.0)
+        else:
+            self.into = wall.n
+        return here, None

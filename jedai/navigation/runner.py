@@ -3131,6 +3131,9 @@ class NavigationRunner:
             self._log_walk_frame(frame, pos, spd_pct)
             if self._look_then_move(pos):
                 continue
+            if nav.hand_leg(pos):                       # 26 Dec: one hand on the wall till he is out (wall_feel.Hand)
+                self._hopping = nav.hops()
+                continue
             steer = nav.tick(pos, spd_pct, arrow, dist)
             est = (nav.target_wx, nav.target_wz) if nav.target_wx is not None else None
             self.rec.tick(frame, pos=pos, height=self.player[1], layer=self.planet, coords_raw=self.last_raw_coords, dist=dist,
@@ -3182,6 +3185,9 @@ class NavigationRunner:
                 self._dismount_spot = pos
                 self._dismount_dist = dist
                 k.key_down("FORWARD")
+            elif steer == "RECAL" and nav.hand_begin(pos):
+                k.key_up("FORWARD")
+                continue
             elif steer == "RECAL":
                 felt = nav.feel_the_wall(pos)           # 25 Dec: along it, pushing: surer than looking, and quicker
                 if felt is None:

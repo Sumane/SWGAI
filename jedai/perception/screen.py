@@ -15,6 +15,8 @@ class Screen:
     On Linux `display` picks the X display (e.g. ":2", the game's own window).
     """
 
+    SMALL_W = 1000                          # no game window of ours is narrower
+
     def __init__(self, monitor_index: int, display: str | None = None):
         self.monitor_index = monitor_index
         self.display = display
@@ -40,6 +42,14 @@ class Screen:
                                f"this display has monitors 1..{len(mons) - 1}")
         frame = cv2.cvtColor(np.array(sct.grab(mons[self.monitor_index])), cv2.COLOR_BGRA2BGR)
         self.note(frame)
+        if frame.shape[1] < self.SMALL_W and self.display:
+            # 26 Dec: opened while the game's display was still 640x480; mss keeps the size it measured first, so for five
+            # minutes boot saw the top left corner of the login screen. Measure again at the next look.
+            try:
+                sct.close()
+            except Exception:  # noqa: BLE001 - gone is gone
+                pass
+            self._sct = None
         return frame
 
     def close(self) -> None:

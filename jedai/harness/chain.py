@@ -393,7 +393,17 @@ class Chain:
             return Result("failed", "no_position")
         if math.dist(pos, mid) >= out + 4.0:
             return Result("ok", "outside")
-        points = [term] if math.dist(pos, door) > math.dist(term, door) else []
+        points = []
+        if math.dist(pos, door) > math.dist(term, door):
+            # still on the landing side. bens_hut_1e: straight at the terminal, and the wall of the hall was between. So by the
+            # recorded walk from the landing place if he is at it, and to a point well inside the hall: his map knows the rest
+            land = [tuple(q) for q in port.get("to_terminal") or ()]
+            i = min(range(len(land)), key=lambda k: math.dist(pos, land[k]), default=None)
+            if i is not None and math.dist(pos, land[i]) <= 12.0:
+                for q in land[i:]:
+                    if math.dist(q, points[-1] if points else pos) >= 9.0 and math.dist(q, term) >= 9.0:
+                        points.append(q)
+            points.append(min(way, key=lambda q: abs(math.dist(q, term) - 12.0)))
         for q in way:
             if math.dist(q, points[-1] if points else pos) >= 9.0 and math.dist(q, door) >= 4.0:
                 points.append(q)
