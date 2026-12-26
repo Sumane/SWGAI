@@ -17,7 +17,7 @@ from ..control.channel import CommandChannel
 from ..control.keys import KeyClient, kill_pressed, load_turn_cal, load_turn_keys, save_turn_keys
 from ..perception import blips, chat_box, target
 from ..perception.health import Hurt, bars
-from .flee import Alarm, Dangers, way_back
+from .flee import Alarm, Dangers, Wary, way_back
 from ..perception.pixel_font import PixelHud
 from ..perception.depth_columns import column_rays
 from ..perception.depth_model import DepthModel
@@ -952,6 +952,7 @@ class NavigationRunner:
             facing = None if heading is None else math.degrees(math.atan2(heading[0], heading[1]))
             seen = blips.around(frame, facing)
             self._tar_blip(seen, pos)
+            self._keep_clear(seen, pos, now)
             if lost is not None:
                 print(f"\n[danger] he has lost {lost}% of his health; ringed on the radar: {seen or 'nobody'}")
                 self.rec.event("hurt", frame, pos=pos, lost=lost, bars=bars(frame), ringed=seen)
@@ -987,6 +988,15 @@ class NavigationRunner:
         g = nav.known_target or (nav.target_wx, nav.target_wz)
         spot = min(self.dangers.places, key=lambda p: math.dist(p, g))
         return (spot, g) if math.dist(spot, g) <= m else None
+
+    wary = None                                  # a Wary: on trips out of town he keeps clear of the red rings
+
+    def _keep_clear(self, seen, pos, now):
+        """New places of the red rings: does the point he is making for still do? (Wary.way_round, Navigator._dstar_goal)"""
+        if self.wary is None or pos is None or not self.wary.look(seen, pos, now):
+            return
+        turned = self.navigator.steer_clear(pos, now)
+        self.rec.event("wary", shot=False, pos=pos, who=[(round(x), round(z)) for x, z in self.wary.told], turned=turned)
 
     def _danger_cells(self) -> dict:
         c = self.cfg

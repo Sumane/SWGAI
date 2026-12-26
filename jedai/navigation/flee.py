@@ -13,6 +13,7 @@ there is the ground he has just walked: back along it nothing is in the way. So:
 from __future__ import annotations
 
 import heapq
+import heapq
 import math
 import time
 
@@ -121,4 +122,88 @@ class Dangers:
                     v = most * (1.0 - math.hypot(i, j) * res / radius_m)
                     if v > out.get((cx + i, cz + j), 0.0):
                         out[(cx + i, cz + j)] = v
+        return out
+
+
+class Wary:
+    """Keeps clear of who has a red ring on the radar, while he walks (Marc, 26 Dec: "threat avoidance via the minimap").
+    Every look gives places; the ring pulses, so one that isn't seen this time stays for keep_s. There is a price
+    round each of them, never a wall: if there is no other way he still goes through. Only on trips out of town: in the
+    cities red rings stand everywhere and none has bitten."""
+
+    def __init__(self, most: float = 12.0, radius_m: float = 90.0, keep_s: float = 12.0, step_m: float = 12.0):
+        self.most, self.radius, self.keep, self.step = most, radius_m, keep_s, step_m
+        self.who, self.told = [], []                # [(x, z, last seen)], and where they stood when that last changed
+
+    def look(self, seen, pos, now: float) -> bool:
+        """seen: [(bearing from north, metres)]. True when the picture has changed."""
+        spots = [(pos[0] + m * math.sin(math.radians(b)), pos[1] + m * math.cos(math.radians(b))) for b, m in seen]
+        old = [w for w in self.who if now - w[2] <= self.keep]
+        for x, z in spots:                                       # the same one, a few steps on
+            near = min(old, key=lambda w: math.dist(w[:2], (x, z)), default=None)
+            if near is not None and math.dist(near[:2], (x, z)) <= 35.0:
+                old.remove(near)
+        self.who = [(x, z, now) for x, z in spots] + old
+        here = [w[:2] for w in self.who]
+        same = len(here) == len(self.told) and all(min((math.dist(p, q) for q in self.told), default=1e9) <= self.step for p in here)
+        if not same:
+            self.told = here
+        return not same
+
+    def price(self, x: float, z: float) -> float:
+        """What a metre costs here: 1, and up to `most` more beside one of them. Two are worse than one."""
+        return 1.0 + self.most * sum(max(0.0, 1.0 - math.dist((x, z), w) / self.radius) ** 2 for w in self.told)
+
+    def way_round(self, pos, goal, ahead_m: float = 80.0, look_m: float = 280.0, cell: float = 10.0):
+        """The point to make for now: about ahead_m along the cheapest way to the goal (or look_m towards it). None: nobody
+        is anywhere near the straight line, go on as ever. The fine map stays out of it: one circle of prices there is
+        25,000 cells, and he would stand still for minutes."""
+        d = math.dist(pos, goal)
+        if not self.told or d < 25.0:
+            return None
+        k = min(1.0, look_m / d)
+        end = (pos[0] + (goal[0] - pos[0]) * k, pos[1] + (goal[1] - pos[1]) * k)
+        n = max(1, int(d * k / cell))
+        line = [(pos[0] + (end[0] - pos[0]) * i / n, pos[1] + (end[1] - pos[1]) * i / n) for i in range(n + 1)]
+        if max(self.price(*q) for q in line) < 1.02:
+            return None
+        node = lambda q: (round((q[0] - pos[0]) / cell), round((q[1] - pos[1]) / cell))
+        at = lambda c: (pos[0] + c[0] * cell, pos[1] + c[1] * cell)
+        goal_c, most, cost = node(end), int(look_m / cell) + 14, {}
+        best, came, heap, done = {(0, 0): 0.0}, {}, [(0.0, (0, 0))], set()
+        while heap:
+            _, c = heapq.heappop(heap)
+            if c == goal_c:
+                break
+            if c in done:
+                continue
+            done.add(c)
+            for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                e = (c[0] + i, c[1] + j)
+                if abs(e[0]) > most or abs(e[1]) > most or e in done:
+                    continue
+                if e not in cost:
+                    cost[e] = self.price(*at(e))
+                g = best[c] + math.hypot(i, j) * cost[e]
+                if g < best.get(e, 1e18):
+                    best[e], came[e] = g, c
+                    heapq.heappush(heap, (g + math.dist(e, goal_c), e))
+        if goal_c not in came:
+            return None
+        way = [goal_c]
+        while way[-1] in came:
+            way.append(came[way[-1]])
+        way = [at(c) for c in reversed(way)]
+        # as far along it as the straight line there costs hardly more than the way itself
+        out, walked, spent = way[min(1, len(way) - 1)], 0.0, 0.0
+        for a, b in zip(way, way[1:]):
+            walked += math.dist(a, b)
+            spent += math.dist(a, b) * self.price(*b)
+            m = max(1, int(math.dist(pos, b) / cell))
+            straight = math.dist(pos, b) * sum(self.price(pos[0] + (b[0] - pos[0]) * i / m, pos[1] + (b[1] - pos[1]) * i / m)
+                                               for i in range(1, m + 1)) / m
+            if straight <= 1.1 * spent + 2.0:
+                out = b
+            if walked >= ahead_m:
+                break
         return out

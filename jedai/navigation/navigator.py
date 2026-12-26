@@ -477,6 +477,11 @@ class Navigator:
         far along the straight line to it (a carrot). Keeps D* fast in Python;
         the carrot moves on as the bot gets near it.
         """
+        wary = getattr(self.r, "wary", None)
+        round_ = wary.way_round(pos, (tx, tz)) if wary is not None else None
+        if round_ is not None:
+            self._horizon = min(80.0, max(16.0, math.dist(pos, round_)))
+            return round_[0], round_[1], math.dist(round_, (tx, tz)) > 1.0
         horizon = float(self.cfg.get("dstar_horizon_m", 300.0))
         dx, dz = tx - pos[0], tz - pos[1]
         d = math.hypot(dx, dz)
@@ -527,6 +532,27 @@ class Navigator:
         except Exception:  # noqa: BLE001 - then he plans less far, that's all
             return None
         return None if m is None else m * float(getattr(pl, "resolution", 1.0))
+
+    _cleared_t = 0.0
+
+    def steer_clear(self, pos, now, every_s: float = 5.0) -> bool:
+        """The red rings have moved: if the way round them now begins somewhere else, make for that. True if it does."""
+        if self._goal_xy is None or now - self._cleared_t < every_s:
+            return False
+        want = self.r.wary.way_round(pos, self._goal_xy)
+        have = self._carrot or self._goal_xy
+        if want is None or math.dist(want, pos) < 5.0:
+            return False
+        turn = math.atan2(want[1] - pos[1], want[0] - pos[0]) - math.atan2(have[1] - pos[1], have[0] - pos[0])
+        if abs(math.degrees(math.atan2(math.sin(turn), math.cos(turn)))) < 15.0:
+            return False
+        self._cleared_t = now
+        if not self.mounted:
+            self.r.keys.key_up("FORWARD")           # (as in _advance_carrot: planning takes a moment)
+            self.note_stopped()
+            self.r._hopping = True
+        self._set_target(self._goal_xy[0], self._goal_xy[1], self._est_dist_at_last, pos)
+        return True
 
     def _advance_carrot(self, pos):
         """Move the carrot on once the bot is halfway to it."""

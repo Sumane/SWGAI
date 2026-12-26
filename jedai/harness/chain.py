@@ -402,7 +402,16 @@ class Chain:
         if not walk and d > 150.0 and self.settings.raw.get("harness", {}).get("mount_key") \
                 and not self.state.get("mounted", False):
             self.step("mount", f"{d:.0f} m to go")
-        res = self.step("navigate_to", f"{d:.0f} m to {key}", x=b["x"], z=b["z"], label=key, radius=b["radius"])
+        runner = None
+        if wild and "navigate_to" in (self.registry.names() if getattr(self, "registry", None) else ()):
+            from ..navigation.flee import Wary                 # out there he keeps clear of the red rings on the radar
+            runner = self.registry.get("navigate_to").runner
+            runner.wary = Wary()
+        try:
+            res = self.step("navigate_to", f"{d:.0f} m to {key}", x=b["x"], z=b["z"], label=key, radius=b["radius"])
+        finally:
+            if runner is not None:
+                runner.wary = None
         if not res.ok and self._died(res):
             return Result("failed", "dead", {"badge": key})
         if res.ok:
