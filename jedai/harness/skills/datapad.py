@@ -355,6 +355,7 @@ class CleanWaypoints(Skill):
         keys = self.runner.keys
         if self._ocr() is None:
             return Result("failed", "no_ocr")
+        zoom_ok = callable(getattr(self._ocr(), "readtext", None))   # the enlarged re-read needs a real reader
         # this run's step files only (an anomaly copies them)
         out_dir = self._dir()
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -376,6 +377,17 @@ class CleanWaypoints(Skill):
                     frame, boxes = self._waypoints_tab(frame, boxes, region)
                 labels = [lb for lb in waypoint_labels(boxes, region, prefixes, keep, names)
                           if norm(lb[0]) not in skipped]
+                if not labels and zoom_ok:
+                    # 26 Dec (Dee'ja Peak, after the dialog deadlock): a waypoint label wrapped over two
+                    # lines ("route_walk_" / "door") is small blue-on-blue text: the native read came back
+                    # "ute wa" + "door", so neither the prefix nor reads_like ever matched and clean saw an
+                    # empty panel - five waypoints_not_cleaned escalations. Same cure as the frog window
+                    # (n73): read the grid again enlarged; _zoom_ocr maps the boxes back to full-frame px.
+                    x0, y0, x1, y1 = region
+                    zoom = self._zoom_ocr(frame, 0, 0,
+                                          rect=(x0 + int(0.225 * (x1 - x0)), y0, x1, y1))
+                    labels = [lb for lb in waypoint_labels(zoom, region, prefixes, keep, names)
+                              if norm(lb[0]) not in skipped]
                 if dry_run:
                     self._annotate(frame, region, labels, out_dir / "dry_run.jpg")
                     return Result("ok", "dry_run", {"would_delete": [lb[0] for lb in labels],

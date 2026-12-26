@@ -905,6 +905,52 @@ def test_clean_waypoints_panel_cross_no_effect_is_an_anomaly(tmp_path, monkeypat
     assert [cl for cl in Runner.keys.clicks if cl[0] > 2500] == [(2543, 441, "left")]
 
 
+def test_clean_waypoints_reads_wrapped_label_enlarged(tmp_path, monkeypatch):
+    """26 Dec, Dee'ja Peak: the grid label of a wrapped waypoint ("route_walk_" / "door") is small
+    blue-on-blue text; the native read came back "ute wa" + "door", no prefix match, and clean saw an
+    empty panel (five waypoints_not_cleaned escalations). The enlarged re-read of the grid - n73's cure
+    for the frog window - must find the label and delete it."""
+    import numpy as np
+    from jedai.harness.skills import datapad as dp
+
+    monkeypatch.setattr(dp.CleanWaypoints, "_dir", staticmethod(lambda: tmp_path / "datapad"))
+    misread = [("datapad", (570, 230, 640, 246)), ("ute wa", (820, 324, 854, 332)),
+               ("door", (825, 335, 851, 347)), ("waypoints", (665, 257, 721, 269))]
+    enlarged = [("route_walk_", (820, 324, 882, 332)), ("door", (825, 335, 851, 347))]
+
+    class Keys:
+        def __init__(self):
+            self.clicks, self.pressed = [], []
+        def combo(self, *k): pass
+        def click(self, x, y, b="left"): self.clicks.append((x, y, b))
+        def press(self, k): self.pressed.append(k)
+
+    class Runner:
+        keys = Keys()
+        class hud:
+            class waypoint_reader:
+                ocr = type("OCR", (), {"readtext": staticmethod(lambda *a, **k: [])})()
+        class screen:
+            @staticmethod
+            def grab(): return np.zeros((1440, 2560, 3), np.uint8)
+
+    c = dp.CleanWaypoints(Runner, FakeSettings(), sleep=lambda _: None)
+    looks = iter([misread, misread, [], [("really destroy route_walk_door ?", (1191, 701, 1349, 715))],
+                  [], misread])          # grid, tab, radial, confirm, after_yes, grid
+    c._look = lambda label="look": (Runner.screen.grab(), next(looks, []))
+
+    rect_calls = {"n": 0}
+    def fake_zoom(*a, **k):
+        if k.get("rect") is not None:               # the label retry over the grid
+            rect_calls["n"] += 1
+            return enlarged if rect_calls["n"] == 1 else []
+        return [("4) destroy", (900, 372, 960, 384))]   # the radial menu round the click
+    c._zoom_ocr = fake_zoom
+    res = c.run(WorldState(":memory:"))
+    assert res.ok, (res.status, res.reason)
+    assert "route_walk_" in res.data["deleted"]
+
+
 def test_ensure_chatlog_turns_it_back_on(tmp_path):
     """/logChat answered OFF (it was on, the toggle switched it off): type it again."""
     from jedai.navigation.runner import NavigationRunner
