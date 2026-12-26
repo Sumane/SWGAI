@@ -66,3 +66,15 @@ def test_only_on_a_trip_out_of_town(tmp_path, monkeypatch, wild):
     ch.step = lambda *a, **k: seen.append(runner.wary) or step(*a, **k)
     ch.badge("badge_fountain", walk=True, wild=wild)
     assert (seen[0] is not None) is wild and runner.wary is None
+
+
+def test_townspeople_do_not_keep_him_in_town():
+    """26 Dec, Bestine: the real places. One red ring at (-1500, -3525), the starport at (-1361, -3600)."""
+    port, he, hut, him = (-1361.2, -3600.0), (-1427.0, -3572.0), (-4512.0, -2270.0), (-1500.0, -3525.0)
+    b, m = math.degrees(math.atan2(him[0] - he[0], him[1] - he[1])) % 360, math.dist(he, him)
+    without, w = Wary(), Wary(towns=[port])
+    without.look([(b, m)], he, 0), w.look([(b, m)], he, 0)
+    assert without.way_round(he, hut) is not None and w.way_round(he, hut) is None
+    out = (-1900.0, -3370.0)                                   # and outside they count again
+    w.look([(293, 150)], out, 20)
+    assert w.way_round(out, hut) is not None

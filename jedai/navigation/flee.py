@@ -131,13 +131,18 @@ class Wary:
     round each of them, never a wall: if there is no other way he still goes through. Only on trips out of town: in the
     cities red rings stand everywhere and none has bitten."""
 
-    def __init__(self, most: float = 12.0, radius_m: float = 90.0, keep_s: float = 12.0, step_m: float = 12.0):
+    def __init__(self, most: float = 12.0, radius_m: float = 90.0, keep_s: float = 12.0, step_m: float = 12.0,
+                 towns=(), town_m: float = 300.0):
         self.most, self.radius, self.keep, self.step = most, radius_m, keep_s, step_m
+        self.towns, self.town = [tuple(t) for t in towns], town_m      # the ports: round them stand townspeople
         self.who, self.told = [], []                # [(x, z, last seen)], and where they stood when that last changed
 
     def look(self, seen, pos, now: float) -> bool:
         """seen: [(bearing from north, metres)]. True when the picture has changed."""
         spots = [(pos[0] + m * math.sin(math.radians(b)), pos[1] + m * math.cos(math.radians(b))) for b, m in seen]
+        # 26 Dec, Bestine: a red ring 160 m from the starport, on his way out, and he went round and round among the houses
+        # for ten minutes to keep clear of it. Who stands in a town is no threat.
+        spots = [p for p in spots if all(math.dist(p, t) > self.town for t in self.towns)]
         old = [w for w in self.who if now - w[2] <= self.keep]
         for x, z in spots:                                       # the same one, a few steps on
             near = min(old, key=lambda w: math.dist(w[:2], (x, z)), default=None)

@@ -406,7 +406,7 @@ class Chain:
         if wild and "navigate_to" in (self.registry.names() if getattr(self, "registry", None) else ()):
             from ..navigation.flee import Wary                 # out there he keeps clear of the red rings on the radar
             runner = self.registry.get("navigate_to").runner
-            runner.wary = Wary()
+            runner.wary = Wary(towns=[(p["x"], p["z"]) for p in load_world_points().get(here, {}).get("travel", [])])
         try:
             res = self.step("navigate_to", f"{d:.0f} m to {key}", x=b["x"], z=b["z"], label=key, radius=b["radius"])
         finally:
