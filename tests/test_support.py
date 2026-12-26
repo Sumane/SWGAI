@@ -122,3 +122,32 @@ def test_frog_rereads_the_window_when_the_native_read_garbles_it(monkeypatch, tm
     r = s.run(None, who="Character", say=["Character Options"])
     assert r.ok and r.data["turns"][0]["said"] == "character options"
     assert clicks == [(235, 440), (450, 1310)]        # the clean row, then the OK the native read missed
+
+
+def test_frog_rereads_once_when_the_window_is_still_rendering(monkeypatch, tmp_path):
+    """26 Dec try 5: at +2 s the builder had rendered three garbled fragments; the sparse read anchored a
+    tiny 2x region. A sparse first read must be taken once more after a breath."""
+    s, _chats, clicks = make(monkeypatch, tmp_path, sp.Frog, target=("Character Builder Terminal", 2))
+    st = {"open": False, "w": 0}
+    chat = s.runner.keys.chat
+    s.runner.keys.chat = lambda t: (chat(t), st.update(open=st["open"] or "defaultAction" in t))
+    sparse = [("objectives pleate select only te items which", (160, 250, 400, 270)),
+              ("512 we", (160, 280, 220, 300)), ("3ezzizozwwb@i", (160, 310, 300, 330))]
+
+    def look(ocr, img, x0=0, y0=0):
+        if not st["open"]:
+            return []
+        if img.shape[1] < 2000:                       # the 2x crop of the whole window
+            return [("character options", (24, 472, 684, 512)), ("ok", (744, 2212, 824, 2252))]
+        st["w"] += 1
+        if st["w"] == 1:
+            return sparse                             # first window read: still rendering
+        return [("character builder", (70, 206, 300, 224)), ("jump to lightspeed", (70, 400, 400, 420)),
+                ("character dpbdons", (70, 430, 400, 450)), ("ttenis", (70, 460, 300, 480)),
+                ("cancel", (70, 1300, 200, 1320)), ("back", (220, 1300, 300, 1320))]
+
+    monkeypatch.setattr(sp, "ocr_boxes", look)
+    monkeypatch.setattr("jedai.harness.skills.converse.ocr_boxes", look)
+    r = s.run(None, who="Character", say=["Character Options"])
+    assert r.ok and r.data["turns"][0]["picture"].endswith("_0b.jpg")
+    assert clicks == [(235, 440), (450, 1310)]

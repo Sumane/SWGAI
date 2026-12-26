@@ -194,6 +194,9 @@ class Frog(_Support):
         self.sleep(2.0)
         for step, wanted in enumerate(list(say) + [None]):
             lines, pic = self._read(before, f"frog_{stamp}", step)
+            if wanted is not None and step == 0 and len(lines) < 5 and ok_button(lines) is None:
+                self.sleep(1.5)          # the window renders in: a sparse first read would anchor a tiny
+                lines, pic = self._read(before, f"frog_{stamp}", f"{step}b")   # 2x region (26 Dec try 5)
             data["turns"].append({"lines": [ln["text"] for ln in lines], "picture": pic})
             print(f"[frog] {step}: " + " | ".join(ln["text"] for ln in lines[:30]))
             if not lines and step == 0:
