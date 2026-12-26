@@ -53,6 +53,7 @@ def main():
     g.add_argument("--stop", type=float, default=5.0)
     g.add_argument("--walk", action="store_true", help="walk there, never mount (swoops can't cross water edges)")
     b = sub.add_parser("badge"); b.add_argument("key")
+    b.add_argument("--wild", action="store_true", help="outside the city, up to 4 km: only a badge Marc has said yes to")
     b.add_argument("--planet", default=None, help="the planet it's on: refuses if he is on another")
     b.add_argument("--walk", action="store_true", help="walk there, never mount")
     sub.add_parser("recover")
@@ -214,7 +215,7 @@ def main():
             res = chain.go_to(a.x, a.z, "route_goto", stop=a.stop,
                               mount_over_m=float("inf") if a.walk else 150.0)
         elif a.goal == "badge":
-            res = chain.badge(a.key, planet=a.planet, walk=a.walk)
+            res = chain.badge(a.key, planet=a.planet, walk=a.walk, wild=a.wild)
         else:
             res = chain.recover_if_dead() or "not dead: nothing to do"
         print(f"\n[go] {res}")

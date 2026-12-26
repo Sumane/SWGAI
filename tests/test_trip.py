@@ -1,6 +1,7 @@
 """scripts/trip.py: several flights, resumable, never buys the same ticket twice (24 Dec)."""
 import importlib.util
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -284,3 +285,21 @@ def test_walks_inside_the_city_and_a_failed_one_doesnt_end_the_benchmark(tmp_pat
     assert [s[0] + "@naboo" for s in seen] == legs
     trip = json.loads((tmp_path / "b.json").read_text())
     assert [x["done"] for x in trip["legs"]] == [True, False, True] and trip["legs"][1]["skipped"]
+
+
+@pytest.mark.parametrize("pos, args, ok", [((3400.0, -5617.0), {"wild": True}, True), ((3400.0, -5617.0), {}, False),
+                                           ((2000.0, -5617.0), {"wild": True}, False)])
+def test_out_into_the_wild_only_when_it_is_said(tmp_path, monkeypatch, pos, args, ok):
+    """26 Dec, Marc: "Ok, bens hut." Up to 4 km, for a trip that says so."""
+    ch = _badger(tmp_path, monkeypatch, pos=pos, city=False)
+    r = ch.badge("badge_fountain", walk=True, **args)
+    assert r.ok is ok and bool(ch.calls) is ok
+
+
+def test_bens_hut_is_within_reach_of_bestine():
+    from jedai.data import load_world_points
+    from jedai.harness.chain import Chain
+    t = load_world_points()["tatooine"]
+    hut = next(b for b in t["badges"] if b["key"] == "badge_bens_hut")
+    port = next(p for p in t["travel"] if p["name"] == "Bestine Starport")
+    assert math.dist((hut["x"], hut["z"]), (port["x"], port["z"])) < Chain.WILD_MAX_M

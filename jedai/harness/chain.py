@@ -372,12 +372,16 @@ class Chain:
 
     BADGE_MAX_M = 900.0         # further than this he has to fly nearer first
 
-    def badge(self, key: str, planet: str | None = None, walk: bool = False) -> Result:
+    WILD_MAX_M = 4000.0
+
+    def badge(self, key: str, planet: str | None = None, walk: bool = False, wild: bool = False) -> Result:
         """
         Go and get one exploration badge on the planet he's on. Only ones marked as inside a city (Marc,
         24 Dec: "only do ones within city limits so as not to get the bot killed"), and only from close
         by: a long way overland leaves the city, however civilised both ends are. Earned = the game said
         so in the chat.
+        wild: this one trip may leave the city (Marc, 26 Dec: "Ok, bens hut. If it fails, he needs more preparation").
+        Said for each trip on the command line, never a setting.
         """
         here = self.settings.planet
         if planet and planet != here:
@@ -385,7 +389,7 @@ class Chain:
         b = next((b for b in load_world_points().get(here, {}).get("badges", []) if b["key"] == key), None)
         if b is None:
             return Result("failed", "unknown_badge", {"badge": key, "here": here})
-        if not b.get("city"):
+        if not b.get("city") and not wild:
             return Result("failed", "badge_outside_city", {"badge": key})
         if self.state.has_badge(key):
             return Result("ok", "already_have_it", {"badge": key})
@@ -393,7 +397,7 @@ class Chain:
         if pos is None:
             return Result("failed", "no_position")
         d = math.hypot(b["x"] - pos[0], b["z"] - pos[1])
-        if d > self.BADGE_MAX_M:
+        if d > (self.WILD_MAX_M if wild else self.BADGE_MAX_M):
             return Result("failed", "badge_too_far", {"badge": key, "dist": round(d)})
         if not walk and d > 150.0 and self.settings.raw.get("harness", {}).get("mount_key") \
                 and not self.state.get("mounted", False):
