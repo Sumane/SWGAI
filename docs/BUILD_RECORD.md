@@ -49,6 +49,7 @@ Older history (before 24 Dec): `REORGANISATION.md`, `VISION_NAV_PLAN.md`, `NAV_S
 | n76 | aff704e | keeps clear of red rings on the radar (`flee.Wary`, `Navigator.steer_clear`) | simulator: near 36 mobs without it, 2 with. Live: shied at a townsman in Bestine |
 | n77 | 26 Dec, 07:25 | red rings within 300 m of a port don't count | no more shying in town; not yet seen outside |
 | n78 | 4f99231, 26 Dec 08:17 | out of the starport by its door: `port_around`, `leave_port` (to the terminal, then the recorded way in backwards, through the door, ten metres clear); `Wary(blocks=...)` makes the building just left dear ground | bens_hut_1e, 26 Dec |
+| (agent) | 26 Dec, 08:50 | `docs/SKILLS_AND_ARMOUR.md` (Claude 155 A): whole damage-taken order, Tatooine enemy table, encumbrance vs pools, dismount, novices — every number tagged SRC/WHY/REASON/VERIFY | sent to Claude (139); [VERIFY] list needs in-game reads |
 
 ## 3. Learned the hard way
 

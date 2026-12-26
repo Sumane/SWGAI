@@ -52,3 +52,4 @@ Marc, 26 Dec 2026: "ensure EVERYTHING we build gets recorded, including ideas an
 | Krayt Skeleton, 3.4 km from Bestine: a dangerous badge from the same town as Ben's Hut | Claude, 26 Dec | open |
 | The port bumps lie on a ring-shaped wall: get out by its door (east, -1292,-3591), not by finding a "gate" — the old "walled town" read was probably wrong | Claude, 26 Dec | in use (n78, bens_hut_1e) |
 | Relay the game ports only inside the tailnet (tools/port_relay.py, UDP 44453/62/63 + TCP 44455 on the tailscale IP to the server's loopback): no funnel, no router ports | agent, 26 Dec | in use |
+| Damage-mechanics findings (155 A doc): PSG has NO skill gate in Core3 source ("useless without shield skill" unsupported); encumbrance lowers stats (str/con/qui/sta/foc/wil), not the HAM pools; dismount on knockdown is unconditional, novices grant no knockdown_defense; no crits exist; rider gear never applied on a swoop | agent, 26 Dec | in docs/SKILLS_AND_ARMOUR.md |
