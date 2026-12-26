@@ -7,8 +7,9 @@ Written 26 Dec 2026 for Claude's task 155 A. Every number carries a tag:
 - **[REASON]** — my reasoning from [SRC] facts. Sound, but not measured.
 - **[VERIFY]** — must be seen in game (numbers live in `.iff` templates that are not in the source tree, or in Sumane's live state).
 
-The `.iff` object/creature templates (weapon damage, creature `chanceHit`, armor rating values, resist numbers) are **not** in the source
-tree — the source has the *machinery*, the templates have the *numbers*. Wherever a number is missing here, it is a [VERIFY] item in §6.
+The `.iff` object templates (weapon damage, armor rating *values*) are still **not** in the source tree — but the **creature** stats
+(`chanceHit`, `damageMin`/`damageMax`, `baseHAM`) **are** in the public **Lua** (`bin/scripts/mobile/tatooine/*.lua`) **[SRC, Claude
+163]**: the source has the machinery *and*, for creatures, the numbers. Wherever a number is still missing here, it is a [VERIFY] item in §6.
 
 ---
 
@@ -44,7 +45,7 @@ For |acc − def| ≤ 50 this is simply **toHit ≈ 75 + (acc − def)/2**. **[S
 | −150 | 25 |
 
 **Attacker accuracy** (:1949-2005) **[SRC]**:
-- AI creature: `getChanceHit() * 100` — `chanceHit` is a float on the creature template (**.iff, not in source → [VERIFY]** per enemy).
+- AI creature: `getChanceHit() * 100` — `chanceHit` is a float on the creature's **Lua** template (`bin/scripts/mobile/tatooine/*.lua`) **[SRC]**; per-enemy values in the §2 table.
 - Player: weapon's accuracy mods + `private_*` + `attack_accuracy` + `melee_accuracy`/`ranged_accuracy`. If total = 0 → **−15** unskilled
   penalty (:1979-1980, with a TODO comment that it might be −50 or −125).
 
@@ -119,9 +120,10 @@ Spill-over between damaged pools: `(0.0834 × numSpillOverPools) / max(poolsDama
 
 ## 2. Hard Tatooine enemies vs Sumane — the table
 
-**Numbers status.** `tusken_raider (19)` and `dune_lizard (18)` are Claude's cites / wiki **[WHY]** — I could not confirm them in the
-source tree (creature stats are `.iff`). Warband and bandit: no numbers available **[VERIFY]**. All hit chances and per-hit damage
-below are computed from the [SRC] formulas with those [WHY] numbers plugged in, and **must be confirmed in game** (§6).
+**Numbers status — now [SRC].** Claude 163: the creature stats are in the public source as **Lua**, not `.iff`:
+`bin/scripts/mobile/tatooine/*.lua` (`level`, `chanceHit`, `damageMin`/`damageMax`, `baseHAM`/`baseHAMmax`). Every creature number
+in the tables below was read from those files on 26 Dec **[SRC]**. Still **[VERIFY]**: Sumane's real HAM pools (bar pixels, §2.2),
+the damage *type* each creature deals (kinetic assumed for the resist), and the in-game confirmation pass (§6).
 
 ### 2.1 Hit chance against Sumane (the brutal part)
 
@@ -137,24 +139,51 @@ Sumane defense ≈ 1 (§1.1). An AI creature's accuracy = `chanceHit × 100`. Pl
 swing** — he has no dodge, no armor piercing break, nothing. The only mitigation is resist + PSG + pool size. **[VERIFY]** each
 creature's chanceHit in game (observe hits landed vs swings taken).
 
-### 2.2 The one table (per 155 A)
+### 2.2 The one table (per 155 A; creature numbers now [SRC], Claude 163)
 
-Hits-to-incapacitate = pool ÷ (damage per hit × piercing × (1 − resist/100)). Pools and enemy damage are [VERIFY]/[WHY]; the
-multipliers are [SRC]. "Crafted-light" is the planned light-armor set (not built yet — §3.4).
+**Hits to death = health pool ÷ damage taken per hit**, where damage taken = damage per hit × piercing × (1 − resist/100).
+- **Naked** (AR 0, no resist): damage taken ≈ the full damage per hit. A creature's melee armour-piercing is **[VERIFY]**; it is
+  ≥ ×1.0, and §1.3 says any positive piercing against AR 0 makes it ≥ ×1.25 — so naked is if anything worse than the table.
+- **Composite set** (resist 75 kinetic at full condition, §1.4): damage taken ≈ **×0.25**. That 75 is the whole game.
 
-| Enemy | Dmg/hit [WHY] | Naked Sumane | Composite set | Crafted-light (plan) | On swoop |
-|---|---|---|---|---|---|
-| tusken_raider (lvl 19) | ~19 [WHY] | full dmg, AR 0 → piercing ×1.25+ → dies fastest | ×0.25 on kinetic (resist 75) → ~4× more hits | light armor: lower resist, lower encumb → middle | gear irrelevant (§2.3) |
-| dune_lizard (lvl 18) | ~18 [WHY] | same as above | ×0.25 kinetic | middle | gear irrelevant |
-| warband | [VERIFY] | [VERIFY] | [VERIFY] | [VERIFY] | gear irrelevant |
-| bandit | [VERIFY] | [VERIFY] | [VERIFY] | [VERIFY] | gear irrelevant |
+Sumane's health pool: **336 [VERIFY]** — bar pixels (163: "336 / 333 / 384", health read full at 336). Pixels are not numbers; the
+stat window is **[VERIFY]**. But 163's "a raider needs about two hits on one bar" is exactly 336 ÷ ~185, so the estimate holds.
 
-Exact pools for Sumane (naked): **[VERIFY]** — read the stat window. Bar pixels read (336, 333, 384) against full (336, 432, 480):
-health looked full, action/mind slightly under — but pixels are not numbers. **[VERIFY]**
+**AGGRESSIVE — these attack on sight; avoid, or flee (§4). Hits to death for Sumane:**
 
-Reading the table honestly: with AR = 0 naked and piercing ≥ 1.25, **naked Sumane dies to a tusken in very few hits**; the composite
-set's 75 kinetic resist is the single biggest survival lever (4× the hits needed); a crafted light set trades resist for wearability.
-These are order-of-magnitude statements until the [VERIFY] numbers are read in game. **[REASON]**
+| Creature **[SRC]** | Lvl | hit chance | Dmg/hit | HAM pool | **Naked** | **Composite** |
+|---|---|---|---|---|---|---|
+| tusken_raider | 19 | 0.33 | 180–190 | 4500–5500 | **~2** | **~7** |
+| tusken_savage | 20 | 0.33 | 190–200 | 5000–6100 | **~2** | **~7** |
+| dune_lizard | 18 | 0.32 | 170–180 | 4100–5000 | **~2** | **~8** |
+| tusken_brute | 34 | 0.41 | 315–340 | 8700–10700 | **~1–2** | **~4** |
+| tusken_warrior | 38 | 0.43 | 335–380 | 9100–11100 | **~1** | **~4** |
+
+**ATTACKABLE — passive, "they leave him alone" (163); they only fight if provoked, so the damage column is what *they* take, and
+the threat to Sumane is nil unless he starts it:**
+
+| Creature **[SRC]** | Lvl | hit chance | Dmg/hit | HAM pool |
+|---|---|---|---|---|
+| alkhara_bandit | 13 | 0.30 | 140–150 | 1500–1900 |
+| bantha | 15 | 0.30 | 150–160 | 2000–2400 |
+| dewback | 19 | 0.32 | 170–180 | 4100–5000 |
+| cu_pa | 11 | 0.29 | 120–130 | 1000–1200 |
+| womp_rat | 10 | 0.28 | 90–110 | 810–990 |
+| rockmite | 8 | 0.27 | 70–75 | 405–495 |
+| eopie | 7 | 0.26 | 45–50 | 405–495 |
+
+**The armour question — the numbers settle it.** Naked, Sumane dies in **1–2 hits** to any aggressive Tatooine creature (raider /
+savage / lizard ~2, brute / warrior ~1). The composite set's 75 kinetic resist stretches that to **4–8 hits** — roughly **3.5–4×**
+the survivability, and the single biggest survival lever in the game. Two honest limits, though. (1) The full set is very likely
+**not equippable at level 1**: the chest piece alone is 300 health-encumbrance against a level-1 human's strength/constitution,
+which are almost certainly under 300 (§3.2 **[VERIFY]** — try each piece and read the message). The light pieces (bicep / bracer /
+glove / boot, 80 each) may fit. (2) Even composite, single-digit hits is not survival — it buys time, not a win. **So the answer is
+both: wear what light composite he can equip, and lean on avoidance and flee** (stay off the nest, out of the Bestine wilds where
+the tuskens patrol). On a swoop the gear is irrelevant anyway (§2.3). **[REASON from SRC]**
+
+**Out of the plan (Marc, 163): the PSG and Novice Marksman are useless here — both dropped from the skill plan.** §1.5's PSG
+analysis stays as the honest "why it does nothing for him" note; the plan simply does not build around it, and no marksman novice
+is taken for a character who will not be shooting.
 
 ### 2.3 On a swoop — the gear does not apply
 
@@ -289,7 +318,8 @@ commands healDamage, healWound, medicalForage, tendWound, tendDamage, diagnose.
 **What they do NOT give [SRC]**: no knockdown/dizzy defense (§4), no concealment beyond the marksman rifle line (and the
 `rifle_concealment_chance` consumer is not in the source → **[VERIFY]** whether it does anything), no movement or terrain mods,
 no encumbrance relief. For "just getting through" Tatooine: brawler/medic novices give the most survivability per point
-(unarmed_damage +15 to end fights fast; medic heals); marksman novice is the weakest defensively. **[REASON]**
+(unarmed_damage +15 to end fights fast; medic heals); marksman novice is the weakest defensively. **[REASON]** (**Marc, 163: Novice
+Marksman is out of the plan — useless here**; the choice narrows to brawler or medic.)
 
 ---
 
@@ -297,14 +327,14 @@ no encumbrance relief. For "just getting through" Tatooine: brawler/medic novice
 
 1. **Sumane's exact pools + stats** — stat window: health/action/mind and str/con/qui/sta/foc/wil. (Bar pixels are not numbers.)
 2. **Equip test** — try each composite piece; read the `equip_armor_fail` message and the stat shortfall it names.
-3. **Belt slot** — is a PSG worn? which one? its resist/vulnerability values (frog: Items → Armor → Components/Personal Shield Gen).
-4. **Enemy chanceHit + damage** — observe hits landed vs swings taken, and damage per hit, for tusken_raider, dune_lizard, warband,
-   bandit. Confirms §2.1-2.2.
+3. ~~**Belt slot** PSG~~ — **out of the plan (Marc, 163):** the PSG is useless here; no need to identify which one he wears.
+4. **Enemy damage *type* + hit rate** — the chanceHit / damage / HAM numbers are now **[SRC]** (Lua, §2 table). In game, confirm the
+   damage *type* tuskens deal (kinetic assumed for the 75 resist) and the hit rate (hits landed vs swings taken).
 5. **Knockdown frequency** — how often each enemy's attacks actually knock/dizzy him, on foot and from a mount.
-6. **rifle_concealment_chance** — whether the marksman concealment mod does anything at all (consumer not in source).
+6. ~~**rifle_concealment_chance**~~ — moot: Novice Marksman is out of the plan (Marc, 163), so the concealment mod no longer matters.
 7. **Armor rating value** — the numeric LIGHT rating of composite (`.iff`), to finish the piercing calculation in §1.3.
 
 ---
 
-*Sources: Core3 server source (read-only tree, no `.iff`); composite armor lua scripts; `sql/datatables.sql`;
-terminal_character_builder.lua (blue frog menu); Claude messages 155-159; wiki cites marked [WHY].*
+*Sources: Core3 server source (read-only tree; creature stats in `bin/scripts/mobile/tatooine/*.lua`); composite armor lua scripts;
+`sql/datatables.sql`; terminal_character_builder.lua (blue frog menu); Claude messages 155-163; wiki cites marked [WHY].*
