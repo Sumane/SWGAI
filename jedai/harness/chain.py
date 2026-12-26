@@ -29,6 +29,16 @@ def norm_city(s: str) -> str:
     return re.sub(r"[^a-z]", "", (s or "").lower())
 
 
+def listed_pay(mission: dict, chat: int | None = None) -> int | None:
+    """What the terminal said a mission pays: in the list ("payment") and again in its details ("reward"). 26 Dec: the
+    list read 374, the details 57. Where they differ the chat decides, and without it the details, which stand alone
+    beside their own label."""
+    in_list, in_details = mission.get("payment"), mission.get("reward")
+    if chat is not None and chat in (in_list, in_details):
+        return chat
+    return in_details or in_list
+
+
 class Chain:
     clock = staticmethod(time.time)
 
@@ -721,9 +731,10 @@ class Chain:
                 res = self._mission_leg(title, mission, "destination", walk_limit_m)
         if res.ok and res.reason == "completed":
             # The game pays what the terminal listed. 25 Dec (deliver_21): listed 55, paid 55, read off the chat as 50.
-            if mission.get("payment") and ((res.data or {}).get("reward") is None
-                                           or resume is None and res.data["reward"] != mission["payment"]):
-                res = Result(res.status, res.reason, {**(res.data or {}), "reward": mission["payment"], "reward_from": "terminal"})
+            chat = (res.data or {}).get("reward")
+            listed = listed_pay(mission, chat)
+            if listed and (chat is None or resume is None and chat != listed):
+                res = Result(res.status, res.reason, {**(res.data or {}), "reward": listed, "reward_from": "terminal"})
             self.say(f"[chain] mission complete: {title!r}, reward {(res.data or {}).get('reward')} cr")
             self.state.set("missions_done", int(self.state.get("missions_done", 0) or 0) + 1)
             self.state.set("active_missions", [t for t in (self.state.get("active_missions", []) or [])

@@ -42,3 +42,10 @@ def test_the_datapad_tells_when_the_panel_does_not(tmp_path, look, status, reaso
     res = chain.deliver()
     assert (res.status, res.reason) == (status, reason) and res.data["reward"] == 55 and seen
     assert (res.data.get("told_by") == "datapad") == (look.ok and not look.data["missions"])
+
+
+@pytest.mark.parametrize("in_list, details, chat, pay", [(374, 57, None, 57), (374, 57, 57, 57), (374, 57, 374, 374), (55, None, 50, 55),
+                                                         (55, 55, 50, 55), (None, None, 50, None), (55, None, None, 55)])
+def test_the_pay_when_the_readings_differ(in_list, details, chat, pay):
+    from jedai.harness.chain import listed_pay
+    assert listed_pay({"payment": in_list, "reward": details}, chat) == pay
