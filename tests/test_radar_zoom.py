@@ -44,6 +44,16 @@ def test_the_label(monkeypatch, text, metres):
     assert rz.read_range(object(), np.zeros((1440, 2560, 3), np.uint8)) == metres
 
 
+def test_a_missed_read_keeps_clicking(tmp_path, monkeypatch):
+    """26 Dec 06:40: zoom_to stopped on the first None read and left the radar at an unknown
+    zoom. A miss is the OCR, not the radar: keep going by the last range read."""
+    runner, settings, st = _world(tmp_path, monkeypatch, start=32, closest=32)
+    seq = iter([32, None, None, 64, 128, 256, 512])
+    monkeypatch.setattr(rz, "read_range", lambda ocr, frame: next(seq, 512))
+    assert rz.zoom_to(runner, 512, sleep=lambda s: None, say=lambda m: None) == 512
+    assert st["clicks"] == [rz.MINUS] * 6          # six clicks out of 32 m, through the two misses
+
+
 def test_a_label_that_cant_be_read_is_undone(tmp_path, monkeypatch):
     runner, settings, st = _world(tmp_path, monkeypatch, closest=1)
     monkeypatch.setattr(rz, "read_range", lambda ocr, frame: None)

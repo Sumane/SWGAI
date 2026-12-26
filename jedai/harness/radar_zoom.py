@@ -61,16 +61,27 @@ def _ocr(runner):
     return getattr(getattr(runner.hud, "waypoint_reader", None), "ocr", None)
 
 
-def zoom_to(runner, metres: int, sleep=time.sleep, say=print, tries: int = 8):
-    """Click until the radar says `metres`. Returns the range it ends on (None = never read)."""
+def zoom_to(runner, metres: int, sleep=time.sleep, say=print, tries: int = 12):
+    """Click until the radar says `metres`. Returns the range it ends on (None = never read).
+
+    A read that comes back None is the OCR missing the label, not the radar stuck (Claude, 26 Dec:
+    the 06:40 run stopped on the first miss and left the radar at an unknown zoom, while a --wild
+    walk reads its rings at the usual 512 m). So a miss keeps clicking, aiming by the last range we
+    could read; only two reads of the same number (a button that does nothing) or nothing ever read
+    stops it."""
     ocr, frame = _ocr(runner), runner.screen.grab()
-    now, still = read_range(ocr, frame), 0
+    now = read_range(ocr, frame)
+    still, last = 0, now                          # last: the range we could read, to aim by
     for _ in range(tries):
-        if now is None or now == metres:
+        if now == metres:
             break
-        frame = _click(runner, frame, PLUS if now > metres else MINUS, sleep)
+        ref = now if now is not None else last
+        if ref is None:
+            break                                    # never read anything: clicking blind is worse
+        frame = _click(runner, frame, PLUS if ref > metres else MINUS, sleep)
         new = read_range(ocr, frame)
-        still = still + 1 if new == now else 0
+        still = still + 1 if new is not None and new == now else 0
+        last = last if new is None else new        # a miss keeps the aim we had
         now = new
         if still >= 2:
             say(f"[radar] it stays at {now} m")
