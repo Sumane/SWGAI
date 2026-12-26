@@ -78,3 +78,41 @@ def test_townspeople_do_not_keep_him_in_town():
     out = (-1900.0, -3370.0)                                   # and outside they count again
     w.look([(293, 150)], out, 20)
     assert w.way_round(out, hut) is not None
+
+
+def _in_bestine(tmp_path, pos):
+    import jedai.harness.chain as C
+    from jedai.harness.skill import Result
+    from jedai.harness.state import WorldState
+    ch = C.Chain.__new__(C.Chain)
+    ch.settings, ch.state, ch.at, ch.legs = NS(planet="tatooine", raw={"harness": {}}), WorldState(tmp_path / "w.db"), list(pos), []
+    ch._pos = lambda: tuple(ch.at)
+
+    def step(skill, why, **kw):
+        ch.legs.append((round(kw["x"]), round(kw["z"])))
+        ch.at = [kw["x"], kw["z"]]
+        return Result("ok", "", {})
+    ch.step = step
+    return ch
+
+
+def test_out_of_the_starport_by_its_door_and_round_it(tmp_path):
+    """26 Dec: 40 minutes along the west wall of Bestine's starport. The door is in the east, the hut in the west."""
+    ch = _in_bestine(tmp_path, (-1408.0, -3537.0))
+    port = ch.port_around(ch._pos())
+    assert port["name"] == "Bestine Starport"
+    assert ch.leave_port(port).ok
+    door, mid = (-1292, -3591), port["transport"][:2]
+    assert ch.legs[0] == (-1328, -3597) and door in ch.legs and ch.legs[-1][0] > door[0]
+    assert math.dist(ch.legs[-1], mid) > math.dist(door, mid) + 10
+    # from there to the hut: round the building, not back in at the door
+    w, hut, pos = Wary(blocks=[(*mid, ch.PORT_M - 10.0)]), (-4512.0, -2270.0), tuple(ch.at)
+    way = [pos]
+    while way[-1][0] > -1600 and len(way) < 30:
+        p = w.way_round(way[-1], hut)
+        if p is None:
+            d = math.dist(way[-1], hut)
+            p = tuple(way[-1][i] + (hut[i] - way[-1][i]) * 60 / d for i in (0, 1))
+        way.append(p)
+    assert way[-1][0] <= -1600 and nearest(way, mid) > 70
+    assert ch.leave_port(port).reason == "outside" and ch.port_around((-1600.0, -3500.0)) is None

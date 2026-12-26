@@ -370,6 +370,41 @@ class Chain:
             self.step("mount", f"{d:.0f} m to go")          # a failed mount isn't fatal: walk
         return self.step("navigate_to", f"{d:.0f} m to {label} ({x:.0f}, {z:.0f})", x=x, z=z, label=label, stop=stop)
 
+    PORT_M = 85.0                # so far out from the middle of a starport its outer wall may stand
+
+    def port_around(self, pos):
+        """The starport he is inside of (or right beside), if its door is known: its entry, or None."""
+        near = [(math.dist(pos, p["transport"][:2]), n, p) for n, p in load_travel_ports().get(self.settings.planet, {}).items()
+                if p.get("indoor") and p.get("to_entrance") and p.get("transport") and p.get("terminal")]
+        d, name, port = min(near, default=(1e9, None, None), key=lambda q: q[0])
+        return {**port, "name": name} if d <= self.PORT_M else None
+
+    def leave_port(self, port) -> Result:
+        """
+        Out by the door. 26 Dec, Bestine: four walks and 40 minutes along the west wall of the starport, the side nearest to
+        where he wanted to go; its only door is in the east. A starport is a ring: first to the terminal, then the recorded
+        way in, backwards, and ten metres clear of the door.
+        """
+        way = [tuple(q) for q in reversed(port["to_entrance"])]
+        door, mid, term = way[-1], port["transport"][:2], tuple(port["terminal"])
+        pos = self._pos()
+        out = math.dist(door, mid)
+        if pos is None:
+            return Result("failed", "no_position")
+        if math.dist(pos, mid) >= out + 4.0:
+            return Result("ok", "outside")
+        points = [term] if math.dist(pos, door) > math.dist(term, door) else []
+        for q in way:
+            if math.dist(q, points[-1] if points else pos) >= 9.0 and math.dist(q, door) >= 4.0:
+                points.append(q)
+        k = (out + 12.0) / out
+        points += [door, (mid[0] + (door[0] - mid[0]) * k, mid[1] + (door[1] - mid[1]) * k)]
+        for i, (x, z) in enumerate(points, 1):
+            res = self.go_to(x, z, "route_out", stop=4.0, mount_over_m=float("inf"))
+            if not res.ok and res.reason != "outside_radius":
+                return Result(res.status, res.reason, {**(res.data or {}), "leaving": port["name"], "point": i, "of": len(points)})
+        return Result("ok", "outside")
+
     BADGE_MAX_M = 900.0         # further than this he has to fly nearer first
 
     WILD_MAX_M = 4000.0
@@ -399,6 +434,11 @@ class Chain:
         d = math.hypot(b["x"] - pos[0], b["z"] - pos[1])
         if d > (self.WILD_MAX_M if wild else self.BADGE_MAX_M):
             return Result("failed", "badge_too_far", {"badge": key, "dist": round(d)})
+        port = self.port_around(pos) if wild else None
+        if port is not None:
+            res = self.leave_port(port)
+            if not res.ok:
+                return Result(res.status, "port_not_left", {**(res.data or {}), "why": res.reason, "badge": key})
         if not walk and d > 150.0 and self.settings.raw.get("harness", {}).get("mount_key") \
                 and not self.state.get("mounted", False):
             self.step("mount", f"{d:.0f} m to go")
@@ -406,7 +446,8 @@ class Chain:
         if wild and "navigate_to" in (self.registry.names() if getattr(self, "registry", None) else ()):
             from ..navigation.flee import Wary                 # out there he keeps clear of the red rings on the radar
             runner = self.registry.get("navigate_to").runner
-            runner.wary = Wary(towns=[(p["x"], p["z"]) for p in load_world_points().get(here, {}).get("travel", [])])
+            runner.wary = Wary(towns=[(p["x"], p["z"]) for p in load_world_points().get(here, {}).get("travel", [])],
+                               blocks=[(*port["transport"][:2], self.PORT_M - 10.0)] if port is not None else ())
         try:
             res = self.step("navigate_to", f"{d:.0f} m to {key}", x=b["x"], z=b["z"], label=key, radius=b["radius"])
         finally:

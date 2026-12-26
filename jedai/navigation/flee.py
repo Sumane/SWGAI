@@ -132,9 +132,10 @@ class Wary:
     cities red rings stand everywhere and none has bitten."""
 
     def __init__(self, most: float = 12.0, radius_m: float = 90.0, keep_s: float = 12.0, step_m: float = 12.0,
-                 towns=(), town_m: float = 300.0):
+                 towns=(), town_m: float = 300.0, blocks=()):
         self.most, self.radius, self.keep, self.step = most, radius_m, keep_s, step_m
         self.towns, self.town = [tuple(t) for t in towns], town_m      # the ports: round them stand townspeople
+        self.blocks = [tuple(b) for b in blocks]    # [(x, z, radius)]: a building he has just left, on the way he wants to go
         self.who, self.told = [], []                # [(x, z, last seen)], and where they stood when that last changed
 
     def look(self, seen, pos, now: float) -> bool:
@@ -157,14 +158,15 @@ class Wary:
 
     def price(self, x: float, z: float) -> float:
         """What a metre costs here: 1, and up to `most` more beside one of them. Two are worse than one."""
-        return 1.0 + self.most * sum(max(0.0, 1.0 - math.dist((x, z), w) / self.radius) ** 2 for w in self.told)
+        solid = 30.0 if any(math.dist((x, z), b[:2]) < b[2] for b in self.blocks) else 0.0
+        return 1.0 + solid + self.most * sum(max(0.0, 1.0 - math.dist((x, z), w) / self.radius) ** 2 for w in self.told)
 
     def way_round(self, pos, goal, ahead_m: float = 80.0, look_m: float = 280.0, cell: float = 10.0):
         """The point to make for now: about ahead_m along the cheapest way to the goal (or look_m towards it). None: nobody
         is anywhere near the straight line, go on as ever. The fine map stays out of it: one circle of prices there is
         25,000 cells, and he would stand still for minutes."""
         d = math.dist(pos, goal)
-        if not self.told or d < 25.0:
+        if not (self.told or self.blocks) or d < 25.0:
             return None
         k = min(1.0, look_m / d)
         end = (pos[0] + (goal[0] - pos[0]) * k, pos[1] + (goal[1] - pos[1]) * k)
