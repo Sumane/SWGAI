@@ -97,3 +97,27 @@ def test_medic_is_not_combat_medic_and_further_down_the_list(monkeypatch, tmp_pa
     s, sent, clicks = frog_with_a_long_list(monkeypatch, tmp_path, SKILLS, moves=False)
     r = s.run(None, who="Character", say=["Medic"])
     assert r.reason == "no_such_line" and not any(y > 890 for _x, y in clicks)          # OK never pressed
+
+
+def test_frog_rereads_the_window_when_the_native_read_garbles_it(monkeypatch, tmp_path):
+    """26 Dec, Coronet builder: at 2560 EasyOCR garbles "Character Options" into "character dpbdons"
+    and misses OK entirely; the same pixels at 2x read word for word. The frog must re-read."""
+    s, _chats, clicks = make(monkeypatch, tmp_path, sp.Frog, target=("Character Builder Terminal", 2))
+    st = {"open": False}
+    chat = s.runner.keys.chat
+    s.runner.keys.chat = lambda t: (chat(t), st.update(open=st["open"] or "defaultAction" in t))
+
+    def look(ocr, img, x0=0, y0=0):
+        if not st["open"]:
+            return []
+        if img.shape[1] >= 2000:                       # native full frame: garbled row, OK missed
+            return [("character builder", (70, 206, 300, 224)), ("jump to lightspeed", (70, 400, 400, 420)),
+                    ("character dpbdons", (70, 430, 400, 450)), ("ttenis", (70, 460, 300, 480)),
+                    ("cancel", (70, 1300, 200, 1320)), ("back", (220, 1300, 300, 1320))]
+        return [("character options", (70, 430, 400, 450)), ("ok", (430, 1300, 470, 1320))]
+
+    monkeypatch.setattr(sp, "ocr_boxes", look)
+    monkeypatch.setattr("jedai.harness.skills.converse.ocr_boxes", look)
+    r = s.run(None, who="Character", say=["Character Options"])
+    assert r.ok and r.data["turns"][0]["said"] == "character options"
+    assert clicks == [(235, 440), (450, 1310)]        # the clean row, then the OK the native read missed

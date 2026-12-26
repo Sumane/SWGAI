@@ -125,6 +125,26 @@ class Frog(_Support):
     PAGES = 10                      # so many times it goes further down a list
     STEP = 6                        # lines at a time
 
+    def _big_lines(self, frame, lines):
+        """The builder window's own text is small blue-on-blue: at 2560 EasyOCR garbles "Character Options"
+        into "character dpbdons" and misses the OK button entirely, while the same pixels read clean
+        enlarged (26 Dec, Coronet builder: rows and Cancel/Back/OK at 4x read word for word). When the
+        native read misses the wanted line or OK, re-read where the window's own rows stand, at twice the
+        size; ocr_boxes' offsets put the boxes back in full-frame pixels."""
+        h, w = frame.shape[:2]
+        win = [ln for ln in lines if ln["box"][2] <= 0.45 * w and 0.08 * h <= ln["box"][1] <= 0.95 * h]
+        if not win:
+            return []
+        x0 = max(0, min(ln["box"][0] for ln in win) - 12)
+        y0 = max(0, min(ln["box"][1] for ln in win) - 12)
+        x1 = min(w, max(ln["box"][2] for ln in win) + 12)
+        y1 = min(h, max(ln["box"][3] for ln in win) + 30)
+        import cv2
+        crop = frame[y0:y1, x0:x1]
+        big = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        print(f"[frog] re-reading the window at 2x: ({x0}, {y0})-({x1}, {y1})")
+        return [{"text": t, "box": [int(v) for v in b]} for t, b in ocr_boxes(self._ocr(), big, x0, y0)]
+
     def _further_down(self, wanted, lines, before, stamp, step):
         """The list is longer than its window ("Learn Skill" has 37 lines): select the lowest line, go down with the
         arrow key and read again, until the line shows or nothing changes. (line, lines)"""
@@ -178,6 +198,10 @@ class Frog(_Support):
                 if ok_button(lines) is not None:                                 # still open: shut it, or he can't walk
                     keys.press("ESC")
                 return Result("ok", "said_it_all" if say else "looked", data)
+            if pick_line(lines, wanted) is None or ok_button(lines) is None:
+                big = self._big_lines(self.runner.screen.grab(), lines)
+                if big and (pick_line(big, wanted) is not None or ok_button(big) is not None):
+                    lines = big
             ln = pick_line(lines, wanted)
             if ln is None:
                 ln, lines = self._further_down(wanted, lines, before, f"frog_{stamp}", step)
