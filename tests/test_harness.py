@@ -2420,6 +2420,7 @@ def test_tab_finds_the_npc_by_his_distance(tmp_path, monkeypatch, bar, met):
     skill, world = _find_rig(tmp_path, monkeypatch, start=(0, 0), thing=(0, 2))
     skill.__class__ = dmod.MissionNpc
     state = {"d": 2, "n": -1}
+    monkeypatch.setitem(skill.settings.raw.setdefault("harness", {}), "npc_by_tab", True)      # (off since 26 Dec)
     def dist(title, reads=3):
         skill.panel_exact = True
         return state["d"]

@@ -18,7 +18,7 @@ def make(monkeypatch, tmp_path, cls, support=True, target=("Sumane Larif", 3), c
 
     def sleep(s):
         st["mind"] = min(mind, st["mind"] + regen * s)
-    keys = NS(release_all=lambda: None, chat=chat, click=lambda x, y: clicks.append((x, y)))
+    keys = NS(press=lambda k: chats.append(k), release_all=lambda: None, chat=chat, click=lambda x, y: clicks.append((x, y)))
     settings = NS(raw={"harness": {"support_character": support}}, path=lambda n: tmp_path)
     s = cls(NS(keys=keys, screen=NS(grab=lambda: np.zeros((1440, 2560, 3), np.uint8))), settings, sleep=sleep)
     monkeypatch.setattr(s, "_ocr", lambda: object())
@@ -62,3 +62,38 @@ def test_frog_picks_the_line_then_ok(monkeypatch, tmp_path):
     monkeypatch.setattr("jedai.harness.skills.converse.ocr_boxes", lambda *a: looks.pop(0))
     r = s.run(None, who="Blue", say=["Learn Skill"])
     assert r.ok and clicks == [(950, 410), (915, 710)]
+
+
+def box(t, y, x=900):
+    return (t, (x, y, x + 12 * len(t), y + 20))
+
+
+def frog_with_a_long_list(monkeypatch, tmp_path, names, show=8, moves=True):
+    """A list window that shows `show` lines and goes down with the arrow key."""
+    s, sent, clicks = make(monkeypatch, tmp_path, sp.Frog, target=("Character Builder Terminal", 2))
+    st = {"open": False, "top": 0}
+
+    def press(k):
+        sent.append(k)
+        if k == "DOWN" and moves:
+            st["top"] = min(st["top"] + 1, max(0, len(names) - show))
+    s.runner.keys.press = press
+    chat = s.runner.keys.chat
+    s.runner.keys.chat = lambda t: (chat(t), st.update(open=st["open"] or "defaultAction" in t))
+    look = lambda *a: [] if not st["open"] else [box(n, 400 + 30 * i) for i, n in enumerate(names[st["top"]:st["top"] + show])] + [box("OK", 900)]
+    monkeypatch.setattr(sp, "ocr_boxes", look)
+    monkeypatch.setattr("jedai.harness.skills.converse.ocr_boxes", look)
+    return s, sent, clicks
+
+
+SKILLS = """Architect,Armorsmith,Artisan,Bio-Engineer,Bounty Hunter,Brawler,Carbineer,Chef,Combat Medic,Commando,Creature Handler,Dancer,Doctor,
+Droid Engineer,Entertainer,Fencer,Image Designer,Marksman,Medic,Merchant,Musician,Pikeman,Pistoleer,Politician""".replace("\n", "").split(",")
+
+
+def test_medic_is_not_combat_medic_and_further_down_the_list(monkeypatch, tmp_path):
+    s, sent, clicks = frog_with_a_long_list(monkeypatch, tmp_path, SKILLS)
+    r = s.run(None, who="Character", say=["Medic"])
+    assert r.ok and r.data["turns"][0]["said"] == "Medic" and sent.count("DOWN") >= 6 and sent[-1] == "ESC"
+    s, sent, clicks = frog_with_a_long_list(monkeypatch, tmp_path, SKILLS, moves=False)
+    r = s.run(None, who="Character", say=["Medic"])
+    assert r.reason == "no_such_line" and not any(y > 890 for _x, y in clicks)          # OK never pressed

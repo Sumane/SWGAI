@@ -166,14 +166,40 @@ class MissionNpc(FindNearest):
             if words and (b[3] - b[1]) < 40 * h / 1440:
                 tags.append((words[0], ((b[0] + b[2]) // 2, b[3])))
         cx = w // 2
+        tags += self._overlooked(frame, boxes)
         tags.sort(key=lambda nb: abs(nb[1][0] - cx))
         self._evidence("name_tags", [], [t for t, _ in tags], None)
         return tags
 
+    _TROOPER = re.compile(r"^\W*[a-z]{1,3}\s?-?\s?\d{3}", re.I)          # "RK-404": soldiers have numbers, a mission's people have names
+
+    def _overlooked(self, frame, boxes):
+        """Names the text finder didn't see (26 Dec: "Iki", 2 m in front of him): found by their pixels, then read on
+        their own, four times as big. One that still can't be read gets the name "": he is clicked, not called."""
+        from ...perception.name_tags import find
+        from .datapad import ocr_boxes
+        out = []
+        for x0, y0, x1, y1 in find(frame):
+            if any(b[0] - 6 <= (x0 + x1) / 2 <= b[2] + 6 and b[1] - 6 <= (y0 + y1) / 2 <= b[3] + 6 for _t, b in boxes):
+                continue
+            text = ""
+            try:
+                import cv2
+                crop = frame[max(0, y0 - 8):y1 + 8, max(0, x0 - 16):x1 + 16]
+                text = " ".join(t for t, _b in ocr_boxes(self._ocr(), cv2.resize(crop, None, fx=4, fy=4, interpolation=cv2.INTER_CUBIC)))
+            except Exception as e:
+                print(f"[mission] a name wasn't read: {e}")
+            if self._TROOPER.search(text):
+                continue
+            words = re.findall(r"[a-z']{2,}", text.lower())
+            print(f"[mission] a name the text finder didn't see, at ({(x0 + x1) // 2}, {y1}): {text!r}")
+            out.append((words[0] if words else "", ((x0 + x1) // 2, y1)))
+        return out
+
     def _pick(self, label, want, reach_m):
         """Read the target bar; the target if it's about where the waypoint is."""
         got = self._target(label)
-        if not got:
+        if not got or self._TROOPER.search(got[0]):
             return None
         if got[1] <= reach_m or (isinstance(want, int) and abs(got[1] - want) <= 5):
             return got
@@ -274,7 +300,7 @@ class MissionNpc(FindNearest):
             tags = self._name_tags()
             data["tags"] += [t for t, _ in tags]
             # by name first ("/tar <name>"), then by clicking the body under each tag
-            attempts = [("tar", t, xy) for t, xy in tags[:tries]] + [("click", t, xy) for t, xy in tags[:tries]]
+            attempts = [("tar", t, xy) for t, xy in tags[:tries] if t] + [("click", t, xy) for t, xy in tags[:tries]]
             k = self.runner.screen.grab().shape[0] / 1440
             for j, (how, name, (x, y)) in enumerate(attempts):
                 i = f"{look}{j}"
@@ -318,8 +344,9 @@ class MissionNpc(FindNearest):
         """TAB steps through the people around, whichever way they stand and however their names read. The mission's
         NPC is the one as far off as his waypoint: (name, metres), or None. 25 Dec (deliver_19): "Hebo" stood 2 m
         off, right in front of a bush; his name tag wasn't read and he talked to a junk dealer 9 m away instead.
+        26 Dec: off. In 70 tries over four runs it never once came to him: it doesn't step to people like these.
         TAB does nothing in this client? Then two presses show it, and it goes on by the name tags."""
-        if not self.settings.raw.get("harness", {}).get("npc_by_tab", True) or not hasattr(self.runner.keys, "press"):
+        if not self.settings.raw.get("harness", {}).get("npc_by_tab", False) or not hasattr(self.runner.keys, "press"):
             return None
         seen, silent = [], 0
         for n in range(self.TABS):

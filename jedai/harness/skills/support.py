@@ -9,11 +9,12 @@ tend: /tendWound (Novice Medic: 25 of one wound a time, 400 mind plus 5 focus an
 """
 from __future__ import annotations
 
+import difflib
 import time
 
 from ...perception.health import bars
 from ..skill import Result
-from .converse import Converse, the_answer
+from .converse import Converse
 from .datapad import norm, ocr_boxes
 from .interact import ui_action
 
@@ -45,7 +46,7 @@ class Tend(_Support):
         return b[2] if b else None
 
     def run(self, state, who: str = "", kind: str = "wound", casts: int = 8, mind_floor: float = 0.5,
-            rest_s: float = 180.0, **_) -> Result:
+            rest_s: float = 1200.0, **_) -> Result:
         """who: the friend's name. casts: at most this many. mind_floor: share of her mind she never starts a cast below."""
         if not is_support(self.settings):
             return Result("failed", "not_a_support_character")
@@ -102,9 +103,54 @@ class Tend(_Support):
         return Result("ok", reason, data) if data["casts"] else Result("failed", reason, data)
 
 
+def ok_button(lines):
+    return next((x for x in lines if norm(x["text"]) in ("ok", "0k")), None)
+
+
+def pick_line(lines, wanted):
+    """The line that IS `wanted`, not one that only holds it: "Medic", never "Combat Medic"."""
+    w = norm(wanted)
+    exact = [x for x in lines if norm(x["text"]) == w]
+    if exact:
+        return exact[0]
+    near = [(difflib.SequenceMatcher(None, norm(x["text"]), w).ratio(), i) for i, x in enumerate(lines)
+            if abs(len(norm(x["text"])) - len(w)) <= 1]
+    best = max(near, default=(0, 0))
+    return lines[best[1]] if best[0] >= 0.8 else None
+
+
 class Frog(_Support):
     """The blue frog's list windows: opened with its default action; a line is picked by its words, then OK."""
     name = "frog"
+    PAGES = 10                      # so many times it goes further down a list
+    STEP = 6                        # lines at a time
+
+    def _further_down(self, wanted, lines, before, stamp, step):
+        """The list is longer than its window ("Learn Skill" has 37 lines): select the lowest line, go down with the
+        arrow key and read again, until the line shows or nothing changes. (line, lines)"""
+        keys, last, same = self.runner.keys, None, 0
+        ok = ok_button(lines)
+        rows = [x for x in lines if ok is not None and x["box"][3] < ok["box"][1] - 8]
+        if not rows:
+            return None, lines
+        x0, y0, x1, y1 = max(rows, key=lambda x: x["box"][3])["box"]
+        keys.click((x0 + x1) // 2, (y0 + y1) // 2)
+        self.sleep(0.4)
+        for page in range(self.PAGES):
+            for _ in range(self.STEP):
+                keys.press("DOWN")
+                self.sleep(0.12)
+            self.sleep(0.4)
+            lines, _pic = self._read(before, stamp, f"{step}_down{page}")
+            ln = pick_line(lines, wanted)
+            if ln is not None:
+                return ln, lines
+            now = [x["text"] for x in lines]
+            same = same + 1 if now == last else 0
+            if same >= 2:
+                break
+            last = now
+        return None, lines
 
     def run(self, state, who: str = "", say=(), **_) -> Result:
         """who: what the terminal's name starts with. say: the lines to pick, in order; none: only look."""
@@ -129,9 +175,13 @@ class Frog(_Support):
             if not lines and step == 0:
                 return Result("failed", "no_window", data)
             if wanted is None:
-                return Result("ok", "said_it_all" if say else "looked", data)   # (the window stays; boot/ESC closes it)
-            ln = the_answer(lines, wanted, may_spend=True)                      # free here; gated above
-            ok = next((x for x in lines if norm(x["text"]) in ("ok", "0k")), None)
+                if ok_button(lines) is not None:                                 # still open: shut it, or he can't walk
+                    keys.press("ESC")
+                return Result("ok", "said_it_all" if say else "looked", data)
+            ln = pick_line(lines, wanted)
+            if ln is None:
+                ln, lines = self._further_down(wanted, lines, before, f"frog_{stamp}", step)
+            ok = ok_button(lines)
             if ln is None or ok is None:
                 return Result("failed", "no_such_line", {**data, "wanted": wanted, "ok_button": ok is not None})
             for x0, y0, x1, y1 in (ln["box"], ok["box"]):
