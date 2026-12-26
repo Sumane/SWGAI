@@ -14,7 +14,7 @@ import time
 
 from ...perception.health import bars
 from ..skill import Result
-from .converse import Converse
+from .converse import Converse, lines_of
 from .datapad import norm, ocr_boxes
 from .interact import ui_action
 
@@ -125,29 +125,35 @@ class Frog(_Support):
     PAGES = 10                      # so many times it goes further down a list
     STEP = 6                        # lines at a time
 
-    def _big_lines(self, frame, lines):
-        """The builder window's own text is small blue-on-blue: at 2560 EasyOCR garbles "Character Options"
-        into "character dpbdons" and misses the OK button entirely, while the same pixels read clean
-        enlarged (26 Dec, Coronet builder: rows and Cancel/Back/OK at 4x read word for word). When the
-        native read misses the wanted line or OK, re-read where the window's own rows stand, at twice the
-        size; ocr_boxes' offsets put the boxes back in full-frame pixels."""
+    ZOOM = 3
+    _win = None                     # where the window stands, as far as seen this run
+
+    def _read(self, before, stamp, step):
+        """The window's own text is small, blue on blue: the OCR made "character dpbdons" of "Character Options" and
+        didn't see OK at all (26 Dec, Coronet; found by the agent). So the window is always read enlarged, and the boxes
+        are divided by the same factor again: they are where he clicks."""
+        lines, pic = super()._read(before, stamp, step)
+        frame = self.runner.screen.grab()
         h, w = frame.shape[:2]
-        win = [ln for ln in lines if ln["box"][2] <= 0.45 * w and 0.08 * h <= ln["box"][1] <= 0.95 * h]
+        win = [ln["box"] for ln in lines if ln["box"][2] <= 0.45 * w and 0.08 * h <= ln["box"][1] <= 0.95 * h]
+        if self._win:
+            win.append(self._win)
         if not win:
-            return []
-        x0 = max(0, min(ln["box"][0] for ln in win) - 12)
-        y0 = max(0, min(ln["box"][1] for ln in win) - 12)
-        x1 = min(w, max(ln["box"][2] for ln in win) + 12)
-        y1 = min(h, max(ln["box"][3] for ln in win) + 30)
+            return lines, pic
         import cv2
-        crop = frame[y0:y1, x0:x1]
-        big = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
-        print(f"[frog] re-reading the window at 2x: ({x0}, {y0})-({x1}, {y1})")
-        # ocr_boxes does not know about the 2x: its boxes are crop-local at double scale + the offsets we
-        # would pass; take no offsets and map back ourselves (26 Dec try 4: the ok click landed at y 2430).
-        return [{"text": t, "box": [int(v) for v in (b[0] / 2.0 + x0, b[1] / 2.0 + y0,
-                                                     b[2] / 2.0 + x0, b[3] / 2.0 + y0)]}
-                for t, b in ocr_boxes(self._ocr(), big, 0, 0)]
+        x0, y0 = max(0, min(b[0] for b in win)), max(0, min(b[1] for b in win))
+        x1, y1 = min(w, max(b[2] for b in win)), min(h, max(b[3] for b in win))
+        self._win = [x0, y0, x1, y1]
+        x0, y0, x1, y1 = max(0, x0 - 16), max(0, y0 - 16), min(w, x1 + 60), min(h, y1 + 24)
+        k = self.ZOOM
+        big = cv2.resize(frame[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
+        clear = [(t, (b[0] // k + x0, b[1] // k + y0, b[2] // k + x0, b[3] // k + y0)) for t, b in ocr_boxes(self._ocr(), big)]
+        return (lines_of(clear), pic) if clear else (lines, pic)
+
+    def _shut(self, lines):
+        """ESC, if the window is up. One left open is taken for part of the picture by the next try."""
+        if any(norm(x["text"]) in ("ok", "0k", "cancel", "back") for x in lines):
+            self.runner.keys.press("ESC")
 
     def _further_down(self, wanted, lines, before, stamp, step):
         """The list is longer than its window ("Learn Skill" has 37 lines): select the lowest line, go down with the
@@ -182,7 +188,7 @@ class Frog(_Support):
             return Result("failed", "not_a_support_character")
         if self._ocr() is None:
             return Result("failed", "no_ocr")
-        self._step, self.anomalies = 0, []
+        self._step, self.anomalies, self._win = 0, [], None
         keys = self.runner.keys
         keys.release_all()
         got = self._aim(who) if who else None
@@ -194,26 +200,19 @@ class Frog(_Support):
         self.sleep(2.0)
         for step, wanted in enumerate(list(say) + [None]):
             lines, pic = self._read(before, f"frog_{stamp}", step)
-            if wanted is not None and step == 0 and len(lines) < 5 and ok_button(lines) is None:
-                self.sleep(1.5)          # the window renders in: a sparse first read would anchor a tiny
-                lines, pic = self._read(before, f"frog_{stamp}", f"{step}b")   # 2x region (26 Dec try 5)
             data["turns"].append({"lines": [ln["text"] for ln in lines], "picture": pic})
             print(f"[frog] {step}: " + " | ".join(ln["text"] for ln in lines[:30]))
             if not lines and step == 0:
                 return Result("failed", "no_window", data)
             if wanted is None:
-                if ok_button(lines) is not None:                                 # still open: shut it, or he can't walk
-                    keys.press("ESC")
+                self._shut(lines)                                                # (or he can't walk)
                 return Result("ok", "said_it_all" if say else "looked", data)
-            if pick_line(lines, wanted) is None or ok_button(lines) is None:
-                big = self._big_lines(self.runner.screen.grab(), lines)
-                if big and (pick_line(big, wanted) is not None or ok_button(big) is not None):
-                    lines = big
             ln = pick_line(lines, wanted)
             if ln is None:
                 ln, lines = self._further_down(wanted, lines, before, f"frog_{stamp}", step)
             ok = ok_button(lines)
             if ln is None or ok is None:
+                self._shut(lines)
                 return Result("failed", "no_such_line", {**data, "wanted": wanted, "ok_button": ok is not None})
             for x0, y0, x1, y1 in (ln["box"], ok["box"]):
                 keys.click((x0 + x1) // 2, (y0 + y1) // 2)

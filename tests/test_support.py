@@ -57,14 +57,14 @@ def test_only_the_right_one_and_near(monkeypatch, tmp_path, target, why):
 
 def test_frog_picks_the_line_then_ok(monkeypatch, tmp_path):
     s, _chats, clicks = make(monkeypatch, tmp_path, sp.Frog, target=("Blue Frog", 2))
-    looks = [[], [("Learn Skill", (900, 400, 1000, 420)), ("OK", (900, 700, 930, 720))], [("Medic", (900, 400, 1000, 420))]]
+    looks = [[], [("Learn Skill", (1200, 400, 1300, 420)), ("OK", (1200, 700, 1230, 720))], [("Medic", (1200, 400, 1300, 420))]]
     monkeypatch.setattr(sp, "ocr_boxes", lambda *a: looks.pop(0))
     monkeypatch.setattr("jedai.harness.skills.converse.ocr_boxes", lambda *a: looks.pop(0))
     r = s.run(None, who="Blue", say=["Learn Skill"])
-    assert r.ok and clicks == [(950, 410), (915, 710)]
+    assert r.ok and clicks == [(1250, 410), (1215, 710)]
 
 
-def box(t, y, x=900):
+def box(t, y, x=1200):
     return (t, (x, y, x + 12 * len(t), y + 20))
 
 
@@ -99,55 +99,25 @@ def test_medic_is_not_combat_medic_and_further_down_the_list(monkeypatch, tmp_pa
     assert r.reason == "no_such_line" and not any(y > 890 for _x, y in clicks)          # OK never pressed
 
 
-def test_frog_rereads_the_window_when_the_native_read_garbles_it(monkeypatch, tmp_path):
-    """26 Dec, Coronet builder: at 2560 EasyOCR garbles "Character Options" into "character dpbdons"
-    and misses OK entirely; the same pixels at 2x read word for word. The frog must re-read."""
+def test_the_window_is_read_enlarged_and_clicked_where_it_is(monkeypatch, tmp_path):
+    """26 Dec, Coronet: "character dpbdons", and no OK. Real places on the screen: the line at (133, 797), OK at (464, 1315)."""
     s, _chats, clicks = make(monkeypatch, tmp_path, sp.Frog, target=("Character Builder Terminal", 2))
     st = {"open": False}
     chat = s.runner.keys.chat
     s.runner.keys.chat = lambda t: (chat(t), st.update(open=st["open"] or "defaultAction" in t))
+    native = [("character builder", (74, 212, 210, 226)), ("current testing objectives", (86, 246, 500, 270)), ("character dpbdons", (86, 790, 180, 804)),
+              ("cancel", (134, 1308, 170, 1322)), ("back", (296, 1308, 320, 1322))]
+    clear = [("Character Options", (86, 790, 180, 804)), ("Cancel", (134, 1308, 170, 1322)), ("Back", (296, 1308, 320, 1322)), ("OK", (456, 1308, 472, 1322))]
 
     def look(ocr, img, x0=0, y0=0):
         if not st["open"]:
             return []
-        if img.shape[1] >= 2000:                       # native full frame: garbled row, OK missed
-            return [("character builder", (70, 206, 300, 224)), ("jump to lightspeed", (70, 400, 400, 420)),
-                    ("character dpbdons", (70, 430, 400, 450)), ("ttenis", (70, 460, 300, 480)),
-                    ("cancel", (70, 1300, 200, 1320)), ("back", (220, 1300, 300, 1320))]
-        # crop-local at 2x (region (58,194)-(412,1350)): the frog maps these back itself
-        return [("character options", (24, 472, 684, 512)), ("ok", (744, 2212, 824, 2252))]
-
+        if img.shape[:2] == (1440, 2560):
+            return native
+        k, ox, oy = sp.Frog.ZOOM, 74 - 16, 212 - 16                        # the cut-out begins there, and is k times as big
+        return [(t, ((a - ox) * k, (b - oy) * k, (c - ox) * k, (d - oy) * k)) for t, (a, b, c, d) in clear]
     monkeypatch.setattr(sp, "ocr_boxes", look)
     monkeypatch.setattr("jedai.harness.skills.converse.ocr_boxes", look)
     r = s.run(None, who="Character", say=["Character Options"])
-    assert r.ok and r.data["turns"][0]["said"] == "character options"
-    assert clicks == [(235, 440), (450, 1310)]        # the clean row, then the OK the native read missed
-
-
-def test_frog_rereads_once_when_the_window_is_still_rendering(monkeypatch, tmp_path):
-    """26 Dec try 5: at +2 s the builder had rendered three garbled fragments; the sparse read anchored a
-    tiny 2x region. A sparse first read must be taken once more after a breath."""
-    s, _chats, clicks = make(monkeypatch, tmp_path, sp.Frog, target=("Character Builder Terminal", 2))
-    st = {"open": False, "w": 0}
-    chat = s.runner.keys.chat
-    s.runner.keys.chat = lambda t: (chat(t), st.update(open=st["open"] or "defaultAction" in t))
-    sparse = [("objectives pleate select only te items which", (160, 250, 400, 270)),
-              ("512 we", (160, 280, 220, 300)), ("3ezzizozwwb@i", (160, 310, 300, 330))]
-
-    def look(ocr, img, x0=0, y0=0):
-        if not st["open"]:
-            return []
-        if img.shape[1] < 2000:                       # the 2x crop of the whole window
-            return [("character options", (24, 472, 684, 512)), ("ok", (744, 2212, 824, 2252))]
-        st["w"] += 1
-        if st["w"] == 1:
-            return sparse                             # first window read: still rendering
-        return [("character builder", (70, 206, 300, 224)), ("jump to lightspeed", (70, 400, 400, 420)),
-                ("character dpbdons", (70, 430, 400, 450)), ("ttenis", (70, 460, 300, 480)),
-                ("cancel", (70, 1300, 200, 1320)), ("back", (220, 1300, 300, 1320))]
-
-    monkeypatch.setattr(sp, "ocr_boxes", look)
-    monkeypatch.setattr("jedai.harness.skills.converse.ocr_boxes", look)
-    r = s.run(None, who="Character", say=["Character Options"])
-    assert r.ok and r.data["turns"][0]["picture"].endswith("_0b.jpg")
-    assert clicks == [(235, 440), (450, 1310)]
+    assert r.ok and r.data["turns"][0]["said"] == "Character Options"
+    assert all(abs(a - b) <= 2 for got, real in zip(clicks, [(133, 797), (464, 1315)]) for a, b in zip(got, real)) and len(clicks) == 2
