@@ -114,7 +114,8 @@ def test_frog_rereads_the_window_when_the_native_read_garbles_it(monkeypatch, tm
             return [("character builder", (70, 206, 300, 224)), ("jump to lightspeed", (70, 400, 400, 420)),
                     ("character dpbdons", (70, 430, 400, 450)), ("ttenis", (70, 460, 300, 480)),
                     ("cancel", (70, 1300, 200, 1320)), ("back", (220, 1300, 300, 1320))]
-        return [("character options", (70, 430, 400, 450)), ("ok", (430, 1300, 470, 1320))]
+        # crop-local at 2x (region (58,194)-(412,1350)): the frog maps these back itself
+        return [("character options", (24, 472, 684, 512)), ("ok", (744, 2212, 824, 2252))]
 
     monkeypatch.setattr(sp, "ocr_boxes", look)
     monkeypatch.setattr("jedai.harness.skills.converse.ocr_boxes", look)

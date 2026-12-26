@@ -143,7 +143,11 @@ class Frog(_Support):
         crop = frame[y0:y1, x0:x1]
         big = cv2.resize(crop, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
         print(f"[frog] re-reading the window at 2x: ({x0}, {y0})-({x1}, {y1})")
-        return [{"text": t, "box": [int(v) for v in b]} for t, b in ocr_boxes(self._ocr(), big, x0, y0)]
+        # ocr_boxes does not know about the 2x: its boxes are crop-local at double scale + the offsets we
+        # would pass; take no offsets and map back ourselves (26 Dec try 4: the ok click landed at y 2430).
+        return [{"text": t, "box": [int(v) for v in (b[0] / 2.0 + x0, b[1] / 2.0 + y0,
+                                                     b[2] / 2.0 + x0, b[3] / 2.0 + y0)]}
+                for t, b in ocr_boxes(self._ocr(), big, 0, 0)]
 
     def _further_down(self, wanted, lines, before, stamp, step):
         """The list is longer than its window ("Learn Skill" has 37 lines): select the lowest line, go down with the
