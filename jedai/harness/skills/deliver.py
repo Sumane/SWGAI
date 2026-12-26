@@ -156,20 +156,29 @@ class MissionNpc(FindNearest):
             boxes = ocr_boxes(self._ocr(), frame[y0:y1, x0:x1], x0, y0)
         except Exception as e:
             print(f"[mission] name tags not read: {e}")
-        tags = []
+        tags, done = [], []                                 # done: the boxes that are dealt with
         for t, b in boxes:
             # 17 Nov: it /tar'd "you", "are", "bothering"... from the NPC's speech bubble. A name
             # tag is one to three words; a sentence (four or more, or ? ! . in it) is speech.
             if len(t.split()) >= 4 or any(ch in t for ch in "?!.,\""):
+                done.append((t, b))
                 continue
-            words = [wd for wd in re.findall(r"[a-z']{3,}", t.lower()) if wd not in self._NOT_NAMES]
+            found = self._words(t, 3)
+            words = [wd for wd in found if wd not in self._NOT_NAMES]
+            if found:                                        # (26 Dec: "Ke-Ea" was read, thrown away as too short, and
+                done.append((t, b))                          # then left out below because it had been read)
             if words and (b[3] - b[1]) < 40 * h / 1440:
                 tags.append((words[0], ((b[0] + b[2]) // 2, b[3])))
         cx = w // 2
-        tags += self._overlooked(frame, boxes)
+        tags += self._overlooked(frame, done)
         tags.sort(key=lambda nb: abs(nb[1][0] - cx))
         self._evidence("name_tags", [], [t for t, _ in tags], None)
         return tags
+
+    @staticmethod
+    def _words(text, letters):
+        """The words of a name, a double one in one piece: /tar wants the start of the name, "ko-stafe", not "stafe"."""
+        return [wd for wd in re.findall(r"[a-z'](?:[a-z'-]*[a-z'])?", text.lower()) if sum(c.isalpha() for c in wd) >= letters]
 
     _TROOPER = re.compile(r"^\W*[a-z]{1,3}\s?-?\s?\d{3}", re.I)          # "RK-404": soldiers have numbers, a mission's people have names
 
@@ -191,7 +200,12 @@ class MissionNpc(FindNearest):
                 print(f"[mission] a name wasn't read: {e}")
             if self._TROOPER.search(text):
                 continue
-            words = re.findall(r"[a-z']{2,}", text.lower())
+            if len(text.split()) >= 4 or any(ch in text for ch in "?!"):              # somebody's speech
+                continue
+            read = self._words(text, 2)
+            words = [wd for wd in read if wd not in self._NOT_NAMES]
+            if read and not words:                                                     # "Show Help": a window's
+                continue
             print(f"[mission] a name the text finder didn't see, at ({(x0 + x1) // 2}, {y1}): {text!r}")
             out.append((words[0] if words else "", ((x0 + x1) // 2, y1)))
         return out
@@ -271,6 +285,13 @@ class MissionNpc(FindNearest):
             keys.chat("/stopFollow")
             data.update(out, talked_to=got[0])
             if away:
+                # 26 Dec (deliver_30): "Please deliver them promptly" stood in the chat, the panel was a moment behind, and
+                # the second go followed her away. So look once more before calling it nothing.
+                late = self._outcome(title, d0, mark, leg, p0)
+                if late["result"]:
+                    data.update(late)
+                    print(f"[mission] {got[0]}: {late['result']} (seen late)")
+                    return Result("ok", late["result"], data)
                 print(f"[mission] following {got[0]} led him away ({got[1]} -> {data['followed_to']} m): stopped")
                 return Result("failed", "npc_not_talked", {**data, "led_away": True, "anomalies": self.anomalies})
             if not out["result"]:
@@ -426,6 +447,10 @@ class MissionNpc(FindNearest):
         elif isinstance(d1, int) and d1 >= 30 and not (isinstance(d0, int) and d0 >= 30) \
                 and d1 > (d0 if isinstance(d0, int) else 20) + slack:
             out["result"] = "picked_up"            # we're beside him and his waypoint is 30+ m off: it moved
+        elif leg == "pickup" and self.panel_exact and p1 is not None and isinstance(d0, int) and isinstance(d1, int) \
+                and d1 > d0 + slack:
+            out["result"] = "picked_up"            # 26 Dec: the destination was only 26 m off. Read off the pixels, and further
+            #                                        than he has walked: it moved
         elif said and d1 == "gone":
             out["result"] = "completed"
         elif said:

@@ -20,8 +20,11 @@ def find(frame) -> list[tuple[int, int, int, int]]:
     import cv2
     h, w = SIZE
     x0, y0, x1, y1 = int(REGION[0] * w), int(REGION[1] * h), int(REGION[2] * w), int(REGION[3] * h)
-    low = frame[y0:y1, x0:x1].min(axis=2)
-    n, lab, st, _ = cv2.connectedComponentsWithStats((low >= 225).astype(np.uint8), connectivity=8)
+    view = frame[y0:y1, x0:x1]
+    low = cv2.cvtColor(view, cv2.COLOR_BGR2GRAY)
+    # (white by its brightness, not by all three colours alike: a saved picture smears sunlit ground into the letters)
+    white = (low >= 215) & (view.min(axis=2) >= 130)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(white.astype(np.uint8), connectivity=8)
     letter = (st[:, 2] <= 14) & (st[:, 3] <= 14) & (st[:, 4] <= 70)
     letter[0] = False
     letters = letter.astype(np.uint8)[lab]

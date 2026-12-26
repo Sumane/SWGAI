@@ -200,6 +200,10 @@ class Frog(_Support):
         self.sleep(2.0)
         for step, wanted in enumerate(list(say) + [None]):
             lines, pic = self._read(before, f"frog_{stamp}", step)
+            if step == 0 and ok_button(lines) is None:          # still being drawn (the agent, 26 Dec, try 5): once more
+                self.sleep(1.5)
+                self._win = None
+                lines, pic = self._read(before, f"frog_{stamp}", step)
             data["turns"].append({"lines": [ln["text"] for ln in lines], "picture": pic})
             print(f"[frog] {step}: " + " | ".join(ln["text"] for ln in lines[:30]))
             if not lines and step == 0:
